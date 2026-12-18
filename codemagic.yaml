@@ -66,7 +66,9 @@ workflows:
         script: dart analyze --no-fatal-warnings lib
 
       - name: Build iOS release without code signing
-        script: flutter build ios --release --no-codesign
+        script: |
+          flutter build ios --release --no-codesign \
+            --dart-define=TW_RELAY_TOKEN=${TW_RELAY_TOKEN:-}
 
       - name: Package ad-hoc signed IPA
         script: |

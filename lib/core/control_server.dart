@@ -11,6 +11,7 @@ import 'app_state.dart';
 import 'safe_store.dart';
 import 'shift_actions.dart';
 import 'storage.dart';
+import 'theme.dart';
 
 /// App 内置本地 HTTP 控制服务，供小豆 / 外部脚本通过 HTTP 调用 App 能力。
 /// 监听 0.0.0.0（所有网卡），同一局域网可直接访问；跨网络需配合内网穿透。
@@ -34,6 +35,18 @@ class ControlServer {
   AppState? _appStateRef;
   AppState get _appState => _appStateRef!;
   void bindAppState(AppState value) => _appStateRef = value;
+
+  ThemeController? _themeRef;
+  ThemeController? get theme => _themeRef;
+  void bindTheme(ThemeController value) => _themeRef = value;
+
+  /// 远程动作：把报数页的即时操作（复制/清空/印章）交给页面处理。
+  final StreamController<String> actionEvents =
+      StreamController<String>.broadcast();
+  Stream<String> get actionStream => actionEvents.stream;
+  void emitAction(String action) {
+    if (!actionEvents.isClosed) actionEvents.add(action);
+  }
 
   String get token => _token;
   List<Map<String, dynamic>> get logs => List.unmodifiable(_logs);
@@ -666,15 +679,77 @@ class ControlServer {
   Future<Response> _updateSettings(Request request) async {
     final body = await _readJson(request);
     if (body == null) return _json(200, 1, '参数缺失', <String, dynamic>{});
+    final applied = <String>[];
+
+    // 门店昵称 / 我的名字
     if (body['nickname'] is String) {
       await _appState.setNickname(body['nickname'] as String);
+      applied.add('nickname');
     }
     if (body['myName'] is String) {
       await _appState.setMyName(body['myName'] as String);
+      applied.add('myName');
     }
-    return _json(200, 0, '设置已更新', <String, dynamic>{
+
+    // 随机表情开关
+    if (body['emojiOn'] is bool) {
+      await _appState.setEmojiOn(body['emojiOn'] as bool);
+      applied.add('emojiOn');
+    }
+
+    // 日夜切换：light / dark / toggle
+    final themeMode = body['theme']?.toString();
+    if (themeMode != null && _themeRef != null) {
+      final theme = _themeRef!;
+      AppThemeMode? target;
+      if (themeMode == 'light') target = AppThemeMode.light;
+      if (themeMode == 'dark') target = AppThemeMode.dark;
+      if (themeMode == 'toggle') {
+        target = theme.isDark ? AppThemeMode.light : AppThemeMode.dark;
+      }
+      if (target != null) {
+        await theme.setMode(target);
+        applied.add('theme');
+      }
+    }
+
+    // 头像：小豆无法传图片文件，用 emoji 预设（如 "😀"）或 "default" 重置。
+    final avatar = body['avatar']?.toString();
+    if (avatar != null && avatar.isNotEmpty) {
+      if (avatar == 'default') {
+        await _appState.setAvatarPath(null);
+      } else {
+        await _appState.setAvatarPath('emoji:$avatar');
+      }
+      applied.add('avatar');
+    }
+
+    // 时薪：{hourlyWage: {name: "...", wage: 28.5}}
+    final wage = body['hourlyWage'];
+    if (wage is Map) {
+      final name = wage['name']?.toString() ?? '';
+      final value = toNumber(wage['wage']);
+      if (name.isNotEmpty && value != null) {
+        await _appState.setHourlyWage(name, value);
+        applied.add('hourlyWage');
+      }
+    }
+
+    // 即时动作：copy（一键复制）/ clear（清空报数）/ stamp（印章）/ records（草稿历史）
+    final action = body['action']?.toString();
+    if (action != null &&
+        const <String>{'copy', 'clear', 'stamp', 'records'}.contains(action)) {
+      emitAction(action);
+      applied.add('action:$action');
+    }
+
+    return _json(200, 0, applied.isEmpty ? '无可更新项' : '设置已更新', <String, dynamic>{
+      'applied': applied,
       'nickname': _appState.nickname,
       'myName': _appState.myName,
+      'emojiOn': _appState.emojiOn,
+      'avatar': _appState.avatarPath,
+      'theme': _themeRef?.mode.name ?? 'light',
     });
   }
 

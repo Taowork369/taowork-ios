@@ -41,7 +41,8 @@ class RelayConfig {
         'shift.list / shift.add / shift.update / shift.delete / shift.conflicts / shift.summary / shift.export / '
         'shift.template.list / shift.template.save / shift.template.apply / shift.template.delete / '
         'shift.swap.list / shift.swap.add / shift.swap.update / shift.swap.delete / '
-        'navigate / settings.update / diagnostics / storage.restore / logs / ping',
+        'navigate / settings.update（含 theme.set / emoji.set / avatar.set / report.copy / report.clear / report.stamp）/ '
+        'diagnostics / storage.restore / logs / ping',
       ].join('\n');
 }
 
@@ -349,6 +350,16 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  static bool _asBool(dynamic value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      return const <String>{'true', '1', 'on', 'yes', '开启', '是'}
+          .contains(value.toLowerCase());
+    }
+    return false;
+  }
+
   Future<Map<String, dynamic>> _executeLocal(
     String action,
     Map<String, dynamic> params,
@@ -457,6 +468,43 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
       case 'settings.update':
         method = 'POST';
         path = '/api/settings/update';
+        break;
+      // 小豆常用动作的语义别名：统一落到 settings.update，方便记忆与调用。
+      case 'theme.set':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{
+          'theme': params['mode'] ?? params['theme'] ?? 'toggle',
+        };
+        break;
+      case 'emoji.set':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{
+          'emojiOn': _asBool(params['on'] ?? params['emojiOn'] ?? true),
+        };
+        break;
+      case 'avatar.set':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{
+          'avatar': params['emoji'] ?? params['avatar'] ?? 'default',
+        };
+        break;
+      case 'report.copy':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'copy'};
+        break;
+      case 'report.clear':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'clear'};
+        break;
+      case 'report.stamp':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'stamp'};
         break;
       case 'diagnostics':
         method = 'GET';

@@ -2,18 +2,22 @@ import Foundation
 import UIKit
 import Flutter
 
-/// 原生 Liquid Glass Dock。iOS 26+ 用 UIGlassEffect，低版本降级为系统材质。
-/// 点击通过 EventChannel 回传 Flutter，选中高亮用原生动画，与玻璃形变一致。
+/// 原生 Liquid Glass Dock（iOS 26+ UIGlassEffect，低版本系统材质降级）。
+/// 点击与拖动共存：tap 负责点击切换，pan 负责跟手拖动；拖动时只做无动画的连续高亮，
+/// 松手才用弹簧归位，避免逐帧堆积 UIView 动画造成顿挫。
 final class GlassDockFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
   init(messenger: FlutterBinaryMessenger) { self.messenger = messenger }
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64,
               arguments args: Any?) -> FlutterPlatformView {
-    let titles = (args as? [String: Any])?["titles"] as? [String] ?? ["报数", "排班", "我的"]
-    let selected = (args as? [String: Any])?["selected"] as? Int ?? 0
+    let params = (args as? [String: Any]) ?? [:]
+    let titles = params["titles"] as? [String] ?? ["报数", "排班", "我的"]
+    let selected = params["selected"] as? Int ?? 0
+    let isDark = params["isDark"] as? Bool ?? false
     return GlassDockPlatformView(
-      frame: frame, messenger: messenger, titles: titles, selected: selected)
+      frame: frame, messenger: messenger, titles: titles,
+      selected: selected, isDark: isDark)
   }
 
   func createArgsCodec() -> FlutterMessageCodec? {
@@ -21,22 +25,24 @@ final class GlassDockFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
-final class GlassDockPlatformView: NSObject, FlutterPlatformView {
+final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecognizerDelegate {
   private let container: UIView
   private let titles: [String]
   private var selected: Int
+  private var isDark: Bool
   private var effectView: UIVisualEffectView?
   private var itemViews: [UIView] = []
   private let channel: FlutterMethodChannel
   private let nativeChannel: FlutterMethodChannel
   private var didDrag = false
-  private var dragIndex = 0
+  private var dragStartX: CGFloat = 0
   private let selectionFeedback = UISelectionFeedbackGenerator()
 
   init(frame: CGRect, messenger: FlutterBinaryMessenger,
-       titles: [String], selected: Int) {
+       titles: [String], selected: Int, isDark: Bool) {
     self.titles = titles
     self.selected = selected
+    self.isDark = isDark
     self.container = UIView(frame: frame)
     self.channel = FlutterMethodChannel(
       name: NativeBridge.dockChannelName, binaryMessenger: messenger)
@@ -46,12 +52,21 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
     super.init()
     container.backgroundColor = .clear
     buildDock()
+    applyTheme(animated: false)
 
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(nil); return }
-      if call.method == "setSelected",
-         let index = call.arguments as? Int {
-        self.setSelected(index)
+      switch call.method {
+      case "setSelected":
+        if let index = call.arguments as? Int { self.setSelected(index) }
+      case "setTheme":
+        if let dark = call.arguments as? Bool {
+          self.setTheme(dark)
+        } else if let num = call.arguments as? NSNumber {
+          self.setTheme(num.boolValue)
+        }
+      default:
+        break
       }
       result(nil)
     }
@@ -59,10 +74,35 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
 
   func view() -> UIView { container }
 
+  // MARK: - 材质（与顶部导航胶囊完全一致）
+
+  private static func makeGlass() -> UIVisualEffectView {
+    if UIAccessibility.isReduceTransparencyEnabled {
+      return UIVisualEffectView(effect: nil)
+    }
+    if #available(iOS 26.0, *) {
+      let glass = UIGlassEffect(style: .regular)
+      glass.isInteractive = true
+      return UIVisualEffectView(effect: glass)
+    }
+    return UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+  }
+
+  /// 深浅色统一染色：与顶部导航胶囊共用同一组数值，保证颜色/透明度一致且随 App 主题切换。
+  private func tintColor() -> UIColor {
+    if UIAccessibility.isReduceTransparencyEnabled {
+      return isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white
+    }
+    return isDark
+      ? UIColor(white: 0.11, alpha: 0.72)
+      : UIColor.white.withAlphaComponent(0.72)
+  }
+
   private func buildDock() {
     let dock = UIView()
     dock.translatesAutoresizingMaskIntoConstraints = false
     dock.layer.cornerRadius = 30
+    dock.layer.cornerCurve = .continuous
     dock.clipsToBounds = true
     container.addSubview(dock)
 
@@ -73,33 +113,16 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
       dock.bottomAnchor.constraint(equalTo: container.bottomAnchor),
     ])
 
-    if #available(iOS 26.0, *) {
-      let glass = UIGlassEffect(style: .regular)
-      glass.isInteractive = true
-      let ev = UIVisualEffectView(effect: glass)
-      ev.translatesAutoresizingMaskIntoConstraints = false
-      dock.addSubview(ev)
-      NSLayoutConstraint.activate([
-        ev.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
-        ev.trailingAnchor.constraint(equalTo: dock.trailingAnchor),
-        ev.topAnchor.constraint(equalTo: dock.topAnchor),
-        ev.bottomAnchor.constraint(equalTo: dock.bottomAnchor),
-      ])
-      effectView = ev
-    } else {
-      let blur = UIBlurEffect(style: .systemUltraThinMaterial)
-      let ev = UIVisualEffectView(effect: blur)
-      ev.translatesAutoresizingMaskIntoConstraints = false
-      dock.addSubview(ev)
-      NSLayoutConstraint.activate([
-        ev.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
-        ev.trailingAnchor.constraint(equalTo: dock.trailingAnchor),
-        ev.topAnchor.constraint(equalTo: dock.topAnchor),
-        ev.bottomAnchor.constraint(equalTo: dock.bottomAnchor),
-      ])
-      dock.backgroundColor = UIColor.white.withAlphaComponent(0.22)
-      effectView = ev
-    }
+    let ev = GlassDockPlatformView.makeGlass()
+    ev.translatesAutoresizingMaskIntoConstraints = false
+    dock.addSubview(ev)
+    NSLayoutConstraint.activate([
+      ev.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
+      ev.trailingAnchor.constraint(equalTo: dock.trailingAnchor),
+      ev.topAnchor.constraint(equalTo: dock.topAnchor),
+      ev.bottomAnchor.constraint(equalTo: dock.bottomAnchor),
+    ])
+    effectView = ev
 
     let stack = UIStackView()
     stack.axis = .horizontal
@@ -117,6 +140,7 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
       let item = UIView()
       item.backgroundColor = .clear
       item.layer.cornerRadius = 24
+      item.layer.cornerCurve = .continuous
       item.isUserInteractionEnabled = true
 
       let label = UILabel()
@@ -131,18 +155,31 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
       ])
 
       let tap = UITapGestureRecognizer(target: self, action: #selector(itemTapped(_:)))
+      tap.cancelsTouchesInView = false
       item.addGestureRecognizer(tap)
       item.tag = index
       stack.addArrangedSubview(item)
       itemViews.append(item)
     }
 
-    // iOS 原生标签栏手感：按住后可在标签间拖动选择，松手才提交。
+    // 跟手拖动：pan 与 tap 共存，不再吞掉点击（原来 cancelsTouchesInView = true 导致点击无效）。
     let pan = UIPanGestureRecognizer(target: self, action: #selector(dockPanned(_:)))
-    pan.cancelsTouchesInView = true
+    pan.cancelsTouchesInView = false
+    pan.delegate = self
     dock.addGestureRecognizer(pan)
+  }
 
-    applySelection(animated: false)
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    return true
+  }
+
+  // MARK: - 状态
+
+  func setTheme(_ dark: Bool) {
+    guard dark != isDark else { return }
+    isDark = dark
+    applyTheme(animated: true)
   }
 
   func setSelected(_ index: Int) {
@@ -153,42 +190,41 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
 
   @objc private func itemTapped(_ sender: UITapGestureRecognizer) {
     // 拖动结束后系统仍可能补一次 tap，这里吞掉，避免重复切页。
-    if didDrag {
-      didDrag = false
-      return
-    }
+    if didDrag { return }
     guard let index = sender.view?.tag else { return }
     if index == selected { return }
-    // 通过原生 MethodChannel 回传 Flutter，Flutter 侧切页后回调 setSelected。
     nativeChannel.invokeMethod("dockTap", arguments: index, result: nil)
   }
 
   @objc private func dockPanned(_ sender: UIPanGestureRecognizer) {
     guard !itemViews.isEmpty else { return }
-    let point = sender.location(in: sender.view)
+    guard let host = sender.view else { return }
+    let point = sender.location(in: host)
     switch sender.state {
     case .began:
       didDrag = false
-      dragIndex = index(nearestTo: point, in: sender.view)
+      dragStartX = point.x
+      highlight(index: index(nearestTo: point, in: host), animated: false)
     case .changed:
-      let next = index(nearestTo: point, in: sender.view)
-      if next != dragIndex {
-        dragIndex = next
-        highlight(index: next)
-        selectionFeedback.selectionChanged()
-        didDrag = true
+      if abs(point.x - dragStartX) > 6 { didDrag = true }
+      if didDrag {
+        highlight(index: index(nearestTo: point, in: host), animated: false)
       }
     case .ended:
-      let target = index(nearestTo: point, in: sender.view)
-      didDrag = true
-      dragIndex = target
-      applySelection(animated: true)
-      if target != selected {
-        selected = target
-        nativeChannel.invokeMethod("dockTap", arguments: target, result: nil)
+      let target = index(nearestTo: point, in: host)
+      if didDrag {
+        selectionFeedback.selectionChanged()
+        if target != selected {
+          selected = target
+          nativeChannel.invokeMethod("dockTap", arguments: target, result: nil)
+        }
       }
+      applySelection(animated: true)
+      // 下一帧再放开 didDrag，避免同一次手势补发的 tap 误触。
+      DispatchQueue.main.async { [weak self] in self?.didDrag = false }
     case .cancelled, .failed:
       applySelection(animated: true)
+      didDrag = false
     default:
       break
     }
@@ -208,46 +244,73 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView {
     return best
   }
 
-  /// 拖动过程中只更新高亮与缩放，松手前不通知 Flutter 切页。
-  private func highlight(index active: Int) {
+  /// 拖动中的高亮：直接设置 layer，无 UIView 动画，跟手不顿挫。
+  private func highlight(index active: Int, animated: Bool) {
     for (i, item) in itemViews.enumerated() {
       let on = i == active
       let label = item.subviews.first as? UILabel
-      UIView.animate(withDuration: 0.16, delay: 0, options: .curveEaseOut) {
-        item.backgroundColor = on
-          ? UIColor.white.withAlphaComponent(0.42)
-          : UIColor.clear
-        item.transform = on
-          ? CGAffineTransform(scaleX: 1.04, y: 1.04)
-          : CGAffineTransform.identity
-        label?.textColor = on ? .label : .secondaryLabel
+      let color = itemColor(on: on)
+      let textColor = textContentColor(on: on)
+      if animated {
+        UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseOut) {
+          item.backgroundColor = color
+          label?.textColor = textColor
+        }
+      } else {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        item.backgroundColor = color
+        label?.textColor = textColor
+        CATransaction.commit()
       }
     }
   }
 
+  private func itemColor(on: Bool) -> UIColor {
+    guard on else { return .clear }
+    return isDark
+      ? UIColor.white.withAlphaComponent(0.20)
+      : UIColor.white.withAlphaComponent(0.85)
+  }
+
+  private func textContentColor(on: Bool) -> UIColor {
+    if isDark {
+      return on ? UIColor(white: 0.98, alpha: 1) : UIColor(white: 0.72, alpha: 1)
+    }
+    return on ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.35, alpha: 1)
+  }
+
+  private func applyTheme(animated: Bool) {
+    let tint = tintColor()
+    let changes = { [weak self] in
+      guard let self = self else { return }
+      self.effectView?.contentView.backgroundColor = tint
+      self.applySelection(animated: false)
+    }
+    if animated {
+      UIView.animate(withDuration: 0.26, delay: 0, options: .curveEaseInOut, animations: changes)
+    } else {
+      changes()
+    }
+  }
+
   private func applySelection(animated: Bool) {
-    for (i, item) in itemViews.enumerated() {
-      let on = i == selected
-      let label = item.subviews.first as? UILabel
-      let changes = {
-        item.backgroundColor = on
-          ? UIColor.white.withAlphaComponent(0.42)
-          : UIColor.clear
-        item.transform = on
-          ? CGAffineTransform(scaleX: 1.04, y: 1.04)
-          : CGAffineTransform.identity
-        label?.textColor = on ? .label : .secondaryLabel
-      }
-      if animated {
-        UIView.animate(
-          withDuration: 0.32,
-          delay: 0,
-          usingSpringWithDamping: 0.8,
-          initialSpringVelocity: 0.4,
-          options: .curveEaseOut,
-          animations: changes)
-      } else {
-        changes()
+    if animated {
+      UIView.animate(withDuration: 0.3, delay: 0,
+                     usingSpringWithDamping: 0.82, initialSpringVelocity: 0.4,
+                     options: .curveEaseOut, animations: { [weak self] in
+        guard let self = self else { return }
+        for (i, item) in self.itemViews.enumerated() {
+          let on = i == self.selected
+          item.backgroundColor = self.itemColor(on: on)
+          (item.subviews.first as? UILabel)?.textColor = self.textContentColor(on: on)
+        }
+      })
+    } else {
+      for (i, item) in itemViews.enumerated() {
+        let on = i == selected
+        item.backgroundColor = itemColor(on: on)
+        (item.subviews.first as? UILabel)?.textColor = textContentColor(on: on)
       }
     }
   }

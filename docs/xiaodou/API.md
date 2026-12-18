@@ -95,7 +95,13 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `shift.swap.list` | 读取换班记录 | `{}` |
 | `shift.swap.delete` | 删除换班记录 | `{"id":"swap_xxx"}` |
 | `navigate` | 切换底部标签（App 前台立即生效） | `{"tab":"0"}`（0 报数 / 1 排班·工时 / 2 我的） |
-| `settings.update` | 修改设置 | `{"nickname":"某某店","myName":"张志超"}` |
+| `settings.update` | 修改设置（含主题/表情/头像/时薪/动作） | `{"nickname":"某某店","theme":"dark","emojiOn":true,"avatar":"😀"}` |
+| `theme.set` | 日夜切换 | `{"mode":"light"/"dark"/"toggle"}` |
+| `emoji.set` | 随机表情开关 | `{"on":true}` |
+| `avatar.set` | 更换头像（emoji 预设；`default` 重置） | `{"emoji":"😀"}` |
+| `report.copy` | 一键复制报数文案 | `{}` |
+| `report.clear` | 清空当前报数数据 | `{}` |
+| `report.stamp` | 显示星巴克印章 | `{}` |
 | `diagnostics` | 只读诊断（不写业务数据） | `{}` |
 | `storage.restore` | 从最近备份还原指定键 | `{"key":"report_drafts"}` |
 | `logs` | 最近 100 条本机调用日志 | `{}` |
@@ -144,7 +150,12 @@ python xiaodou_client.py shifts
 python xiaodou_client.py fill --values '{"sales":"10320.5","adt":"233"}'
 python xiaodou_client.py addshift --name 张志超 --date 2026-12-15 --start 09:00 --end 18:00 --hours 9
 python xiaodou_client.py navigate --tab 0
-python xiaodou_client.py settings --nickname 某某店
+python xiaodou_client.py settings --nickname 某某店 --theme dark --emoji-on true
+python xiaodou_client.py theme toggle
+python xiaodou_client.py emoji on
+python xiaodou_client.py avatar 😀
+python xiaodou_client.py copy
+python xiaodou_client.py clear
 python xiaodou_client.py logs
 ```
 

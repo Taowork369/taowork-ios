@@ -86,7 +86,7 @@ class _NativeGlassNavigationBarState extends State<NativeGlassNavigationBar> {
       child: UiKitView(
         viewType: _navViewType,
         creationParams: <String, dynamic>{
-          'title': 'T A O   W O R K',
+          'title': 'Tao-Work',
           'isDark': widget.isDark,
           'busy': widget.busy,
           'topInset': inset,
@@ -105,6 +105,7 @@ class NativeGlassDock extends StatefulWidget {
   final int selected;
   final List<String> titles;
   final List<IconData> icons;
+  final bool isDark;
   final ValueChanged<int> onTap;
 
   const NativeGlassDock({
@@ -112,6 +113,7 @@ class NativeGlassDock extends StatefulWidget {
     required this.selected,
     required this.titles,
     required this.icons,
+    required this.isDark,
     required this.onTap,
   });
 
@@ -154,6 +156,7 @@ class _NativeGlassDockState extends State<NativeGlassDock> {
     if (!_ready) return;
     try {
       await _channel.invokeMethod<void>('setSelected', widget.selected);
+      await _channel.invokeMethod<void>('setTheme', widget.isDark);
     } on MissingPluginException {
       // 忽略：平台视图不可用时由 Flutter Dock 兜底。
     }
@@ -178,6 +181,7 @@ class _NativeGlassDockState extends State<NativeGlassDock> {
         creationParams: <String, dynamic>{
           'titles': widget.titles,
           'selected': widget.selected,
+          'isDark': widget.isDark,
         },
         creationParamsCodec: const StandardMessageCodec(),
         onPlatformViewCreated: (_) {

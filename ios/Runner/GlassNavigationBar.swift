@@ -64,7 +64,7 @@ final class GlassNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
     return GlassNavigationBarPlatformView(
       frame: frame,
       messenger: messenger,
-      title: params["title"] as? String ?? "报数",
+      title: params["title"] as? String ?? "Tao-Work",
       isDark: params["isDark"] as? Bool ?? false,
       busy: params["busy"] as? Bool ?? false,
       topInset: topInset)
@@ -159,7 +159,7 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
   private func buildHierarchy(title: String, topInset: CGFloat) {
     // 唯一的玻璃功能层：浮动胶囊工具栏。
     barGlass.translatesAutoresizingMaskIntoConstraints = false
-    barGlass.layer.cornerRadius = 22
+    barGlass.layer.cornerRadius = 26
     barGlass.layer.cornerCurve = .continuous
     barGlass.clipsToBounds = true
     container.addSubview(barGlass)
@@ -170,7 +170,7 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
       barGlass.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
       barGlass.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
       topConstraint,
-      barGlass.heightAnchor.constraint(equalToConstant: 44),
+      barGlass.heightAnchor.constraint(equalToConstant: 52),
     ])
     // 挂到窗口后以系统安全区为准再校正一次，确保胶囊始终在状态栏下方。
     container.onSafeAreaChange = { [weak self] safeTop in
@@ -227,17 +227,15 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
       self.titleLabel.textColor = text
       self.actionButton.tintColor = text
       self.spinner.color = text
+      // 与底部 Dock 共用同一组染色数值：App 内切换主题时两栏同步变化，颜色/透明度一致。
       if UIAccessibility.isReduceTransparencyEnabled {
         self.barGlass.contentView.backgroundColor = self.isDark
           ? UIColor(white: 0.11, alpha: 1)
           : UIColor.white
-      } else if #available(iOS 26.0, *) {
-        // 系统玻璃自适应深浅色与对比度，不叠加实色。
-        self.barGlass.contentView.backgroundColor = .clear
       } else {
         self.barGlass.contentView.backgroundColor = self.isDark
           ? UIColor(white: 0.11, alpha: 0.72)
-          : UIColor.white.withAlphaComponent(0.66)
+          : UIColor.white.withAlphaComponent(0.72)
       }
     }
     if animated {

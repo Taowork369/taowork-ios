@@ -31,26 +31,26 @@ class GlassNavigationBar extends StatelessWidget {
     final fill = isDark ? const Color(0xFF1C1C1E) : Colors.white;
 
     return SizedBox(
-      height: inset + 56,
+      height: inset + 64,
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, inset + 4, 16, 8),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(26),
           child: BackdropFilter(
             filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
             child: Container(
-              height: 44,
+              height: 52,
               padding: const EdgeInsets.only(left: 18),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(26),
                 // 顶部略亮的镜面高光 + 底部染色填充，玻璃才有“透镜”体积感。
                 // BoxDecoration 不允许 color 与 gradient 同时存在，故把底色写进渐变。
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: <Color>[
-                    fill.withOpacity(isDark ? 0.78 : 0.84),
-                    fill.withOpacity(isDark ? 0.66 : 0.72),
+                    fill.withOpacity(isDark ? 0.72 : 0.72),
+                    fill.withOpacity(isDark ? 0.72 : 0.72),
                   ],
                 ),
                 border: Border.all(
@@ -69,14 +69,14 @@ class GlassNavigationBar extends StatelessWidget {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      'T A O   W O R K',
+                      'Tao-Work',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.4,
-                        color: text.withOpacity(0.55),
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
+                        color: text,
                       ),
                     ),
                   ),

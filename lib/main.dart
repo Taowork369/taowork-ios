@@ -27,7 +27,9 @@ Future<void> main() async {
   await Future.wait<void>(<Future<void>>[theme.load(), appState.load()]);
 
   // 本地 HTTP 服务保留为同 Wi-Fi 调试入口；跨网络已改走固定公网中继（RelayClient）。
-  final control = ControlServer.instance..bindAppState(appState);
+  final control = ControlServer.instance
+    ..bindAppState(appState)
+    ..bindTheme(theme);
   try {
     await control.start();
   } catch (_) {
@@ -162,6 +164,7 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
                           selected: _tab,
                           titles: _titles,
                           icons: _icons,
+                          isDark: theme.isDark,
                           onTap: _selectTab,
                         ),
                 ),

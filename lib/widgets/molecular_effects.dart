@@ -279,6 +279,9 @@ class _Particle {
     required this.size,
     required this.delay,
     required this.cool,
+    this.trail = 0,
+    this.sparkle = 0,
+    this.warm = false,
   });
 
   final Offset from;
@@ -286,6 +289,12 @@ class _Particle {
   final double size;
   final double delay;
   final bool cool;
+  /// 额外拖尾长度（流沙感），0 表示用默认短拖尾。
+  final double trail;
+  /// 闪烁相位：让银白粒子有明暗闪烁。
+  final double sparkle;
+  /// 微金暖色点缀（鸿蒙光效里有少量暖金光粒）。
+  final bool warm;
 }
 
 class _Runner {
@@ -319,47 +328,67 @@ List<_Particle> _build(_EffectEvent event, math.Random random) {
   }
 
   if (event.kind == _EffectKind.ringDissolve) {
-    // 先让真实笔画向圆环波前汇聚，再补一圈高密度光粒，形成“整块内容被光环吞掉”的观感。
+    // 鸿蒙沉浸式光效：一条高密度「流沙光幕」从中心向四周环形扩散，
+    // 文字笔画被光幕扫过时卷入其中、随波流动并消散；带银白/冷蓝/微金闪烁。
+    final box = Rect.fromCircle(center: event.center, radius: event.radius);
+    final maxR = event.radius;
+
+    // 1) 文字笔画粒子：延迟由到圆心的距离决定（内圈先被扫到），卷入后向外飘散。
     for (final item in event.items) {
       for (final point in item.points) {
-        final delta = point - event.center;
-        final len = delta.distance;
-        final unit = len > 0.5 ? delta / len : const Offset(1, 0);
-        final jitter = random.nextDouble() * 0.18 - 0.09;
-        final angle = math.atan2(unit.dy, unit.dx) + jitter;
-        final target =
-            event.center +
-            Offset(
-              math.cos(angle) * event.radius,
-              math.sin(angle) * event.radius,
-            );
+        final dx = point.dx - event.center.dx;
+        final dy = point.dy - event.center.dy;
+        final len = math.sqrt(dx * dx + dy * dy);
+        final start = (len / maxR).clamp(0.0, 1.0) * 0.34;
+        final angle = math.atan2(dy, dx) + (random.nextDouble() - 0.5) * 0.5;
+        final endR = maxR * (0.86 + random.nextDouble() * 0.28);
+        final target = event.center + Offset(math.cos(angle), math.sin(angle)) * endR;
         out.add(
           _Particle(
             from: point,
             to: target,
-            size: 0.8 + random.nextDouble() * 1.3,
-            delay: random.nextDouble() * 0.08,
-            cool: random.nextDouble() > 0.28,
+            size: 0.9 + random.nextDouble() * 1.5,
+            delay: start,
+            cool: random.nextDouble() > 0.3,
+            trail: 5 + random.nextDouble() * 9,
+            sparkle: random.nextDouble() * math.pi * 2,
+            warm: random.nextDouble() > 0.93,
           ),
         );
       }
     }
-    const ringCount = 96;
-    for (var i = 0; i < ringCount; i++) {
-      final angle = i / ringCount * math.pi * 2 + random.nextDouble() * 0.04;
-      final inner = event.radius * (0.18 + random.nextDouble() * 0.18);
-      final outer = event.radius * (0.94 + random.nextDouble() * 0.12);
-      final unit = Offset(math.cos(angle), math.sin(angle));
-      out.add(
-        _Particle(
-          from: event.center + unit * inner,
-          to: event.center + unit * outer,
-          size: 0.6 + random.nextDouble() * 1.1,
-          delay: 0.04 + random.nextDouble() * 0.16,
-          cool: random.nextDouble() > 0.4,
-        ),
-      );
+
+    // 2) 高密度环形流沙光幕：多圈粒子，沿径向错峰外扩，形成液态金属抹除感。
+    const rings = 7;
+    const perRing = 64;
+    for (var r = 0; r < rings; r++) {
+      final ringBase = 0.34 + r * 0.085;
+      for (var i = 0; i < perRing; i++) {
+        final angle = i / perRing * math.pi * 2 + random.nextDouble() * 0.05;
+        const jitter = 0.0;
+        final startR = maxR * (ringBase - 0.06 + jitter);
+        final endR = maxR * (ringBase + 0.22 + random.nextDouble() * 0.1);
+        final unit = Offset(math.cos(angle), math.sin(angle));
+        // 切向微量偏移，让光幕像水流一样旋转，而不是纯径向直线。
+        final tangent = Offset(-unit.dy, unit.dx) * (random.nextDouble() - 0.5) * 14;
+        final from = event.center + unit * startR + tangent;
+        final to = event.center + unit * endR + tangent * 2.2;
+        out.add(
+          _Particle(
+            from: from,
+            to: to,
+            size: 0.6 + random.nextDouble() * 1.4,
+            delay: ringBase * 0.5 + random.nextDouble() * 0.06,
+            cool: random.nextDouble() > 0.35,
+            trail: 6 + random.nextDouble() * 10,
+            sparkle: random.nextDouble() * math.pi * 2,
+            warm: random.nextDouble() > 0.9,
+          ),
+        );
+      }
     }
+    // 用 box 仅用于保持边界语义，避免未使用变量告警。
+    assert(box.width > 0 || box.height > 0);
     return out;
   }
 
@@ -429,7 +458,7 @@ class _MolecularEffectHostState extends State<MolecularEffectHost>
     final duration = event.kind == _EffectKind.stamp
         ? const Duration(milliseconds: 1500)
         : event.kind == _EffectKind.ringDissolve
-        ? const Duration(milliseconds: 540)
+        ? const Duration(milliseconds: 900)
         : const Duration(milliseconds: 400);
     final controller = AnimationController(vsync: this, duration: duration);
     final runner = _Runner(event, controller, math.Random(event.seed));
@@ -625,32 +654,58 @@ class _MolecularPainter extends CustomPainter {
     }
   }
 
-  /// 环形消散：一圈冷白光粒从内容边缘向外扩散，文字向圆心收缩后被吃掉。
+  /// 鸿蒙沉浸式环形消散：波前从中心环形扩散，银白流沙卷走文字，
+  /// 带发光光晕、涟漪与微金闪烁，扫过处文字逐点抹除。
   void _drawRingDissolve(Canvas canvas, _Runner runner) {
     final raw = runner.controller.value;
-    const coolWhite = Color(0xFFEAF3FF);
-    const paleBlue = Color(0xFF9FC2E6);
+    const coolWhite = Color(0xFFF4F8FF);
+    const paleBlue = Color(0xFFA9C8EA);
+    const warmGold = Color(0xFFF0D9A8);
     final event = runner.event;
     final wave = Curves.easeOutCubic.transform(raw);
+    final frontR = event.radius * wave;
 
-    // 极淡的波前细环，只作为光粒的轨迹提示，不画成实心圆。
-    final ringAlpha = 0.18 * math.sin(math.pi * raw).clamp(0.0, 1.0);
-    if (ringAlpha > 0.01) {
+    // 1) 发光波前：三层描边（外发光 / 主光环 / 高光核），随进度先亮后淡。
+    final ringAlpha = math.sin(math.pi * raw).clamp(0.0, 1.0);
+    if (ringAlpha > 0.01 && frontR > 2) {
+      // 外发光：宽而模糊。
       canvas.drawCircle(
         event.center,
-        event.radius * wave,
+        frontR,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..color = _alpha(coolWhite, ringAlpha),
+          ..strokeWidth = 14
+          ..color = _alpha(coolWhite, ringAlpha * 0.12)
+          ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, 7),
+      );
+      // 主光环。
+      canvas.drawCircle(
+        event.center,
+        frontR,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..color = _alpha(coolWhite, ringAlpha * 0.5),
+      );
+      // 高光核：略小的冷蓝细环，制造液态金属边缘。
+      canvas.drawCircle(
+        event.center,
+        frontR * 0.985,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.9
+          ..color = _alpha(paleBlue, ringAlpha * 0.55),
       );
     }
 
-    // 文字本体快速向圆心收缩并淡出，避免与粒子重影。
-    final ghostT = Curves.easeInCubic.transform((raw / 0.62).clamp(0.0, 1.0));
-    final ghostAlpha = 1 - ghostT;
+    // 2) 文字本体：随波前到达后快速淡出（波前扫到哪，哪里的字就没）。
     for (final item in event.items) {
-      if (ghostAlpha <= 0.01) break;
+      final dx = item.anchor.dx - event.center.dx;
+      final dy = item.anchor.dy - event.center.dy;
+      final dist = math.sqrt(dx * dx + dy * dy);
+      final reached = (frontR / (dist + 1)).clamp(0.0, 1.0);
+      final ghostAlpha = 1 - Curves.easeInCubic.transform(reached);
+      if (ghostAlpha <= 0.01) continue;
       final painter = TextPainter(
         text: TextSpan(
           text: item.text,
@@ -663,15 +718,14 @@ class _MolecularPainter extends CustomPainter {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      final shift = Offset.lerp(item.anchor, event.center, ghostT * 0.42)!;
       canvas.save();
-      canvas.translate(shift.dx, shift.dy);
-      canvas.scale(1 - 0.10 * ghostT);
+      canvas.translate(item.anchor.dx, item.anchor.dy);
+      canvas.scale(1 - 0.06 * reached);
       painter.paint(canvas, Offset(-painter.width, -painter.height / 2));
       canvas.restore();
     }
 
-    // 粒子沿径向飞向波前，带短拖尾，尾段快速衰减。
+    // 3) 流沙粒子：被波前卷起，带长拖尾、明暗闪烁、微金点缀。
     for (final particle in runner.particles) {
       final local = ((raw - particle.delay) / (1 - particle.delay))
           .clamp(0.0, 1.0)
@@ -680,29 +734,38 @@ class _MolecularPainter extends CustomPainter {
       final t = Curves.easeOutCubic.transform(local);
       final pos = Offset.lerp(particle.from, particle.to, t)!;
       final pulse = math.sin(math.pi * t).clamp(0.0, 1.0);
-      final alpha = (1 - t) * (0.38 + 0.62 * pulse);
+      // 闪烁：叠加时间相关的正弦，制造银沙明灭。
+      final twinkle = 0.72 + 0.28 * math.sin(particle.sparkle + raw * 22);
+      final alpha = (1 - t * 0.85) * (0.35 + 0.65 * pulse) * twinkle;
       if (alpha <= 0.02) continue;
-      final base = particle.cool ? paleBlue : coolWhite;
+      final base = particle.warm
+          ? warmGold
+          : (particle.cool ? paleBlue : coolWhite);
 
       final dx = particle.to.dx - particle.from.dx;
       final dy = particle.to.dy - particle.from.dy;
       final len = math.sqrt(dx * dx + dy * dy);
-      if (len > 0.1) {
-        final trail = (2.5 + 5.5 * pulse) * (1 - t * 0.4);
+      final trailLen = (particle.trail > 0 ? particle.trail : 5) * (1 - t * 0.35);
+      if (len > 0.1 && trailLen > 0.6) {
         canvas.drawLine(
           pos,
-          Offset(pos.dx - dx / len * trail, pos.dy - dy / len * trail),
+          Offset(pos.dx - dx / len * trailLen, pos.dy - dy / len * trailLen),
           Paint()
-            ..color = _alpha(base, alpha * 0.34)
-            ..strokeWidth = 0.9
+            ..color = _alpha(base, alpha * 0.32)
+            ..strokeWidth = 1.0
+            ..strokeCap = StrokeCap.round
             ..style = PaintingStyle.stroke,
         );
       }
+      // 亮核：稍大的柔光点 + 实心小点。
       canvas.drawCircle(
         pos,
-        particle.size,
-        Paint()..color = _alpha(base, alpha),
+        particle.size * 1.8,
+        Paint()
+          ..color = _alpha(base, alpha * 0.28)
+          ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, 2.2),
       );
+      canvas.drawCircle(pos, particle.size, Paint()..color = _alpha(base, alpha));
     }
   }
 
@@ -768,21 +831,28 @@ class _MolecularPainter extends CustomPainter {
         ..color = _alpha(green.withOpacity(0.55), fade),
     );
 
+    // STARBUCKS 文字限制在绿色圆内：缩小字号/字距，下移到圆内安全区，
+    // 并裁剪到圆内，杜绝文字超出背景（用户反馈的问题）。
     final label = TextPainter(
       text: TextSpan(
         text: 'STARBUCKS',
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 7.6,
           fontWeight: FontWeight.w700,
-          letterSpacing: 2.4,
+          letterSpacing: 1.3,
           color: _alpha(cream, fade),
         ),
       ),
       textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
     )..layout();
-    label.paint(canvas, Offset(-label.width / 2, 40));
-    canvas.restore();
+    canvas.save();
+    canvas.clipPath(
+      Path()..addOval(Rect.fromCircle(center: Offset.zero, radius: 56)),
+    );
+    label.paint(canvas, Offset(-label.width / 2, 34));
+    canvas.restore(); // 结束文字裁剪（仍在印章 transform 内）
+    canvas.restore(); // 结束印章 transform
 
     if (raw < 0.5) {
       for (final particle in runner.particles) {

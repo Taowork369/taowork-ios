@@ -149,6 +149,23 @@ def main():
     s = sub.add_parser("settings")
     s.add_argument("--nickname", default=None)
     s.add_argument("--my-name", dest="my_name", default=None)
+    s.add_argument("--theme", choices=["light", "dark", "toggle"], default=None,
+                   help="日夜主题")
+    s.add_argument("--emoji-on", dest="emoji_on", choices=["true", "false"],
+                   default=None, help="随机表情开关")
+
+    th = sub.add_parser("theme")
+    th.add_argument("mode", choices=["light", "dark", "toggle"])
+
+    em = sub.add_parser("emoji")
+    em.add_argument("on", choices=["on", "off"])
+
+    av = sub.add_parser("avatar")
+    av.add_argument("value", help="emoji 字符（如 😀）或 default 重置")
+
+    sub.add_parser("copy", help="一键复制报数文案")
+    sub.add_parser("clear", help="清空当前报数数据")
+    sub.add_parser("stamp", help="显示星巴克印章")
 
     r = sub.add_parser("raw")
     r.add_argument("--action", required=True)
@@ -240,7 +257,23 @@ def main():
             body["nickname"] = args.nickname
         if args.my_name is not None:
             body["myName"] = args.my_name
+        if args.theme is not None:
+            body["theme"] = args.theme
+        if args.emoji_on is not None:
+            body["emojiOn"] = args.emoji_on == "true"
         call("settings.update", body)
+    elif args.cmd == "theme":
+        call("theme.set", {"mode": args.mode})
+    elif args.cmd == "emoji":
+        call("emoji.set", {"on": args.on == "on"})
+    elif args.cmd == "avatar":
+        call("avatar.set", {"emoji": args.value})
+    elif args.cmd == "copy":
+        call("report.copy")
+    elif args.cmd == "clear":
+        call("report.clear")
+    elif args.cmd == "stamp":
+        call("report.stamp")
     elif args.cmd == "raw":
         try:
             params = json.loads(args.params)

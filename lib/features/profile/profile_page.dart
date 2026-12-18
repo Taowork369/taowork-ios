@@ -143,7 +143,11 @@ class _ProfilePageState extends State<ProfilePage> {
     final initial =
         trimmedName.isEmpty ? 'T' : String.fromCharCodes(trimmedName.runes.take(1));
     File? avatarFile;
-    if (avatar != null && File(avatar).existsSync()) {
+    // 小豆远程下发的 emoji 头像用 `emoji:` 前缀标记；本地图片仍是文件路径。
+    final emojiAvatar = avatar != null && avatar.startsWith('emoji:')
+        ? avatar.substring(6)
+        : null;
+    if (avatar != null && !avatar.startsWith('emoji:') && File(avatar).existsSync()) {
       avatarFile = File(avatar);
     }
 
@@ -183,7 +187,14 @@ class _ProfilePageState extends State<ProfilePage> {
                             shape: BoxShape.circle,
                             color: AppTokens.accentSoft(context),
                           ),
-                          child: avatarFile != null
+                          child: emojiAvatar != null && emojiAvatar.isNotEmpty
+                              ? Center(
+                                  child: Text(
+                                    emojiAvatar,
+                                    style: const TextStyle(fontSize: 40),
+                                  ),
+                                )
+                              : avatarFile != null
                               ? Image.file(
                                   avatarFile,
                                   width: 76,

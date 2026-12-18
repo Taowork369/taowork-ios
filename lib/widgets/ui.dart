@@ -83,7 +83,7 @@ class AppTokens {
   /// 页面内容顶部安全距离：状态栏 + 52pt 玻璃导航胶囊 + 12pt 间距。
   /// 用 viewPadding 而不是 padding，避免 Scaffold 移除顶部内边距后胶囊贴到状态栏上。
   static double topContentPadding(BuildContext context) =>
-      MediaQuery.of(context).viewPadding.top + 64;
+      MediaQuery.of(context).viewPadding.top + 72;
 
   /// 页面内容底部安全距离：Dock 64pt + 12pt 外边距 + 20pt 间距 + 底部安全区，
   /// 保证列表滚到底部时最后一个按钮不被悬浮 Dock 遮挡。

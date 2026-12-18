@@ -13,6 +13,7 @@ import '../../models/models.dart';
 import '../../widgets/molecular_effects.dart';
 import '../../widgets/ui.dart';
 import 'report_logic.dart';
+import 'smart_input.dart';
 
 class ReportPage extends StatefulWidget {
   const ReportPage({super.key});
@@ -31,11 +32,13 @@ class _ReportPageState extends State<ReportPage> {
   final Map<String, TextEditingController> _customControllers =
       <String, TextEditingController>{};
   List<CustomField> _customFields = <CustomField>[];
+  List<String> _capturedImages = <String>[];
   Map<String, String> _emojis = <String, String>{};
   String _storeName = '';
   int _historyCount = 0;
   int _draftCount = 0;
   StreamSubscription<Map<String, String>>? _fillSub;
+  StreamSubscription<String>? _actionSub;
   Timer? _saveTimer;
   DateTime? _lastSavedAt;
   final ScrollController _scrollController = ScrollController();
@@ -61,6 +64,24 @@ class _ReportPageState extends State<ReportPage> {
     _restoreAutosave();
     // 小豆通过中继代填报数时，实时写入当前输入框，无需退出重进。
     _fillSub = ControlServer.instance.reportFillEvents.listen(_applyRemoteFill);
+    // 小豆远程动作：一键复制 / 清空报数 / 印章 / 草稿历史。
+    _actionSub = ControlServer.instance.actionStream.listen((String action) {
+      if (!mounted) return;
+      switch (action) {
+        case 'copy':
+          unawaited(_copy());
+          break;
+        case 'clear':
+          unawaited(_clearAllData());
+          break;
+        case 'stamp':
+          _showStamp();
+          break;
+        case 'records':
+          unawaited(_openRecords());
+          break;
+      }
+    });
   }
 
   GlobalKey _fieldKey(String id) =>
@@ -182,6 +203,7 @@ class _ReportPageState extends State<ReportPage> {
   @override
   void dispose() {
     _fillSub?.cancel();
+    _actionSub?.cancel();
     _saveTimer?.cancel();
     _scrollController.dispose();
     _storeController.dispose();
@@ -295,6 +317,37 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   void _removeCustom(CustomField field) {
+    // 删除类目：用与清空表单一致的环形消散，粒子从卡片范围向光环汇聚后抹除。
+    final cardCtx = _fieldKey('${field.id}_card').currentContext;
+    final object = cardCtx?.findRenderObject();
+    Rect? cardRect;
+    if (object is RenderBox && object.hasSize) {
+      cardRect = object.localToGlobal(Offset.zero) & object.size;
+    }
+    final label = _customControllers['${field.id}_name']?.text ?? '';
+    final value = _customControllers[field.id]?.text ?? '';
+    final specs = <MoleculeText>[
+      if (label.trim().isNotEmpty && cardRect != null)
+        MoleculeText(
+          anchor: Offset(cardRect.right - 60, cardRect.top + 18),
+          text: label.trim(),
+          color: AppTokens.primaryText(context),
+          fontSize: 16,
+        ),
+      if (value.trim().isNotEmpty && cardRect != null)
+        MoleculeText(
+          anchor: Offset(cardRect.right - 26, cardRect.center.dy + 18),
+          text: value.trim(),
+          color: AppTokens.primaryText(context),
+          fontSize: 16,
+        ),
+    ];
+    if (specs.isNotEmpty) {
+      unawaited(
+        AppEffects.instance.ringDissolve(specs, bounds: cardRect),
+      );
+    }
+    HapticFeedback.lightImpact();
     setState(() {
       _customFields.removeWhere((f) => f.id == field.id);
       _customControllers.remove(field.id)?.dispose();
@@ -304,6 +357,8 @@ class _ReportPageState extends State<ReportPage> {
       _emojis = createEmojis(_customFields);
     });
     unawaited(_saveCustom());
+    _scheduleAutoSave();
+    AppEffects.instance.toast('已删除类目${label.trim().isEmpty ? '' : '「$label」'}');
   }
 
   void _snack(String message) {
@@ -464,6 +519,63 @@ class _ReportPageState extends State<ReportPage> {
     AppEffects.instance.toast('已删除该记录');
   }
 
+  /// 惊喜功能：智能录入——对手机说一句话或拍一张排班/报表，自动识别并填入所有数字。
+  /// 拍到的图片同时复制进剪贴板，可直接粘贴到企微。
+  Future<void> _openSmartInput() async {
+    FocusScope.of(context).unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext ctx) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.auto_awesome, size: 18),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '智能录入',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  Pressable(
+                    onTap: () => Navigator.of(ctx).pop(),
+                    child: const Icon(Icons.close, size: 22),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SmartInput(
+                currentValues: _values(),
+                customFields: _customFields,
+                onFilled: (Map<String, String> filled) {
+                  Navigator.of(ctx).pop();
+                  if (filled.isNotEmpty) _applyRemoteFill(filled);
+                },
+                onImagesChanged: (List<String> paths) {
+                  _capturedImages = paths;
+                },
+                onHint: (String hint) => AppEffects.instance.toast(hint),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (_capturedImages.isNotEmpty) {
+      await NativeService.copyImagesToClipboard(_capturedImages);
+    }
+  }
+
   void _dismissKeyboard() {
     FocusScope.of(context).unfocus();
   }
@@ -478,7 +590,8 @@ class _ReportPageState extends State<ReportPage> {
       destructive: true,
     );
     if (confirmed != true || !mounted) return;
-    FocusScope.of(context).unfocus();
+    // 对话框关闭后立刻移除所有焦点，避免清空后多个输入框同时残留光标乱闪。
+    _dismissKeyboard();
     final keys = <String>[..._controllers.keys];
     for (final field in _customFields) {
       keys.add(field.id);
@@ -508,6 +621,11 @@ class _ReportPageState extends State<ReportPage> {
         _customControllers['${field.id}1']?.clear();
         _customControllers['${field.id}2']?.clear();
       }
+    });
+    // 重建完成后再移除一次焦点，确保新挂载的 TextField 不会抢占光标。
+    _dismissKeyboard();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) FocusManager.instance.primaryFocus?.unfocus();
     });
     _scheduleAutoSave();
     AppEffects.instance.toast('已清空报数数据');
@@ -560,62 +678,8 @@ class _ReportPageState extends State<ReportPage> {
             ),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             children: <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Expanded(
-                    child: PageHeading(
-                      title: '报数',
-                      subtitle: '填好数字，复制到企微',
-                    ),
-                  ),
-                  Pressable(
-                    onTap: _openRecords,
-                    child: Container(
-                      margin: const EdgeInsets.only(top: 6),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTokens.accent(context),
-                        borderRadius: BorderRadius.circular(
-                          AppTokens.radiusPill,
-                        ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: AppTokens.accent(context).withOpacity(0.28),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            Icons.history,
-                            size: 15,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '草稿/历史 $_draftCount/$_historyCount',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                              fontFeatures: <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              // 顶部大标题区已移除：标题统一由原生/玻璃导航栏的「Tao-Work」承担，
+              // 首屏直接展示概览，减少一层视觉重复（用户要求取消该标题区）。
               GestureDetector(
                 onLongPress: _copyQuickSummary,
                 child: _ReportOverview(
@@ -643,6 +707,35 @@ class _ReportPageState extends State<ReportPage> {
                           ),
                         ),
                         const Spacer(),
+                        // 惊喜功能入口：语音/拍照智能录入。
+                        Pressable(
+                          onTap: _openSmartInput,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  Icons.auto_awesome,
+                                  size: 13,
+                                  color: AppTokens.statusGreen(context),
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '智能录入',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppTokens.statusGreen(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
                         Pressable(
                           onTap: _clearAllData,
                           child: Padding(
@@ -875,6 +968,17 @@ class _ReportPageState extends State<ReportPage> {
   Widget _previewCard() {
     final emojiOn = context.read<AppState>().emojiOn;
     final preview = _text;
+    final values = _values();
+    // 实时数值摘要：任意字段一填写就立刻变（不再因文案前几行固定而看似“没变化”）。
+    final filled = _filledCount;
+    final highlights = <String>[
+      for (final key in const <String>['sales', 'adt', 'at', 'foodStore', 'sr'])
+        if ((values[key] ?? '').trim().isNotEmpty)
+          '$key ${values[key]!.trim()}',
+    ];
+    final summary = filled == 0
+        ? '尚未填写 · 填好数字后这里实时显示发送文案'
+        : '已填 $filled 项${highlights.isEmpty ? '' : ' · ${highlights.join('  ')}'}';
     return AppCard(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -904,19 +1008,30 @@ class _ReportPageState extends State<ReportPage> {
           ),
           Divider(height: 1, color: AppTokens.hairline(context)),
           const SizedBox(height: 10),
+          // 实时摘要：强调色 + 等宽数字，任何输入都会即时反映。
           Text(
-            '每行随机表情，行行不重复 · 编辑后自动暂存',
-            style: TextStyle(fontSize: 12, color: AppTokens.secondary(context)),
-          ),
-          const SizedBox(height: 7),
-          Text(
-            preview.isEmpty ? '填写数据后在这里预览发送文案' : preview,
-            maxLines: 3,
+            summary,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 13,
+              fontWeight: FontWeight.w600,
+              height: 1.4,
+              color: filled == 0
+                  ? AppTokens.secondary(context)
+                  : AppTokens.accentInk(context),
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            preview.isEmpty ? '填写数据后在这里预览发送文案' : preview,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
               height: 1.5,
-              color: AppTokens.primaryText(context),
+              color: AppTokens.secondary(context),
             ),
           ),
         ],
@@ -925,9 +1040,13 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Widget _primaryBar() {
+    // 三个操作同一条玻璃操作条：一键复制（透明玻璃、缩小）+ 草稿历史 + 跳转企微。
+    // 草稿历史与企微按钮大小/样式完全一致；一键复制改用与顶栏/底栏同源的玻璃材质，
+    // opacity 更低（更通透），保留强调色文字保证对比度。
+    final glassText = AppTokens.accentInk(context);
     return AppGlassSurface(
       blur: 24,
-      opacity: 0.82,
+      opacity: 0.46,
       borderRadius: BorderRadius.circular(25),
       padding: const EdgeInsets.all(5),
       child: Row(
@@ -939,18 +1058,75 @@ class _ReportPageState extends State<ReportPage> {
                 height: 46,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: <Color>[Color(0xFF4F9BFF), Color(0xFF0071EC)],
-                  ),
+                  color: AppTokens.glassFill(context, opacity: 0.30),
                   borderRadius: BorderRadius.circular(21),
-                ),
-                child: const Text(
-                  '一键复制',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
+                  border: Border.all(
+                    color: AppTokens.glassBorder(context),
+                    width: 0.5,
                   ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.copy_all_outlined, size: 16, color: glassText),
+                    const SizedBox(width: 6),
+                    Text(
+                      '一键复制',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: glassText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          // 草稿/历史：样式、尺寸与企微按钮一致，位于企微左侧。
+          Pressable(
+            onTap: _openRecords,
+            child: Container(
+              width: 56,
+              height: 46,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: AppTokens.accentSoft(context),
+                borderRadius: BorderRadius.circular(21),
+              ),
+              child: IconTheme(
+                data: IconThemeData(color: AppTokens.accentInk(context)),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    const Icon(Icons.history, size: 19),
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 3,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTokens.accent(context),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '$_draftCount/$_historyCount',
+                          style: const TextStyle(
+                            fontSize: 8,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                            fontFeatures: <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -980,20 +1156,130 @@ class _ReportPageState extends State<ReportPage> {
 
   Widget _customFieldEditor(CustomField field, Map<String, String> values) {
     final secondary = AppTokens.secondary(context);
+    final accentInk = AppTokens.accentInk(context);
     final ruleName =
         rules.firstWhere(
           (r) => r['key'] == field.rule,
           orElse: () => rules.first,
         )['name'] ??
         '';
+
+    // 计算规则下拉（移到标题行，删除原来单独一行）。
+    Widget ruleChip() {
+      return Pressable(
+        onTap: () async {
+          final picked = await showAppOptionSheet<String>(
+            context,
+            title: '计算规则',
+            selected: field.rule,
+            options: rules
+                .map(
+                  (r) => AppSelectOption<String>(
+                    value: r['key'] ?? 'direct',
+                    label: r['name'] ?? '',
+                  ),
+                )
+                .toList(),
+          );
+          if (picked == null || picked == field.rule || !mounted) return;
+          setState(() {
+            field.rule = picked;
+            _emojis = createEmojis(_customFields);
+          });
+          unawaited(_saveCustom());
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: AppTokens.accentSoft(context),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                ruleName,
+                style: TextStyle(fontSize: 12, color: accentInk),
+              ),
+              const SizedBox(width: 2),
+              Icon(Icons.arrow_drop_down, size: 15, color: accentInk),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 数值输入：填写后右侧直接显示结果（结果行已删除）。
+    Widget valueRow({required String label, required String key, String hint = '如 21'}) {
+      final result = customValue(field, values);
+      return Container(
+        constraints: const BoxConstraints(minHeight: 46),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 72,
+              child: Text(label, style: TextStyle(fontSize: 14, color: secondary)),
+            ),
+            Expanded(
+              child: Focus(
+                onFocusChange: (focused) {
+                  if (focused) _ensureFieldVisible(key);
+                },
+                child: TextField(
+                  key: _fieldKey(key),
+                  controller: _customController(key),
+                  textAlign: TextAlign.right,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) {
+                    setState(() {});
+                    _scheduleAutoSave();
+                  },
+                  style: TextStyle(
+                    fontSize: 16,
+                    color: AppTokens.primaryText(context),
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    hintText: hint,
+                    hintStyle: TextStyle(fontSize: 13, color: secondary),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 64,
+              child: Text(
+                result.isEmpty ? '—' : result,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: accentInk,
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
-      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      key: _fieldKey('${field.id}_card'),
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(color: AppTokens.hairline(context), width: 0.5),
         ),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Row(
             children: <Widget>[
@@ -1021,7 +1307,7 @@ class _ReportPageState extends State<ReportPage> {
                     cursorColor: AppTokens.accent(context),
                     decoration: InputDecoration(
                       isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
@@ -1031,120 +1317,63 @@ class _ReportPageState extends State<ReportPage> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
+              ruleChip(),
+              const SizedBox(width: 2),
               Semantics(
                 button: true,
                 label: '删除类目 ${field.label}',
                 child: Pressable(
                   onTap: () => _removeCustom(field),
                   child: SizedBox(
-                    width: 44,
-                    height: 44,
+                    width: 40,
+                    height: 40,
                     child: Icon(
                       Icons.delete_outline,
                       size: 20,
-                      color: secondary,
+                      color: AppTokens.dangerInk(context),
                     ),
                   ),
                 ),
               ),
             ],
           ),
-          AppSelect(
-            label: '计算规则',
-            value: ruleName,
-            showDivider: false,
-            onTap: () async {
-              final picked = await showAppOptionSheet<String>(
-                context,
-                title: '计算规则',
-                selected: field.rule,
-                options: rules
-                    .map(
-                      (r) => AppSelectOption<String>(
-                        value: r['key'] ?? 'direct',
-                        label: r['name'] ?? '',
-                      ),
-                    )
-                    .toList(),
-              );
-              if (picked == null || picked == field.rule || !mounted) return;
-              setState(() {
-                field.rule = picked;
-                _emojis = createEmojis(_customFields);
-              });
-              unawaited(_saveCustom());
-            },
-          ),
           if (field.rule == 'base')
-            AppSelect(
-              label: '基数',
-              value: field.base,
-              showDivider: false,
-              onTap: () async {
-                final picked = await showAppOptionSheet<String>(
-                  context,
-                  title: '基数',
-                  selected: field.base,
-                  options: baseIds
-                      .map(
-                        (id) => AppSelectOption<String>(value: id, label: id),
-                      )
-                      .toList(),
-                );
-                if (picked == null || picked == field.base || !mounted) return;
-                setState(() => field.base = picked);
-                unawaited(_saveCustom());
-              },
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Pressable(
+                onTap: () async {
+                  final picked = await showAppOptionSheet<String>(
+                    context,
+                    title: '基数',
+                    selected: field.base,
+                    options: baseIds
+                        .map(
+                          (id) => AppSelectOption<String>(value: id, label: id),
+                        )
+                        .toList(),
+                  );
+                  if (picked == null || picked == field.base || !mounted) return;
+                  setState(() => field.base = picked);
+                  unawaited(_saveCustom());
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(
+                    '基数 ${field.base} ▾',
+                    style: TextStyle(fontSize: 12, color: accentInk),
+                  ),
+                ),
+              ),
             ),
           if (field.rule == 'ratio') ...<Widget>[
-            FieldRow(
-              key: _fieldKey('${field.id}1'),
-              label: '数值1',
-              controller: _customController('${field.id}1'),
-              hint: '如 21',
-              onFocusChange: (focused) {
-                if (focused) _ensureFieldVisible('${field.id}1');
-              },
-              onChanged: (_) {
-                setState(() {});
-                _scheduleAutoSave();
-              },
-            ),
-            FieldRow(
-              key: _fieldKey('${field.id}2'),
-              label: '数值2',
-              controller: _customController('${field.id}2'),
-              hint: '如 1',
-              showDivider: false,
-              onFocusChange: (focused) {
-                if (focused) _ensureFieldVisible('${field.id}2');
-              },
-              onChanged: (_) {
-                setState(() {});
-                _scheduleAutoSave();
-              },
-            ),
+            valueRow(label: '数值1', key: '${field.id}1', hint: '如 21'),
+            valueRow(label: '数值2', key: '${field.id}2', hint: '如 1'),
           ] else
-            FieldRow(
-              key: _fieldKey(field.id),
+            valueRow(
               label: field.rule == 'base' ? '数值' : '填写数值',
-              controller: _customController(field.id),
-              hint: '如 21',
-              showDivider: false,
-              onFocusChange: (focused) {
-                if (focused) _ensureFieldVisible(field.id);
-              },
-              onChanged: (_) {
-                setState(() {});
-                _scheduleAutoSave();
-              },
+              key: field.id,
             ),
-          StatRow(
-            label: '结果',
-            value: customValue(field, values),
-            emphasize: true,
-            showDivider: false,
-          ),
         ],
       ),
     );
