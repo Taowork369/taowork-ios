@@ -54,9 +54,11 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
   private var effectView: UIVisualEffectView?
   private var dockView: UIView?
   private var itemViews: [UIView] = []
+  private var indicator: UIView?
   private let channel: FlutterMethodChannel
   private var didDrag = false
   private var dragStartX: CGFloat = 0
+  private var dragStartOffset: CGFloat = 0
   private let selectionFeedback = UISelectionFeedbackGenerator()
 
   init(frame: CGRect, messenger: FlutterBinaryMessenger,
@@ -109,15 +111,15 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     return UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
   }
 
-  /// 与顶部导航胶囊共用同一组数值。0.28/0.42 的轻染色保留 UIGlassEffect 的
-  /// 折射与背景透视，日间不会再被 0.72 白层冲成一块实白。
+  /// 极轻染色：材质交给 UIGlassEffect 本身，contentView 只补一点 App 主题色。
+  /// 不再叠加厚白/厚黑层，避免整条看起来不透明（用户反馈的「多一层背景」）。
   private func tintColor() -> UIColor {
     if UIAccessibility.isReduceTransparencyEnabled {
       return isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white
     }
     return isDark
-      ? UIColor(white: 0.10, alpha: 0.42)
-      : UIColor.white.withAlphaComponent(0.28)
+      ? UIColor(white: 0.10, alpha: 0.18)
+      : UIColor.white.withAlphaComponent(0.10)
   }
 
   private func buildDock() {
@@ -154,6 +156,25 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       ev.bottomAnchor.constraint(equalTo: dock.bottomAnchor),
     ])
     effectView = ev
+
+    // 独立的高亮滑块：每个 item 自身不再铺白底，避免「多一层背景」造成的不透明。
+    // 只有这一层跟随手指连续移动，拖动全程无离散跳变、无逐帧动画堆积。
+    let indicator = UIView()
+    indicator.translatesAutoresizingMaskIntoConstraints = false
+    indicator.backgroundColor = itemColor(on: true)
+    indicator.layer.cornerRadius = 24
+    indicator.layer.cornerCurve = .continuous
+    indicator.isUserInteractionEnabled = false
+    dock.insertSubview(indicator, aboveSubview: ev)
+    NSLayoutConstraint.activate([
+      indicator.topAnchor.constraint(equalTo: dock.topAnchor, constant: 4),
+      indicator.bottomAnchor.constraint(equalTo: dock.bottomAnchor, constant: -4),
+      indicator.widthAnchor.constraint(equalTo: dock.widthAnchor,
+                                      multiplier: 1 / CGFloat(max(1, titles.count)),
+                                      constant: -8 / CGFloat(max(1, titles.count))),
+      indicator.leadingAnchor.constraint(equalTo: dock.leadingAnchor, constant: 4),
+    ])
+    self.indicator = indicator
 
     let stack = UIStackView()
     stack.axis = .horizontal
@@ -235,14 +256,22 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     case .began:
       didDrag = false
       dragStartX = point.x
-      highlight(index: index(nearestTo: point, in: host), animated: false)
+      dragStartOffset = indicatorOffset(index: selected)
     case .changed:
-      if abs(point.x - dragStartX) > 6 { didDrag = true }
+      // 滑块中心 = 起始偏移 + 手指位移，逐帧直接写到 transform，不排队任何动画。
+      let delta = point.x - dragStartX
+      if abs(delta) > 5 { didDrag = true }
       if didDrag {
-        highlight(index: index(nearestTo: point, in: host), animated: false)
+        let maxOffset = indicatorOffset(index: itemViews.count - 1)
+        let offset = (dragStartOffset + delta).clamped(to: 0...maxOffset)
+        setIndicatorOffset(offset, animated: false)
+        // 文字对比度跟随滑块中心，不需要给每个 item 铺背景。
+        let centerX = point.x
+        let active = nearestIndex(toX: centerX, in: host)
+        applyLabelColors(active: active)
       }
     case .ended:
-      let target = index(nearestTo: point, in: host)
+      let target = nearestIndex(toX: point.x, in: host)
       if didDrag {
         selectionFeedback.selectionChanged()
         if target != selected {
@@ -251,7 +280,6 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
         }
       }
       applySelection(animated: true)
-      // 下一帧再放开 didDrag，避免同一次手势补发的 tap 误触。
       DispatchQueue.main.async { [weak self] in self?.didDrag = false }
     case .cancelled, .failed:
       applySelection(animated: true)
@@ -261,12 +289,38 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     }
   }
 
-  private func index(nearestTo point: CGPoint, in view: UIView?) -> Int {
+  /// 第 index 格对应的滑块偏移量（相邻格间距）。
+  private func indicatorOffset(index: Int) -> CGFloat {
+    guard itemViews.count > 1,
+          let first = itemViews.first,
+          let second = itemViews.dropFirst().first else { return 0 }
+    let step = second.center.x - first.center.x
+    return step * CGFloat(max(0, min(index, itemViews.count - 1)))
+  }
+
+  private func setIndicatorOffset(_ offset: CGFloat, animated: Bool) {
+    guard let indicator = indicator else { return }
+    let transform = CGAffineTransform(translationX: offset, y: 0)
+    if animated {
+      UIView.animate(withDuration: 0.28, delay: 0,
+                     usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
+                     options: .curveEaseOut) {
+        indicator.transform = transform
+      }
+    } else {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      indicator.transform = transform
+      CATransaction.commit()
+    }
+  }
+
+  private func nearestIndex(toX x: CGFloat, in view: UIView?) -> Int {
     var best = 0
     var bestDistance = CGFloat.greatestFiniteMagnitude
     for (i, item) in itemViews.enumerated() {
       let center = item.superview?.convert(item.center, to: view) ?? item.center
-      let distance = abs(point.x - center.x)
+      let distance = abs(x - center.x)
       if distance < bestDistance {
         bestDistance = distance
         best = i
@@ -275,25 +329,11 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     return best
   }
 
-  /// 拖动中的高亮：直接设置 layer，无 UIView 动画，跟手不顿挫。
-  private func highlight(index active: Int, animated: Bool) {
+  /// 只切换文字颜色保证对比度；item 自身不再铺背景，避免多余的一层。
+  private func applyLabelColors(active: Int) {
     for (i, item) in itemViews.enumerated() {
-      let on = i == active
       let label = item.subviews.first as? UILabel
-      let color = itemColor(on: on)
-      let textColor = textContentColor(on: on)
-      if animated {
-        UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseOut) {
-          item.backgroundColor = color
-          label?.textColor = textColor
-        }
-      } else {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        item.backgroundColor = color
-        label?.textColor = textColor
-        CATransaction.commit()
-      }
+      label?.textColor = textContentColor(on: i == active)
     }
   }
 
@@ -301,7 +341,7 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     guard on else { return .clear }
     return isDark
       ? UIColor.white.withAlphaComponent(0.18)
-      : UIColor.white.withAlphaComponent(0.78)
+      : UIColor.white.withAlphaComponent(0.62)
   }
 
   private func textContentColor(on: Bool) -> UIColor {
@@ -325,6 +365,7 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       // App 内主题而非系统主题决定玻璃材质，日间/夜间都必须可见。
       self.container.overrideUserInterfaceStyle = style
       self.effectView?.contentView.backgroundColor = tint
+      self.indicator?.backgroundColor = self.itemColor(on: true)
       self.dockView?.layer.borderColor = border.cgColor
       self.dockView?.layer.shadowColor = shadow.cgColor
       self.applySelection(animated: false)
@@ -337,23 +378,8 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
   }
 
   private func applySelection(animated: Bool) {
-    if animated {
-      UIView.animate(withDuration: 0.3, delay: 0,
-                     usingSpringWithDamping: 0.82, initialSpringVelocity: 0.4,
-                     options: .curveEaseOut, animations: { [weak self] in
-        guard let self = self else { return }
-        for (i, item) in self.itemViews.enumerated() {
-          let on = i == self.selected
-          item.backgroundColor = self.itemColor(on: on)
-          (item.subviews.first as? UILabel)?.textColor = self.textContentColor(on: on)
-        }
-      })
-    } else {
-      for (i, item) in itemViews.enumerated() {
-        let on = i == selected
-        item.backgroundColor = itemColor(on: on)
-        (item.subviews.first as? UILabel)?.textColor = textContentColor(on: on)
-      }
-    }
+    let offset = indicatorOffset(index: selected)
+    setIndicatorOffset(offset, animated: animated)
+    applyLabelColors(active: selected)
   }
 }

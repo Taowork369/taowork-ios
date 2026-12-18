@@ -398,6 +398,25 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<void> _copy({bool showStamp = true}) async {
+    // 每次复制前都收焦点并复位所有光标，避免反复点击后多个输入框同时残留光标乱闪。
+    _dismissKeyboard();
+    for (final controller in _controllers.values) {
+      final v = controller.value;
+      controller.value = v.copyWith(
+        selection: const TextSelection.collapsed(offset: 0),
+        composing: TextRange.empty,
+      );
+    }
+    for (final controller in _customControllers.values) {
+      final v = controller.value;
+      controller.value = v.copyWith(
+        selection: const TextSelection.collapsed(offset: 0),
+        composing: TextRange.empty,
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) FocusManager.instance.primaryFocus?.unfocus();
+    });
     final text = _text;
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -545,7 +564,7 @@ class _ReportPageState extends State<ReportPage> {
     final confirmed = await showAppConfirmDialog(
       context,
       title: '清空报数数据',
-      message: '将清空当前填写的所有报数数值与自定义类目数值，门店名称保留；已保存的草稿和历史不受影响。',
+      message: '将清空所有报数数值与自定义类目数值；门店名称、自定义类目名称、草稿和历史都会保留。',
       cancelText: '取消',
       confirmText: '清空',
       destructive: true,
@@ -579,9 +598,8 @@ class _ReportPageState extends State<ReportPage> {
         controller.selection = const TextSelection.collapsed(offset: 0);
       }
       for (final field in _customFields) {
-        for (final key in <String>[
-          field.id, '${field.id}1', '${field.id}2', '${field.id}_name',
-        ]) {
+        // 类目名称保留：只有手动删除类目（或小豆删除）时才移除，清空数据不动它。
+        for (final key in <String>[field.id, '${field.id}1', '${field.id}2']) {
           final controller = _customControllers[key];
           controller?.clear();
           controller?.selection = const TextSelection.collapsed(offset: 0);
@@ -907,6 +925,82 @@ class _ReportPageState extends State<ReportPage> {
     );
   }
 
+  /// 点击「已填 N 项」查看完整发送文案：有填写内容才可触发。
+  Future<void> _showFullPreview() async {
+    if (_filledCount == 0 || !mounted) return;
+    _dismissKeyboard();
+    final fullText = _text;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext ctx) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16, 16, 16, MediaQuery.of(ctx).viewPadding.bottom + 20,
+          ),
+          child: AppCard(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(Icons.article_outlined,
+                        size: 18, color: AppTokens.accentInk(context)),
+                    const SizedBox(width: 8),
+                    Text(
+                      '完整预览',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: AppTokens.primaryText(context),
+                      ),
+                    ),
+                    const Spacer(),
+                    Pressable(
+                      onTap: () => Navigator.of(ctx).pop(),
+                      child: const Icon(Icons.close, size: 22),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.5,
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      fullText.isEmpty ? '（空）' : fullText,
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.6,
+                        color: AppTokens.primaryText(context),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                AppPrimaryButton(
+                  text: '复制全部',
+                  icon: Icons.copy_all_outlined,
+                  onPressed: () {
+                    unawaited(
+                      Clipboard.setData(ClipboardData(text: fullText)),
+                    );
+                    Navigator.of(ctx).pop();
+                    AppEffects.instance.toast('已复制 · 可粘贴到企微');
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _previewCard() {
     final emojiOn = context.read<AppState>().emojiOn;
     final values = _values();
@@ -958,18 +1052,39 @@ class _ReportPageState extends State<ReportPage> {
           Divider(height: 1, color: AppTokens.hairline(context)),
           const SizedBox(height: 10),
           // 实时摘要：强调色 + 等宽数字，任何输入都会即时反映。
-          Text(
-            summary,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              height: 1.4,
-              color: filled == 0
-                  ? AppTokens.secondary(context)
-                  : AppTokens.accentInk(context),
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          // 有填写内容时整行可点击，展开完整发送文案预览。
+          Pressable(
+            onTap: filled == 0 ? null : _showFullPreview,
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    summary,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                      color: filled == 0
+                          ? AppTokens.secondary(context)
+                          : AppTokens.accentInk(context),
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ),
+                if (filled > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: AppTokens.accentInk(context),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -995,7 +1110,7 @@ class _ReportPageState extends State<ReportPage> {
     final glassText = AppTokens.accentInk(context);
     return AppGlassSurface(
       blur: 24,
-      opacity: 0.32,
+      opacity: 0.22,
       borderRadius: BorderRadius.circular(25),
       padding: const EdgeInsets.all(5),
       child: Row(
@@ -1006,8 +1121,9 @@ class _ReportPageState extends State<ReportPage> {
               child: Container(
                 height: 46,
                 alignment: Alignment.center,
+                // 与顶栏/Dock 同款单层玻璃：不再叠第二层 glassFill，避免发白不透明。
                 decoration: BoxDecoration(
-                  color: AppTokens.glassFill(context, opacity: 0.24),
+                  color: AppTokens.glassFill(context, opacity: 0.06),
                   borderRadius: BorderRadius.circular(21),
                   border: Border.all(
                     color: AppTokens.glassBorder(context),
@@ -1037,23 +1153,28 @@ class _ReportPageState extends State<ReportPage> {
           Pressable(
             onTap: _openRecords,
             child: Container(
-              width: 78,
+              width: 72,
               height: 46,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: AppTokens.accentSoft(context),
                 borderRadius: BorderRadius.circular(21),
               ),
-              child: IconTheme(
-                data: IconThemeData(color: AppTokens.accentInk(context)),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: <Widget>[
-                    const Icon(Icons.history, size: 19),
-                    Positioned(
-                      right: 4,
-                      top: 4,
-                      child: Container(
+              child: Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  Text(
+                    '历史',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: AppTokens.accentInk(context),
+                    ),
+                  ),
+                  Positioned(
+                    right: 2,
+                    top: 3,
+                    child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 4,
                           vertical: 1,
@@ -1079,7 +1200,6 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ),
             ),
-          ),
           const SizedBox(width: 6),
           Pressable(
             onTap: _openWeCom,

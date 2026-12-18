@@ -110,7 +110,8 @@ class _SchedulePageState extends State<SchedulePage> {
   /// 概览卡片：今日高亮出勤、人数/工时汇总、岗位色块、冲突提示（#1/#6/#7/#8/#9）。
   Widget _overviewCard() {
     final overview = _overview();
-    final conflicts = _conflictIds();
+    // 与「当日视图」同一口径：只提示当前日期的冲突，确保列表里确实能看到标红。
+    final conflicts = _conflictIds(onlyDate: dateKey(_selectedDate));
     final people = (overview['peopleCount'] as num?)?.toInt() ?? 0;
     final totalHours = (overview['totalHours'] as num?) ?? 0;
     final shiftCount = (overview['shiftCount'] as num?)?.toInt() ?? 0;
@@ -231,9 +232,12 @@ class _SchedulePageState extends State<SchedulePage> {
       );
 
   /// 有冲突 / 重复的班次 id 集合，用于界面标红（#1/#14）。
-  Set<String> _conflictIds() {
+  /// [onlyDate] 传入时只统计该日期——与「当日视图」列表保持一致，
+  /// 避免提示说「已标红」但冲突其实在别的日期、当前列表看不到红色。
+  Set<String> _conflictIds({String? onlyDate}) {
     final ids = <String>{};
     for (final s in _shifts) {
+      if (onlyDate != null && dateKey(s.date) != onlyDate) continue;
       final conflicts = ShiftActions().detectConflicts(s, _shifts, excludeId: s.id);
       if (conflicts.isNotEmpty) {
         ids.add(s.id);
@@ -1025,7 +1029,7 @@ class _SchedulePageState extends State<SchedulePage> {
     final mine = myShifts(_shifts, _selectedDate, appState.myName);
     final colleagues = colleaguesOf(_shifts, _selectedDate, appState.myName);
     final secondary = AppTokens.secondary(context);
-    final conflictIds = _conflictIds();
+    final conflictIds = _conflictIds(onlyDate: dateKey(_selectedDate));
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -1093,24 +1097,10 @@ class _SchedulePageState extends State<SchedulePage> {
                   showDivider: false,
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: AppPrimaryButton(
-                        text: '添加班次',
-                        icon: Icons.add,
-                        onPressed: _addShift,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: AppSecondaryButton(
-                        text: '粘贴识别',
-                        icon: Icons.content_paste,
-                        onPressed: _openPasteDialog,
-                      ),
-                    ),
-                  ],
+                AppPrimaryButton(
+                  text: '添加班次',
+                  icon: Icons.add,
+                  onPressed: _addShift,
                 ),
                 const SizedBox(height: 10),
                 AppSecondaryButton(
@@ -1126,26 +1116,6 @@ class _SchedulePageState extends State<SchedulePage> {
                         text: '复制本周',
                         icon: Icons.copy_all_outlined,
                         onPressed: _copyWeekText,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: AppSecondaryButton(
-                        text: '导出表格',
-                        icon: Icons.table_chart_outlined,
-                        onPressed: _exportWeekText,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: AppSecondaryButton(
-                        text: '班次模板',
-                        icon: Icons.content_copy,
-                        onPressed: _openTemplates,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1646,15 +1616,16 @@ class _SchedulePageState extends State<SchedulePage> {
     final overtime = effectiveHours > 12;
     final role = shift.role.trim().toUpperCase();
     final flags = <String>[
+      if (conflict) '⚠ 冲突',
       if (overnight) '跨夜',
       if (overtime) '超时',
       if (shift.breakMinutes > 0) '休息${shift.breakMinutes}分',
     ];
     return Container(
       constraints: const BoxConstraints(minHeight: 58),
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: EdgeInsets.symmetric(vertical: 8, horizontal: conflict ? 8 : 0),
       decoration: BoxDecoration(
-        color: conflict ? AppTokens.danger.withOpacity(0.08) : null,
+        color: conflict ? AppTokens.danger.withOpacity(0.16) : null,
         border: Border(
           bottom: showDivider
               ? BorderSide(color: AppTokens.hairline(context), width: 0.5)

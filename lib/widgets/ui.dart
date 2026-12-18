@@ -304,8 +304,8 @@ class _AppSegmentedState<T> extends State<AppSegmented<T>> {
         }
 
         double leftAt(double dx) {
-          final idx = indexAt(dx);
-          return (idx * itemWidth).clamp(0.0, (n - 1) * itemWidth);
+          // 指示块中心连续跟随手指，不再吸附到整格中心——拖动全程跟手、不跳格。
+          return (dx - 2 - itemWidth / 2).clamp(0.0, (n - 1) * itemWidth);
         }
 
         void commit(int idx) {
@@ -339,7 +339,8 @@ class _AppSegmentedState<T> extends State<AppSegmented<T>> {
             child: Stack(
               children: <Widget>[
                 AnimatedPositioned(
-                  duration: Duration(milliseconds: _dragLeft != null ? 90 : 240),
+                  // 拖动中用 0ms 让指示块逐帧紧贴手指（无补间滞后），松手才用 200ms 归位。
+                  duration: Duration(milliseconds: _dragLeft != null ? 0 : 200),
                   curve: Curves.easeOut,
                   left: indicatorLeft,
                   top: 0,

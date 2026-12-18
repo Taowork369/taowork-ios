@@ -262,9 +262,9 @@ class _GlassDockState extends State<GlassDock>
                       end: Alignment.bottomCenter,
                       colors: <Color>[
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.42 : 0.28),
+                            .withOpacity(isDark ? 0.18 : 0.10),
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.42 : 0.28),
+                            .withOpacity(isDark ? 0.18 : 0.10),
                       ],
                     ),
                     border: Border.all(
@@ -293,7 +293,7 @@ class _GlassDockState extends State<GlassDock>
                             decoration: BoxDecoration(
                               color: isDark
                                   ? Colors.white.withOpacity(0.14)
-                                  : Colors.white.withOpacity(0.88),
+                                  : Colors.white.withOpacity(0.62),
                               borderRadius: BorderRadius.circular(27),
                               border: Border.all(
                                 color: AppTokens.glassBorder(context),
