@@ -735,10 +735,13 @@ class ControlServer {
       }
     }
 
-    // 即时动作：copy（一键复制）/ clear（清空报数）/ stamp（印章）/ records（草稿历史）
+    // 即时动作：复制/清空/印章/草稿历史/快速摘要/跳企微/智能录入
     final action = body['action']?.toString();
     if (action != null &&
-        const <String>{'copy', 'clear', 'stamp', 'records'}.contains(action)) {
+        const <String>{
+          'copy', 'clear', 'stamp', 'records',
+          'quickcopy', 'openwecom', 'smartinput',
+        }.contains(action)) {
       emitAction(action);
       applied.add('action:$action');
     }

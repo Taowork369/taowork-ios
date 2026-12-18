@@ -102,6 +102,9 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `report.copy` | 一键复制报数文案 | `{}` |
 | `report.clear` | 清空当前报数数据 | `{}` |
 | `report.stamp` | 显示星巴克印章 | `{}` |
+| `report.quickcopy` | 复制一句话快速摘要（门店+日期+关键指标） | `{}` |
+| `openwecom` | 复制文案并跳转企业微信 | `{}` |
+| `smartinput` | 打开智能录入（语音/拍照识别填表） | `{}` |
 | `diagnostics` | 只读诊断（不写业务数据） | `{}` |
 | `storage.restore` | 从最近备份还原指定键 | `{"key":"report_drafts"}` |
 | `logs` | 最近 100 条本机调用日志 | `{}` |

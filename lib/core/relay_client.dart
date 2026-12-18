@@ -506,6 +506,21 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         path = '/api/settings/update';
         params = <String, dynamic>{'action': 'stamp'};
         break;
+      case 'report.quickcopy':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'quickcopy'};
+        break;
+      case 'openwecom':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'openwecom'};
+        break;
+      case 'smartinput':
+        method = 'POST';
+        path = '/api/settings/update';
+        params = <String, dynamic>{'action': 'smartinput'};
+        break;
       case 'diagnostics':
         method = 'GET';
         path = '/api/diagnostics';

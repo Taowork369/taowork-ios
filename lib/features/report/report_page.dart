@@ -80,6 +80,15 @@ class _ReportPageState extends State<ReportPage> {
         case 'records':
           unawaited(_openRecords());
           break;
+        case 'quickcopy':
+          unawaited(_copyQuickSummary());
+          break;
+        case 'openwecom':
+          unawaited(_openWeCom());
+          break;
+        case 'smartinput':
+          unawaited(_openSmartInput());
+          break;
       }
     });
   }
