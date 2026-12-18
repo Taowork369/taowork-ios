@@ -263,7 +263,8 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       if abs(delta) > 5 { didDrag = true }
       if didDrag {
         let maxOffset = indicatorOffset(index: itemViews.count - 1)
-        let offset = (dragStartOffset + delta).clamped(to: 0...maxOffset)
+        let raw = dragStartOffset + delta
+        let offset = max(0, min(raw, maxOffset))
         setIndicatorOffset(offset, animated: false)
         // 文字对比度跟随滑块中心，不需要给每个 item 铺背景。
         let centerX = point.x
