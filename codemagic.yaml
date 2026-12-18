@@ -1,0 +1,85 @@
+workflows:
+  tao-work-ios-self-sign:
+    name: Tao work iOS IPA (self-sign ready)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        BUNDLE_ID: com.taowork.taowork
+        DISPLAY_NAME: Tao work
+      flutter: 3.35.0
+      xcode: latest
+      cocoapods: default
+
+    triggering:
+      events:
+        - push
+        - tag
+        - manual
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+
+    scripts:
+      - name: Preserve custom iOS sources
+        script: |
+          rm -rf /tmp/taowork_ios_custom
+          mkdir -p /tmp/taowork_ios_custom
+          cp -R ios /tmp/taowork_ios_custom/
+
+      - name: Materialize standard Xcode project
+        script: |
+          flutter create --platforms=ios --org com.taowork --project-name taowork --no-pub bootstrap
+          rm -rf ios
+          cp -R bootstrap/ios ./ios
+          rm -rf bootstrap
+          cp -R /tmp/taowork_ios_custom/ios/Runner/AppDelegate.swift ios/Runner/
+          cp /tmp/taowork_ios_custom/ios/Runner/NativeBridge.swift ios/Runner/
+          cp /tmp/taowork_ios_custom/ios/Runner/GlassDock.swift ios/Runner/
+          cp /tmp/taowork_ios_custom/ios/Runner/GlassNavigationBar.swift ios/Runner/
+          cp /tmp/taowork_ios_custom/ios/Runner/PrivacyInfo.xcprivacy ios/Runner/
+          cp -R /tmp/taowork_ios_custom/ios/Scripts ios/
+
+      - name: Configure Info.plist
+        script: |
+          PLIST=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName ${DISPLAY_NAME}" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string wxwork" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string weixin" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 用于拍摄班次表和报数凭证，自动识别填入" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 用于选择照片识别并填入报数" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 用于保存识别后的照片到相册" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 用于把您说出的报数内容识别并自动填入" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 用于语音输入报数" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 用于在同一局域网内与小豆控制端通信（本地 HTTP 接口，Bearer Token 鉴权）" "$PLIST" 2>/dev/null || true
+
+      - name: Install dependencies
+        script: flutter pub get
+
+      - name: Configure Runner target (native sources + bundle id)
+        script: |
+          sudo gem install xcodeproj --no-document
+          BUNDLE_ID="$BUNDLE_ID" DEPLOYMENT_TARGET='26.0' ruby ios/Scripts/configure_runner.rb
+
+      - name: Dart static check
+        script: dart analyze --no-fatal-warnings lib
+
+      - name: Build iOS release without code signing
+        script: flutter build ios --release --no-codesign
+
+      - name: Package ad-hoc signed IPA
+        script: |
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          if [ -d Payload/Runner.app/PlugIns ]; then
+            find Payload/Runner.app/PlugIns -maxdepth 1 -name '*.appex' -print0 \
+              | xargs -0 -I {} codesign --force --sign - {}
+          fi
+          codesign --force --deep --sign - Payload/Runner.app
+          zip -qr taowork-self-sign-ready.ipa Payload
+
+    artifacts:
+      - taowork-self-sign-ready.ipa
