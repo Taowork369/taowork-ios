@@ -6,12 +6,11 @@ import Photos
 
 /// 原生能力桥：Vision OCR、图片保存到相册、剪贴板图片、企微跳转、玻璃 Dock。
 /// 所有 Flutter 侧调用都通过 com.taowork/native 这个 MethodChannel。
-final class NativeBridge: NSObject, FlutterPlugin, FlutterStreamHandler {
+final class NativeBridge: NSObject, FlutterPlugin {
 
   static let channelName = "com.taowork/native"
   static let dockChannelName = "com.taowork/glass_dock"
 
-  private var dockSink: FlutterEventSink?
   private var dockView: GlassDockPlatformView?
 
   static func register(with registrar: FlutterPluginRegistrar) {
@@ -21,7 +20,7 @@ final class NativeBridge: NSObject, FlutterPlugin, FlutterStreamHandler {
 
     let dock = FlutterEventChannel(
       name: dockChannelName + "/events", binaryMessenger: registrar.messenger())
-    dock.setStreamHandler(instance)
+    dock.setStreamHandler(DockEventRelay.shared)
 
     registrar.register(
       GlassDockFactory(messenger: registrar.messenger()),
@@ -36,33 +35,21 @@ final class NativeBridge: NSObject, FlutterPlugin, FlutterStreamHandler {
       withId: GlassNavConstants.channelName)
   }
 
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-    dockSink = events
-    return nil
-  }
-
-  func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    dockSink = nil
-    return nil
-  }
-
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "recognizeText":
       recognizeText(call, result)
     case "saveImageToPhotos":
       saveImageToPhotos(call, result)
-    case "copyImagesToClipboard":
-      copyImagesToClipboard(call, result)
     case "openWeCom":
       openWeCom(result)
     case "isWeComInstalled":
       let ok = UIApplication.shared.canOpenURL(URL(string: "wxwork://")!)
       result(ok)
     case "dockTap":
-      // 原生 Dock 点击回传 Flutter（index）
-      if let index = call.arguments as? Int {
-        dockSink?(index)
+      // 兼容旧调用：统一转发到 Dock 自己的事件流。
+      if let num = call.arguments as? NSNumber {
+        DockEventRelay.shared.send(num.intValue)
       }
       result(nil)
     case "navAction":
@@ -140,23 +127,6 @@ final class NativeBridge: NSObject, FlutterPlugin, FlutterStreamHandler {
     }) { success, _ in
       DispatchQueue.main.async { result(success) }
     }
-  }
-
-  // MARK: - 复制图片到剪贴板（企微粘贴用）
-
-  private func copyImagesToClipboard(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
-    guard let args = call.arguments as? [String: Any],
-          let paths = args["paths"] as? [String] else {
-      result(false)
-      return
-    }
-    var images: [UIImage] = []
-    for p in paths {
-      if let img = UIImage(contentsOfFile: p) { images.append(img) }
-    }
-    guard !images.isEmpty else { result(false); return }
-    UIPasteboard.general.images = images
-    result(true)
   }
 
   // MARK: - 企业微信 / 微信跳转

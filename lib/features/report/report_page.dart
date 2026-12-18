@@ -13,7 +13,6 @@ import '../../models/models.dart';
 import '../../widgets/molecular_effects.dart';
 import '../../widgets/ui.dart';
 import 'report_logic.dart';
-import 'smart_input.dart';
 
 class ReportPage extends StatefulWidget {
   const ReportPage({super.key});
@@ -32,7 +31,6 @@ class _ReportPageState extends State<ReportPage> {
   final Map<String, TextEditingController> _customControllers =
       <String, TextEditingController>{};
   List<CustomField> _customFields = <CustomField>[];
-  List<String> _capturedImages = <String>[];
   Map<String, String> _emojis = <String, String>{};
   String _storeName = '';
   int _historyCount = 0;
@@ -86,9 +84,6 @@ class _ReportPageState extends State<ReportPage> {
         case 'openwecom':
           unawaited(_openWeCom());
           break;
-        case 'smartinput':
-          unawaited(_openSmartInput());
-          break;
       }
     });
   }
@@ -124,18 +119,36 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   /// 输入框里那段数值的屏幕锚点，用于从真实笔画位置生成粒子。
-  MoleculeText? _textSpec(String key, String value) {
+  /// 右对齐数值锚点就是输入框右端；左对齐类目名按实际文字宽度算右端。
+  MoleculeText? _textSpec(
+    String key,
+    String value, {
+    TextAlign align = TextAlign.right,
+    double fontSize = 17,
+  }) {
     if (!mounted || value.trim().isEmpty) return null;
     final box = _fieldKey(key).currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return null;
-    final anchor = box.localToGlobal(
-      Offset(box.size.width - 26, box.size.height / 2),
-    );
+    final text = value.trim();
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final dx = align == TextAlign.left
+      ? (2 + painter.width).clamp(0.0, box.size.width).toDouble()
+      : (box.size.width - 2).clamp(0.0, box.size.width).toDouble();
+    final anchor = box.localToGlobal(Offset(dx, box.size.height / 2));
     return MoleculeText(
       anchor: anchor,
-      text: value.trim(),
+      text: text,
       color: AppTokens.primaryText(context),
-      fontSize: 17,
+      fontSize: fontSize,
     );
   }
 
@@ -335,22 +348,18 @@ class _ReportPageState extends State<ReportPage> {
     }
     final label = _customControllers['${field.id}_name']?.text ?? '';
     final value = _customControllers[field.id]?.text ?? '';
-    final specs = <MoleculeText>[
-      if (label.trim().isNotEmpty && cardRect != null)
-        MoleculeText(
-          anchor: Offset(cardRect.right - 60, cardRect.top + 18),
-          text: label.trim(),
-          color: AppTokens.primaryText(context),
-          fontSize: 16,
-        ),
-      if (value.trim().isNotEmpty && cardRect != null)
-        MoleculeText(
-          anchor: Offset(cardRect.right - 26, cardRect.center.dy + 18),
-          text: value.trim(),
-          color: AppTokens.primaryText(context),
-          fontSize: 16,
-        ),
-    ];
+    // 直接取真实输入框的渲染位置，而不是按卡片猜偏移，粒子才会从文字上被卷走。
+    final specs = <MoleculeText?>[
+      _textSpec(
+        '${field.id}_name', label,
+        align: TextAlign.left, fontSize: 16,
+      ),
+      if (field.rule == 'ratio')
+        _textSpec('${field.id}1', _customControllers['${field.id}1']?.text ?? '',
+            fontSize: 16)
+      else
+        _textSpec(field.id, value, fontSize: 16),
+    ].whereType<MoleculeText>().toList();
     if (specs.isNotEmpty) {
       unawaited(
         AppEffects.instance.ringDissolve(specs, bounds: cardRect),
@@ -528,63 +537,6 @@ class _ReportPageState extends State<ReportPage> {
     AppEffects.instance.toast('已删除该记录');
   }
 
-  /// 惊喜功能：智能录入——对手机说一句话或拍一张排班/报表，自动识别并填入所有数字。
-  /// 拍到的图片同时复制进剪贴板，可直接粘贴到企微。
-  Future<void> _openSmartInput() async {
-    FocusScope.of(context).unfocus();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (BuildContext ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            16,
-            16,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  const Icon(Icons.auto_awesome, size: 18),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '智能录入',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  Pressable(
-                    onTap: () => Navigator.of(ctx).pop(),
-                    child: const Icon(Icons.close, size: 22),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              SmartInput(
-                currentValues: _values(),
-                customFields: _customFields,
-                onFilled: (Map<String, String> filled) {
-                  Navigator.of(ctx).pop();
-                  if (filled.isNotEmpty) _applyRemoteFill(filled);
-                },
-                onImagesChanged: (List<String> paths) {
-                  _capturedImages = paths;
-                },
-                onHint: (String hint) => AppEffects.instance.toast(hint),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-    if (_capturedImages.isNotEmpty) {
-      await NativeService.copyImagesToClipboard(_capturedImages);
-    }
-  }
-
   void _dismissKeyboard() {
     FocusScope.of(context).unfocus();
   }
@@ -624,17 +576,27 @@ class _ReportPageState extends State<ReportPage> {
     setState(() {
       for (final controller in _controllers.values) {
         controller.clear();
+        controller.selection = const TextSelection.collapsed(offset: 0);
       }
       for (final field in _customFields) {
-        _customControllers[field.id]?.clear();
-        _customControllers['${field.id}1']?.clear();
-        _customControllers['${field.id}2']?.clear();
+        for (final key in <String>[
+          field.id, '${field.id}1', '${field.id}2', '${field.id}_name',
+        ]) {
+          final controller = _customControllers[key];
+          controller?.clear();
+          controller?.selection = const TextSelection.collapsed(offset: 0);
+        }
       }
+      _storeController.selection = const TextSelection.collapsed(offset: 0);
     });
     // 重建完成后再移除一次焦点，确保新挂载的 TextField 不会抢占光标。
     _dismissKeyboard();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) FocusManager.instance.primaryFocus?.unfocus();
+      if (!mounted) return;
+      FocusManager.instance.primaryFocus?.unfocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) FocusManager.instance.primaryFocus?.unfocus();
+      });
     });
     _scheduleAutoSave();
     AppEffects.instance.toast('已清空报数数据');
@@ -716,35 +678,6 @@ class _ReportPageState extends State<ReportPage> {
                           ),
                         ),
                         const Spacer(),
-                        // 惊喜功能入口：语音/拍照智能录入。
-                        Pressable(
-                          onTap: _openSmartInput,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Icon(
-                                  Icons.auto_awesome,
-                                  size: 13,
-                                  color: AppTokens.statusGreen(context),
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  '智能录入',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: AppTokens.statusGreen(context),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
                         Pressable(
                           onTap: _clearAllData,
                           child: Padding(
@@ -976,18 +909,25 @@ class _ReportPageState extends State<ReportPage> {
 
   Widget _previewCard() {
     final emojiOn = context.read<AppState>().emojiOn;
-    final preview = _text;
     final values = _values();
-    // 实时数值摘要：任意字段一填写就立刻变（不再因文案前几行固定而看似“没变化”）。
     final filled = _filledCount;
+    // 只列出已填字段，且把最后一项放在摘要里：任何一次输入都会立刻改变预览。
     final highlights = <String>[
-      for (final key in const <String>['sales', 'adt', 'at', 'foodStore', 'sr'])
-        if ((values[key] ?? '').trim().isNotEmpty)
-          '$key ${values[key]!.trim()}',
+      for (final cfg in lineOrder)
+        if (!cfg.isDivider && (values[cfg.id] ?? '').trim().isNotEmpty)
+          '${cfg.label} ${values[cfg.id]!.trim()}',
+      for (final field in _customFields)
+        if (field.label.trim().isNotEmpty && customValue(field, values).isNotEmpty)
+          '${field.label.trim()} ${customValue(field, values)}',
     ];
     final summary = filled == 0
         ? '尚未填写 · 填好数字后这里实时显示发送文案'
-        : '已填 $filled 项${highlights.isEmpty ? '' : ' · ${highlights.join('  ')}'}';
+        : '已填 $filled 项${highlights.isEmpty ? '' : ' · 最近 ${highlights.last}'}';
+    final preview = highlights.isEmpty
+        ? ''
+        : (highlights.length <= 5
+            ? highlights.join(' · ')
+            : '${highlights.sublist(0, 4).join(' · ')} … ${highlights.last}');
     return AppCard(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -1055,7 +995,7 @@ class _ReportPageState extends State<ReportPage> {
     final glassText = AppTokens.accentInk(context);
     return AppGlassSurface(
       blur: 24,
-      opacity: 0.46,
+      opacity: 0.32,
       borderRadius: BorderRadius.circular(25),
       padding: const EdgeInsets.all(5),
       child: Row(
@@ -1067,7 +1007,7 @@ class _ReportPageState extends State<ReportPage> {
                 height: 46,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: AppTokens.glassFill(context, opacity: 0.30),
+                  color: AppTokens.glassFill(context, opacity: 0.24),
                   borderRadius: BorderRadius.circular(21),
                   border: Border.all(
                     color: AppTokens.glassBorder(context),
@@ -1097,7 +1037,7 @@ class _ReportPageState extends State<ReportPage> {
           Pressable(
             onTap: _openRecords,
             child: Container(
-              width: 56,
+              width: 78,
               height: 46,
               alignment: Alignment.center,
               decoration: BoxDecoration(
@@ -1115,7 +1055,7 @@ class _ReportPageState extends State<ReportPage> {
                       top: 4,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 3,
+                          horizontal: 4,
                           vertical: 1,
                         ),
                         decoration: BoxDecoration(
@@ -1125,8 +1065,8 @@ class _ReportPageState extends State<ReportPage> {
                         child: Text(
                           '$_draftCount/$_historyCount',
                           style: const TextStyle(
-                            fontSize: 8,
-                            fontWeight: FontWeight.w700,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
                             color: Colors.white,
                             fontFeatures: <FontFeature>[
                               FontFeature.tabularFigures(),

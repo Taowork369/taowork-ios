@@ -10,7 +10,9 @@
   python xiaodou_client.py drafts
   python xiaodou_client.py shifts
   python xiaodou_client.py fill --values '{"sales":"10320.5","adt":"233"}'
-  python xiaodou_client.py addshift --name 张志超 --date 2026-12-15 --start 09:00 --end 18:00 --hours 9 --role SM
+  python xiaodou_client.py addshift --name 张志超 --date 2026-12-15 --start 09:00 --end 18:00 --hours 9 --role SM --staff-id E012
+  python xiaodou_client.py upshift --name 张志超 --date 2026-12-07 --start 09:00 --end 18:00 --hours 9
+  python xiaodou_client.py importshifts --file shifts.json
   python xiaodou_client.py updshift --id shift_xxx --end 20:00 --hours 10
   python xiaodou_client.py delshift --id shift_xxx
   python xiaodou_client.py conflicts
@@ -102,9 +104,22 @@ def main():
     a.add_argument("--end", default="18:00")
     a.add_argument("--hours", default=None)
     a.add_argument("--role", default=None, help="岗位 SM / BA / SS")
+    a.add_argument("--staff-id", dest="staff_id", default=None, help="员工编号，写入并持久化")
     a.add_argument("--break", dest="break_minutes", default=None, help="休息分钟")
     a.add_argument("--on-conflict", dest="on_conflict", default=None,
-                   help="重复时：reject 拒绝 / replace 覆盖 / append 追加")
+                   help="重复时：reject 拒绝 / replace 覆盖（默认）/ append 追加")
+
+    up = sub.add_parser("upshift")
+    up.add_argument("--name", required=True)
+    up.add_argument("--date", required=True)
+    up.add_argument("--start", default="09:00")
+    up.add_argument("--end", default="18:00")
+    up.add_argument("--hours", default=None)
+    up.add_argument("--role", default=None)
+    up.add_argument("--staff-id", dest="staff_id", default=None)
+
+    im = sub.add_parser("importshifts")
+    im.add_argument("--file", required=True, help="JSON 文件：班次对象数组或 {\"shifts\":[...]}")
 
     u = sub.add_parser("updshift")
     u.add_argument("--id", required=True)
@@ -113,6 +128,8 @@ def main():
     u.add_argument("--start", default=None)
     u.add_argument("--end", default=None)
     u.add_argument("--hours", default=None)
+    u.add_argument("--role", default=None)
+    u.add_argument("--staff-id", dest="staff_id", default=None)
 
     d = sub.add_parser("delshift")
     d.add_argument("--id", required=True)
@@ -207,15 +224,35 @@ def main():
             body["role"] = args.role
         if args.break_minutes is not None:
             body["breakMinutes"] = args.break_minutes
+        if args.staff_id is not None:
+            body["staffId"] = args.staff_id
         if args.on_conflict is not None:
             body["onConflict"] = args.on_conflict
         call("shift.add", body)
+    elif args.cmd == "upshift":
+        body = {"name": args.name, "date": args.date, "start": args.start, "end": args.end}
+        if args.hours is not None:
+            body["hours"] = args.hours
+        if args.role is not None:
+            body["role"] = args.role
+        if args.staff_id is not None:
+            body["staffId"] = args.staff_id
+        call("shift.upsert", body)
+    elif args.cmd == "importshifts":
+        try:
+            with open(args.file, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            shifts = payload if isinstance(payload, list) else payload.get("shifts", [])
+        except Exception as e:
+            print(json.dumps({"ok": False, "code": 1, "message": "导入文件读取失败: %s" % e}, ensure_ascii=False))
+            return
+        call("shift.import", {"shifts": shifts})
     elif args.cmd == "updshift":
         body = {"id": args.id}
-        for k in ("name", "date", "start", "end", "hours"):
+        for k in ("name", "date", "start", "end", "hours", "role", "staff_id"):
             v = getattr(args, k)
             if v is not None:
-                body[k] = v
+                body["staffId" if k == "staff_id" else k] = v
         call("shift.update", body)
     elif args.cmd == "delshift":
         call("shift.delete", {"id": args.id})

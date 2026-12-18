@@ -81,6 +81,8 @@ class ControlServer {
       ..get('/api/shift/swap/list', _shiftSwapList)
       ..post('/api/report/fill', _fillReport)
       ..post('/api/shift/add', _addShift)
+      ..post('/api/shift/upsert', _upsertShift)
+      ..post('/api/shift/import', _importShifts)
       ..post('/api/shift/update', _updateShift)
       ..post('/api/shift/delete', _deleteShift)
       ..post('/api/shift/template/save', _shiftTemplateSave)
@@ -275,6 +277,8 @@ class ControlServer {
         'GET /api/shift/swap/list',
         'POST /api/report/fill',
         'POST /api/shift/add',
+        'POST /api/shift/upsert',
+        'POST /api/shift/import',
         'POST /api/shift/update',
         'POST /api/shift/delete',
         'POST /api/shift/template/save',
@@ -570,6 +574,19 @@ class ControlServer {
     return _actionsResponse(result);
   }
 
+  /// 幂等写入：存在则覆盖，不存在才新增，避免批量导入撞车。
+  Future<Response> _upsertShift(Request request) async {
+    final body = await _readJson(request);
+    if (body == null) return _json(200, 1, '参数缺失', <String, dynamic>{});
+    return _actionsResponse(await ShiftActions().upsert(body));
+  }
+
+  Future<Response> _importShifts(Request request) async {
+    final body = await _readJson(request);
+    if (body == null) return _json(200, 1, '参数缺失', <String, dynamic>{});
+    return _actionsResponse(await ShiftActions().importShifts(body));
+  }
+
   Future<Response> _updateShift(Request request) async {
     final body = await _readJson(request);
     if (body == null) return _json(200, 1, '参数缺失', <String, dynamic>{});
@@ -735,12 +752,12 @@ class ControlServer {
       }
     }
 
-    // 即时动作：复制/清空/印章/草稿历史/快速摘要/跳企微/智能录入
+    // 即时动作：复制/清空/印章/草稿历史/快速摘要/跳企微
     final action = body['action']?.toString();
     if (action != null &&
         const <String>{
           'copy', 'clear', 'stamp', 'records',
-          'quickcopy', 'openwecom', 'smartinput',
+          'quickcopy', 'openwecom',
         }.contains(action)) {
       emitAction(action);
       applied.add('action:$action');

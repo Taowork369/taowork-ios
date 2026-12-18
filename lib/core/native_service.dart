@@ -43,18 +43,6 @@ class NativeService {
     }
   }
 
-  /// 复制多张图片到剪贴板（配合文字一起，供企微粘贴）。
-  static Future<bool> copyImagesToClipboard(List<String> paths) async {
-    try {
-      final ok = await _channel.invokeMethod<bool>('copyImagesToClipboard', <String, Object>{
-        'paths': paths,
-      });
-      return ok ?? false;
-    } on PlatformException {
-      return false;
-    }
-  }
-
   /// 拉起企业微信；已安装跳 App，否则返回 false。
   static Future<bool> openWeCom() async {
     try {

@@ -162,7 +162,10 @@ class ShiftActions {
         ? (p['hours'] as num).toDouble()
         : double.tryParse(p['hours']?.toString() ?? '') ?? 0;
     final role = (p['role']?.toString() ?? '').trim().toUpperCase();
-    final onConflict = (p['onConflict']?.toString() ?? 'append').toLowerCase();
+    final staffId = (p['staffId']?.toString() ?? '').trim();
+    // 中继/小豆调用默认按重复覆盖，避免批量导入产生重复班次。
+    // App 手动新增仍会显式传 append/replace。
+    final onConflict = (p['onConflict']?.toString() ?? 'replace').toLowerCase();
 
     final check = validate(
       name: name,
@@ -187,6 +190,7 @@ class ShiftActions {
       breakMinutes: breakMinutes,
       recordedHours: hours,
       role: role,
+      staffId: staffId,
     );
     final shifts = load();
     final conflicts = detectConflicts(candidate, shifts);
@@ -207,6 +211,7 @@ class ShiftActions {
                   recordedHours: hours,
                   breakMinutes: breakMinutes,
                   role: role,
+                  staffId: staffId.isNotEmpty ? staffId : s.staffId,
                 )
               : s)
           .toList();
@@ -228,6 +233,97 @@ class ShiftActions {
         'conflicts': conflicts,
         'verified': w.ok,
         'restored': w.restored,
+      },
+    };
+  }
+
+  /// 幂等写入：有 id 按 id 改；否则按「姓名 + 日期 + 起止时间」找旧班次并覆盖，
+  /// 找不到才新增。小豆批量导入优先用这个，重复执行不会产生新记录。
+  Future<Map<String, dynamic>> upsert(Map<String, dynamic> p) async {
+    final id = (p['id']?.toString() ?? '').trim();
+    final name = (p['name']?.toString() ?? '').trim();
+    final dateText = (p['date']?.toString() ?? '').trim();
+    final shifts = load();
+
+    ShiftRecord? existing;
+    if (id.isNotEmpty) {
+      for (final s in shifts) {
+        if (s.id == id) { existing = s; break; }
+      }
+    }
+    if (existing == null && name.isNotEmpty && dateText.isNotEmpty) {
+      final start = p['startMinutes'] is num
+          ? (p['startMinutes'] as num).toInt()
+          : (toMinutes(p['start']?.toString() ?? '') ?? -1);
+      final end = p['endMinutes'] is num
+          ? (p['endMinutes'] as num).toInt()
+          : (toMinutes(p['end']?.toString() ?? '') ?? -1);
+      for (final s in shifts) {
+        if (s.name.trim() == name &&
+            dateKey(s.date) == dateText &&
+            (start < 0 || s.startMinutes == start) &&
+            (end < 0 || s.endMinutes == end)) {
+          existing = s;
+          break;
+        }
+      }
+    }
+
+    final body = Map<String, dynamic>.from(p);
+    if (existing != null) {
+      body['id'] = existing.id;
+      final result = await update(body);
+      final data = Map<String, dynamic>.from(
+        result['data'] is Map ? result['data'] as Map : <String, dynamic>{},
+      );
+      data['action'] = 'updated';
+      result['message'] = '已覆盖既有班次（${existing.name} ${dateText}）';
+      result['data'] = data;
+      return result;
+    }
+
+    body['onConflict'] = 'replace';
+    final result = await add(body);
+    final data = Map<String, dynamic>.from(
+      result['data'] is Map ? result['data'] as Map : <String, dynamic>{},
+    );
+    data['action'] = 'added';
+    result['data'] = data;
+    return result;
+  }
+
+  /// 批量幂等导入。[p] 里传 shifts / records / items 数组均可。
+  Future<Map<String, dynamic>> importShifts(Map<String, dynamic> p) async {
+    final raw = p['shifts'] ?? p['records'] ?? p['items'];
+    if (raw is! List) return _fail('shifts 必须是数组', <String, dynamic>{});
+    final results = <Map<String, dynamic>>[];
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! Map) {
+        results.add(<String, dynamic>{'index': i, 'ok': false, 'message': '条目不是对象'});
+        continue;
+      }
+      final result = await upsert(Map<String, dynamic>.from(item));
+      final data = result['data'] is Map
+          ? result['data'] as Map
+          : <String, dynamic>{};
+      results.add(<String, dynamic>{
+        'index': i,
+        'ok': result['ok'] == true,
+        'message': result['message'],
+        'id': data['id'],
+        'action': data['action'],
+      });
+    }
+    final succeeded = results.where((r) => r['ok'] == true).length;
+    return <String, dynamic>{
+      'ok': raw.isEmpty || succeeded > 0,
+      'message': '导入完成：$succeeded/${raw.length} 条成功',
+      'data': <String, dynamic>{
+        'total': raw.length,
+        'succeeded': succeeded,
+        'count': load().length,
+        'results': results,
       },
     };
   }
@@ -258,6 +354,9 @@ class ShiftActions {
     final role = p['role'] != null
         ? p['role'].toString().trim().toUpperCase()
         : old.role;
+    final staffId = p['staffId'] != null
+        ? p['staffId'].toString().trim()
+        : old.staffId;
 
     final check = validate(
       name: name,
@@ -281,6 +380,7 @@ class ShiftActions {
       breakMinutes: breakMinutes,
       recordedHours: hours,
       role: role,
+      staffId: staffId,
     );
     final next = List<ShiftRecord>.of(shifts)
       ..[index] = updated;

@@ -49,8 +49,8 @@ class GlassNavigationBar extends StatelessWidget {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: <Color>[
-                    fill.withOpacity(isDark ? 0.72 : 0.72),
-                    fill.withOpacity(isDark ? 0.72 : 0.72),
+                    fill.withOpacity(isDark ? 0.42 : 0.28),
+                    fill.withOpacity(isDark ? 0.42 : 0.28),
                   ],
                 ),
                 border: Border.all(

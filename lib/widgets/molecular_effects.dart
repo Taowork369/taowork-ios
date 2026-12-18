@@ -703,7 +703,7 @@ class _MolecularPainter extends CustomPainter {
       final dx = item.anchor.dx - event.center.dx;
       final dy = item.anchor.dy - event.center.dy;
       final dist = math.sqrt(dx * dx + dy * dy);
-      final reached = (frontR / (dist + 1)).clamp(0.0, 1.0);
+      final reached = (frontR / (dist + 1) * 1.8).clamp(0.0, 1.0);
       final ghostAlpha = 1 - Curves.easeInCubic.transform(reached);
       if (ghostAlpha <= 0.01) continue;
       final painter = TextPainter(
@@ -735,7 +735,7 @@ class _MolecularPainter extends CustomPainter {
       final pos = Offset.lerp(particle.from, particle.to, t)!;
       final pulse = math.sin(math.pi * t).clamp(0.0, 1.0);
       // 闪烁：叠加时间相关的正弦，制造银沙明灭。
-      final twinkle = 0.72 + 0.28 * math.sin(particle.sparkle + raw * 22);
+      final twinkle = 0.90 + 0.10 * math.sin(particle.sparkle + raw * 9);
       final alpha = (1 - t * 0.85) * (0.35 + 0.65 * pulse) * twinkle;
       if (alpha <= 0.02) continue;
       final base = particle.warm

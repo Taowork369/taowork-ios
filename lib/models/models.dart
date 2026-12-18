@@ -45,6 +45,9 @@ class ShiftRecord {
   /// 岗位角色：SM / BA / SS / 空。用于周视图色块区分，可选且向后兼容。
   final String role;
 
+  /// 员工编号：小豆导入时用 staffId 做身份锚点，写入后持久化。
+  final String staffId;
+
   const ShiftRecord({
     required this.id,
     required this.name,
@@ -54,6 +57,7 @@ class ShiftRecord {
     this.breakMinutes = 0,
     this.recordedHours = 0,
     this.role = '',
+    this.staffId = '',
   });
 
   double get rawHours {
@@ -73,6 +77,7 @@ class ShiftRecord {
     int? breakMinutes,
     double? recordedHours,
     String? role,
+    String? staffId,
   }) {
     return ShiftRecord(
       id: id,
@@ -83,6 +88,7 @@ class ShiftRecord {
       breakMinutes: breakMinutes ?? this.breakMinutes,
       recordedHours: recordedHours ?? this.recordedHours,
       role: role ?? this.role,
+      staffId: staffId ?? this.staffId,
     );
   }
 
@@ -95,6 +101,7 @@ class ShiftRecord {
         'breakMinutes': breakMinutes,
         'recordedHours': recordedHours,
         'role': role,
+        'staffId': staffId,
       };
 
   factory ShiftRecord.fromJson(Map<String, dynamic> json) {
@@ -107,6 +114,7 @@ class ShiftRecord {
       breakMinutes: (json['breakMinutes'] as num?)?.toInt() ?? 0,
       recordedHours: (json['recordedHours'] as num?)?.toDouble() ?? 0,
       role: json['role'] as String? ?? '',
+      staffId: json['staffId'] as String? ?? '',
     );
   }
 }

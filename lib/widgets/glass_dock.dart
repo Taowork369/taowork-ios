@@ -262,9 +262,9 @@ class _GlassDockState extends State<GlassDock>
                       end: Alignment.bottomCenter,
                       colors: <Color>[
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(0.72),
+                            .withOpacity(isDark ? 0.42 : 0.28),
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(0.72),
+                            .withOpacity(isDark ? 0.42 : 0.28),
                       ],
                     ),
                     border: Border.all(

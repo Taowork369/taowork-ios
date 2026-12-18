@@ -13,8 +13,8 @@ final class GlassDockFactory: NSObject, FlutterPlatformViewFactory {
               arguments args: Any?) -> FlutterPlatformView {
     let params = (args as? [String: Any]) ?? [:]
     let titles = params["titles"] as? [String] ?? ["报数", "排班", "我的"]
-    let selected = params["selected"] as? Int ?? 0
-    let isDark = params["isDark"] as? Bool ?? false
+    let selected = (params["selected"] as? NSNumber)?.intValue ?? 0
+    let isDark = (params["isDark"] as? NSNumber)?.boolValue ?? false
     return GlassDockPlatformView(
       frame: frame, messenger: messenger, titles: titles,
       selected: selected, isDark: isDark)
@@ -25,15 +25,36 @@ final class GlassDockFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
+/// Dock 点击直接走自己的 EventChannel，不再绕 com.taowork/native 的 MethodChannel
+/// 中转，避免 sink 尚未注册或参数桥接失败导致点击无响应。
+final class DockEventRelay: NSObject, FlutterStreamHandler {
+  static let shared = DockEventRelay()
+  private var sink: FlutterEventSink?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    sink = events
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    return nil
+  }
+
+  func send(_ index: Int) {
+    DispatchQueue.main.async { [weak self] in self?.sink?(index) }
+  }
+}
+
 final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecognizerDelegate {
   private let container: UIView
   private let titles: [String]
   private var selected: Int
   private var isDark: Bool
   private var effectView: UIVisualEffectView?
+  private var dockView: UIView?
   private var itemViews: [UIView] = []
   private let channel: FlutterMethodChannel
-  private let nativeChannel: FlutterMethodChannel
   private var didDrag = false
   private var dragStartX: CGFloat = 0
   private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -46,8 +67,6 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     self.container = UIView(frame: frame)
     self.channel = FlutterMethodChannel(
       name: NativeBridge.dockChannelName, binaryMessenger: messenger)
-    self.nativeChannel = FlutterMethodChannel(
-      name: NativeBridge.channelName, binaryMessenger: messenger)
 
     super.init()
     container.backgroundColor = .clear
@@ -58,7 +77,9 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       guard let self = self else { result(nil); return }
       switch call.method {
       case "setSelected":
-        if let index = call.arguments as? Int { self.setSelected(index) }
+        if let num = call.arguments as? NSNumber {
+          self.setSelected(num.intValue)
+        }
       case "setTheme":
         if let dark = call.arguments as? Bool {
           self.setTheme(dark)
@@ -88,14 +109,15 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     return UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
   }
 
-  /// 深浅色统一染色：与顶部导航胶囊共用同一组数值，保证颜色/透明度一致且随 App 主题切换。
+  /// 与顶部导航胶囊共用同一组数值。0.28/0.42 的轻染色保留 UIGlassEffect 的
+  /// 折射与背景透视，日间不会再被 0.72 白层冲成一块实白。
   private func tintColor() -> UIColor {
     if UIAccessibility.isReduceTransparencyEnabled {
       return isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white
     }
     return isDark
-      ? UIColor(white: 0.11, alpha: 0.72)
-      : UIColor.white.withAlphaComponent(0.72)
+      ? UIColor(white: 0.10, alpha: 0.42)
+      : UIColor.white.withAlphaComponent(0.28)
   }
 
   private func buildDock() {
@@ -103,8 +125,14 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     dock.translatesAutoresizingMaskIntoConstraints = false
     dock.layer.cornerRadius = 30
     dock.layer.cornerCurve = .continuous
-    dock.clipsToBounds = true
+    dock.layer.borderWidth = 0.6
+    dock.layer.shadowColor = UIColor.black.cgColor
+    dock.layer.shadowOpacity = 0.10
+    dock.layer.shadowRadius = 18
+    dock.layer.shadowOffset = CGSize(width: 0, height: 6)
+    dock.clipsToBounds = false
     container.addSubview(dock)
+    dockView = dock
 
     NSLayoutConstraint.activate([
       dock.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -115,6 +143,9 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
 
     let ev = GlassDockPlatformView.makeGlass()
     ev.translatesAutoresizingMaskIntoConstraints = false
+    ev.layer.cornerRadius = 30
+    ev.layer.cornerCurve = .continuous
+    ev.clipsToBounds = true
     dock.addSubview(ev)
     NSLayoutConstraint.activate([
       ev.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
@@ -193,7 +224,7 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
     if didDrag { return }
     guard let index = sender.view?.tag else { return }
     if index == selected { return }
-    nativeChannel.invokeMethod("dockTap", arguments: index, result: nil)
+    DockEventRelay.shared.send(index)
   }
 
   @objc private func dockPanned(_ sender: UIPanGestureRecognizer) {
@@ -216,7 +247,7 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
         selectionFeedback.selectionChanged()
         if target != selected {
           selected = target
-          nativeChannel.invokeMethod("dockTap", arguments: target, result: nil)
+          DockEventRelay.shared.send(target)
         }
       }
       applySelection(animated: true)
@@ -269,22 +300,33 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
   private func itemColor(on: Bool) -> UIColor {
     guard on else { return .clear }
     return isDark
-      ? UIColor.white.withAlphaComponent(0.20)
-      : UIColor.white.withAlphaComponent(0.85)
+      ? UIColor.white.withAlphaComponent(0.18)
+      : UIColor.white.withAlphaComponent(0.78)
   }
 
   private func textContentColor(on: Bool) -> UIColor {
     if isDark {
       return on ? UIColor(white: 0.98, alpha: 1) : UIColor(white: 0.72, alpha: 1)
     }
-    return on ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.35, alpha: 1)
+    return on ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.38, alpha: 1)
   }
 
   private func applyTheme(animated: Bool) {
     let tint = tintColor()
+    let style: UIUserInterfaceStyle = isDark ? .dark : .light
+    let border = isDark
+      ? UIColor.white.withAlphaComponent(0.14)
+      : UIColor.white.withAlphaComponent(0.85)
+    let shadow: UIColor = isDark
+      ? UIColor.black.withAlphaComponent(0.34)
+      : UIColor.black.withAlphaComponent(0.10)
     let changes = { [weak self] in
       guard let self = self else { return }
+      // App 内主题而非系统主题决定玻璃材质，日间/夜间都必须可见。
+      self.container.overrideUserInterfaceStyle = style
       self.effectView?.contentView.backgroundColor = tint
+      self.dockView?.layer.borderColor = border.cgColor
+      self.dockView?.layer.shadowColor = shadow.cgColor
       self.applySelection(animated: false)
     }
     if animated {

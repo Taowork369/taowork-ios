@@ -134,6 +134,8 @@ List<ShiftRecord> normalizeShifts(
         endMinutes: rec.endMinutes,
         breakMinutes: rec.breakMinutes,
         recordedHours: rec.recordedHours,
+        role: rec.role,
+        staffId: rec.staffId,
       );
     }
     final key = shiftSlotKey(rec);

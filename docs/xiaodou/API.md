@@ -80,8 +80,10 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `report.history` | 读取历史报数列表 | `{}` |
 | `report.fill` | 按字段 key 填入报数：写入草稿并实时同步到报数页（未知键会报错不写入） | `{"values":{"sales":"10320.5","adt":"233","foodStore":"20"}}` |
 | `shift.list` | 读取班次列表 | `{}` |
-| `shift.add` | 新增班次（带校验/冲突检测；重复时按 onConflict 处理） | `{"name":"张志超","date":"2026-12-15","start":"09:00","end":"18:00","hours":9,"role":"SM","onConflict":"replace"}` |
-| `shift.update` | 按 id 修改班次（未传字段保持原值） | `{"id":"shift_xxx","name":"张志超","end":"20:00","hours":10}` |
+| `shift.add` | 新增班次（带校验/冲突检测；**默认重复即覆盖**，不会新增重复记录） | `{"name":"张志超","date":"2026-12-15","start":"09:00","end":"18:00","hours":9,"role":"SM","staffId":"E012","onConflict":"replace"}` |
+| `shift.upsert` | **幂等写入**：按 id 或「姓名+日期+起止」找到旧班次就覆盖，否则新增。批量导入优先用 | `{"name":"张志超","date":"2026-12-07","start":"09:00","end":"18:00","hours":9,"role":"SM","staffId":"E012"}` |
+| `shift.import` | **批量幂等导入**，整批返回每条是 updated / added | `{"shifts":[{"name":"张志超","date":"2026-12-07","start":"09:00","end":"18:00","hours":9,"staffId":"E012"}, ...]}` |
+| `shift.update` | 按 id 修改班次（未传字段保持原值） | `{"id":"shift_xxx","name":"张志超","end":"20:00","hours":10,"staffId":"E012"}` |
 | `shift.delete` | 按 id 删除班次 | `{"id":"shift_xxx"}` |
 | `shift.conflicts` | 检查全部班次的冲突/重复（只读） | `{}` |
 | `shift.summary` | 周期汇总：出勤人数、岗位分布、总工时 | `{"start":"2026-12-16","end":"2027-01-15"}` |
@@ -104,7 +106,6 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `report.stamp` | 显示星巴克印章 | `{}` |
 | `report.quickcopy` | 复制一句话快速摘要（门店+日期+关键指标） | `{}` |
 | `openwecom` | 复制文案并跳转企业微信 | `{}` |
-| `smartinput` | 打开智能录入（语音/拍照识别填表） | `{}` |
 | `diagnostics` | 只读诊断（不写业务数据） | `{}` |
 | `storage.restore` | 从最近备份还原指定键 | `{"key":"report_drafts"}` |
 | `logs` | 最近 100 条本机调用日志 | `{}` |

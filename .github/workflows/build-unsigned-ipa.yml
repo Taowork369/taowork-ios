@@ -61,6 +61,22 @@ jobs:
           cp /tmp/taowork_ios_custom/ios/Runner/PrivacyInfo.xcprivacy ios/Runner/
           cp -R /tmp/taowork_ios_custom/ios/Scripts ios/
 
+      - name: Apply custom app icon
+        run: |
+          ruby -rjson -e '
+            set = "ios/Runner/Assets.xcassets/AppIcon.appiconset"
+            JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
+              next unless img["filename"]
+              side = img["size"].split("x").first.to_f
+              scale = img["scale"].to_s[/\d+/].to_f
+              px = (side * scale).round
+              abort("sips failed for #{img["filename"]}") unless system(
+                "sips", "-z", px.to_s, px.to_s,
+                "assets/app_icon_1024.png",
+                "--out", "#{set}/#{img["filename"]}")
+            end
+          '
+
       - name: Configure Info.plist
         run: |
           PLIST=ios/Runner/Info.plist

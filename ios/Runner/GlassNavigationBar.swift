@@ -65,8 +65,8 @@ final class GlassNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
       frame: frame,
       messenger: messenger,
       title: params["title"] as? String ?? "Tao-Work",
-      isDark: params["isDark"] as? Bool ?? false,
-      busy: params["busy"] as? Bool ?? false,
+      isDark: (params["isDark"] as? NSNumber)?.boolValue ?? false,
+      busy: (params["busy"] as? NSNumber)?.boolValue ?? false,
       topInset: topInset)
   }
 
@@ -121,8 +121,14 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
           self.progress = CGFloat(value.doubleValue)
         }
       case "setTheme":
-        if let dark = call.arguments as? NSNumber {
-          self.isDark = dark.boolValue
+        let dark: Bool?
+        if let num = call.arguments as? NSNumber {
+          dark = num.boolValue
+        } else {
+          dark = call.arguments as? Bool
+        }
+        if let dark = dark, dark != self.isDark {
+          self.isDark = dark
           self.applyTheme(animated: true)
         }
       case "setBusy":
@@ -161,6 +167,10 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
     barGlass.translatesAutoresizingMaskIntoConstraints = false
     barGlass.layer.cornerRadius = 26
     barGlass.layer.cornerCurve = .continuous
+    barGlass.layer.borderWidth = 0.6
+    barGlass.layer.shadowOpacity = 1
+    barGlass.layer.shadowRadius = 18
+    barGlass.layer.shadowOffset = CGSize(width: 0, height: 6)
     barGlass.clipsToBounds = true
     container.addSubview(barGlass)
     let topConstraint = barGlass.topAnchor.constraint(
@@ -223,20 +233,27 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
     let text: UIColor = isDark
       ? UIColor(white: 0.96, alpha: 1)
       : UIColor(white: 0.11, alpha: 1)
+    let style: UIUserInterfaceStyle = isDark ? .dark : .light
+    // 与底部 Dock 完全一致的填充、描边与阴影；染色很轻，玻璃本体仍然可见。
+    let fill: UIColor = UIAccessibility.isReduceTransparencyEnabled
+      ? (isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white)
+      : (isDark
+          ? UIColor(white: 0.10, alpha: 0.42)
+          : UIColor.white.withAlphaComponent(0.28))
+    let border = isDark
+      ? UIColor.white.withAlphaComponent(0.14)
+      : UIColor.white.withAlphaComponent(0.85)
+    let shadow = isDark
+      ? UIColor.black.withAlphaComponent(0.34)
+      : UIColor.black.withAlphaComponent(0.10)
     let changes = {
+      self.container.overrideUserInterfaceStyle = style
       self.titleLabel.textColor = text
       self.actionButton.tintColor = text
       self.spinner.color = text
-      // 与底部 Dock 共用同一组染色数值：App 内切换主题时两栏同步变化，颜色/透明度一致。
-      if UIAccessibility.isReduceTransparencyEnabled {
-        self.barGlass.contentView.backgroundColor = self.isDark
-          ? UIColor(white: 0.11, alpha: 1)
-          : UIColor.white
-      } else {
-        self.barGlass.contentView.backgroundColor = self.isDark
-          ? UIColor(white: 0.11, alpha: 0.72)
-          : UIColor.white.withAlphaComponent(0.72)
-      }
+      self.barGlass.contentView.backgroundColor = fill
+      self.barGlass.layer.borderColor = border.cgColor
+      self.barGlass.layer.shadowColor = shadow.cgColor
     }
     if animated {
       UIView.animate(withDuration: 0.26, delay: 0, options: .curveEaseInOut, animations: changes)

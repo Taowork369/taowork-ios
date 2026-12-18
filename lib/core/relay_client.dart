@@ -38,7 +38,7 @@ class RelayConfig {
         '用法：POST $baseUrl/v1/call?sharecode=$shareCode&token=...&wait=15',
         '  body: {"action":"status","params":{}}',
         '动作：status / report.schema / report.draft / report.history / report.fill / '
-        'shift.list / shift.add / shift.update / shift.delete / shift.conflicts / shift.summary / shift.export / '
+        'shift.list / shift.add / shift.upsert / shift.import / shift.update / shift.delete / shift.conflicts / shift.summary / shift.export / '
         'shift.template.list / shift.template.save / shift.template.apply / shift.template.delete / '
         'shift.swap.list / shift.swap.add / shift.swap.update / shift.swap.delete / '
         'navigate / settings.update（含 theme.set / emoji.set / avatar.set / report.copy / report.clear / report.stamp）/ '
@@ -429,6 +429,14 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         method = 'POST';
         path = '/api/shift/add';
         break;
+      case 'shift.upsert':
+        method = 'POST';
+        path = '/api/shift/upsert';
+        break;
+      case 'shift.import':
+        method = 'POST';
+        path = '/api/shift/import';
+        break;
       case 'shift.update':
         method = 'POST';
         path = '/api/shift/update';
@@ -515,11 +523,6 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         method = 'POST';
         path = '/api/settings/update';
         params = <String, dynamic>{'action': 'openwecom'};
-        break;
-      case 'smartinput':
-        method = 'POST';
-        path = '/api/settings/update';
-        params = <String, dynamic>{'action': 'smartinput'};
         break;
       case 'diagnostics':
         method = 'GET';
