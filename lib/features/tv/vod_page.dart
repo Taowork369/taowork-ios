@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../widgets/ui.dart';
 import 'maccms.dart';
 import 'subscription.dart';
+import 'tv_actions.dart';
 import 'vod_detail_page.dart';
 
 /// 点播主页：站点切换 + 分类 + 海报墙 + 搜索 + 分页。
@@ -25,7 +26,7 @@ class _VodPageState extends State<VodPage> {
   String? _error;
   final TextEditingController _searchCtrl = TextEditingController();
   bool _searching = false;
-  List<VodItem> _searchResults = <VodItem>[];
+  List<Map<String, dynamic>> _hits = <Map<String, dynamic>>[];
 
   @override
   void initState() {
@@ -52,7 +53,7 @@ class _VodPageState extends State<VodPage> {
       _items = <VodItem>[];
       _error = null;
       _searching = false;
-      _searchResults = <VodItem>[];
+      _hits = <Map<String, dynamic>>[];
       _searchCtrl.clear();
       _page = 1;
       _pageCount = 1;
@@ -63,8 +64,7 @@ class _VodPageState extends State<VodPage> {
   MaccmsSite? get _site => _sites.isEmpty ? null : _sites[_siteIndex.clamp(0, _sites.length - 1)];
 
   Future<void> _loadHome() async {
-    final MaccmsSite? site = _site;
-    if (site == null) return;
+    if (_sites.isEmpty) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -72,22 +72,32 @@ class _VodPageState extends State<VodPage> {
       _currentTid = '';
       _page = 1;
     });
-    try {
-      final VodHome home = await Maccms.home(site);
-      if (!mounted) return;
-      setState(() {
-        _home = home;
-        _items = home.items;
-        _pageCount = home.pageCount < 1 ? 1 : home.pageCount;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '加载失败：$e';
-      });
+    // 从当前源开始依次尝试：某个源超时/失效时自动切到下一个可用源。
+    final List<String> failures = <String>[];
+    for (int offset = 0; offset < _sites.length; offset++) {
+      final int i = (_siteIndex + offset) % _sites.length;
+      final MaccmsSite site = _sites[i];
+      try {
+        final VodHome home = await Maccms.home(site);
+        if (!mounted) return;
+        setState(() {
+          _siteIndex = i;
+          _home = home;
+          _items = home.items;
+          _pageCount = home.pageCount < 1 ? 1 : home.pageCount;
+          _loading = false;
+          _error = null;
+        });
+        return;
+      } catch (e) {
+        failures.add('${site.name}: $e');
+      }
     }
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _error = "全部 ${_sites.length} 个点播源均不可用：${failures.take(2).join('；')}";
+    });
   }
 
   Future<void> _loadCategory(String tid) async {
@@ -140,36 +150,32 @@ class _VodPageState extends State<VodPage> {
     }
   }
 
+  /// 聚合搜索：遍历所有已导入站点，单个源失败不影响其他结果。
   Future<void> _search() async {
-    final MaccmsSite? site = _site;
     final String kw = _searchCtrl.text.trim();
-    if (site == null || kw.isEmpty || !site.searchable) return;
+    if (kw.isEmpty) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _searching = true;
       _loading = true;
       _error = null;
+      _hits = <Map<String, dynamic>>[];
     });
-    try {
-      final List<VodItem> rows = await Maccms.search(site, kw);
-      if (!mounted) return;
-      setState(() {
-        _searchResults = rows;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '搜索失败：$e';
-      });
-    }
+    final Map<String, dynamic> result = await TvActions.search(kw);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _hits = (result['data']?['hits'] as List<dynamic>? ?? <dynamic>[])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+      _error = _hits.isEmpty ? result['message']?.toString() : null;
+    });
   }
 
   void _clearSearch() {
     setState(() {
       _searching = false;
-      _searchResults = <VodItem>[];
+      _hits = <Map<String, dynamic>>[];
       _searchCtrl.clear();
     });
   }
@@ -184,10 +190,29 @@ class _VodPageState extends State<VodPage> {
     );
   }
 
+  void _openHit(Map<String, dynamic> hit) {
+    final String key = (hit['siteKey'] ?? '').toString();
+    final MaccmsSite? site = _sites.where((MaccmsSite s) => s.key == key).isEmpty
+        ? null
+        : _sites.firstWhere((MaccmsSite s) => s.key == key);
+    if (site == null) return;
+    final VodItem item = VodItem(
+      id: (hit['id'] ?? '').toString(),
+      name: (hit['name'] ?? '').toString(),
+      pic: (hit['pic'] ?? '').toString(),
+      remarks: '',
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => VodDetailPage(site: site, item: item),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_sites.isEmpty) return _emptySites();
-    final List<VodItem> shown = _searching ? _searchResults : _items;
+    final List<VodItem> shown = _items;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
@@ -206,13 +231,18 @@ class _VodPageState extends State<VodPage> {
             const SizedBox(height: 10),
             _searchBar(),
             const SizedBox(height: 10),
-            if (_searching) _searchHeader() else _categoryBar(),
+            if (_searching)
+              _searchHeader()
+            else
+              _categoryBar(),
             const SizedBox(height: 12),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 60),
                 child: Center(child: CircularProgressIndicator()),
               )
+            else if (_searching)
+              _aggResultList()
             else if (_error != null)
               _errorView()
             else if (shown.isEmpty)
@@ -244,7 +274,7 @@ class _VodPageState extends State<VodPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '请到「订阅」页导入配置，应用会自动提取其中的标准采集站。',
+                  '请到「我的 → 订阅源」导入配置，应用会先检测再只加入可用站点。',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: AppTokens.secondary(context)),
                 ),
@@ -294,7 +324,7 @@ class _VodPageState extends State<VodPage> {
   }
 
   Widget _searchBar() {
-    final bool canSearch = _site?.searchable ?? false;
+    final bool canSearch = _sites.any((MaccmsSite s) => s.searchable);
     return Row(
       children: <Widget>[
         Expanded(
@@ -304,7 +334,7 @@ class _VodPageState extends State<VodPage> {
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _search(),
             decoration: InputDecoration(
-              hintText: canSearch ? '搜索影片、剧集…' : '该源不支持搜索',
+              hintText: canSearch ? '全网聚合搜索影片、剧集…' : '当前源不支持搜索',
               prefixIcon: const Icon(Icons.search, size: 20),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -330,7 +360,78 @@ class _VodPageState extends State<VodPage> {
   }
 
   Widget _searchHeader() {
-    return SectionTitle(title: '搜索结果', trailing: '${_searchResults.length} 条');
+    return SectionTitle(title: '全网搜索结果', trailing: '${_hits.length} 条');
+  }
+
+  Widget _aggResultList() {
+    if (_hits.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            _error ?? '没有找到内容',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, color: AppTokens.secondary(context)),
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: _hits.map((Map<String, dynamic> hit) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Pressable(
+              onTap: () => _openHit(hit),
+              child: Row(
+                children: <Widget>[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 46,
+                      height: 62,
+                      child: (hit['pic'] ?? '').toString().isNotEmpty
+                          ? Image.network(
+                              hit['pic'] as String,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => _placeholder(62),
+                            )
+                          : _placeholder(62),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          (hit['name'] ?? '').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: AppTokens.primaryText(context),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          (hit['siteName'] ?? '').toString(),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTokens.secondary(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
   }
 
   Widget _categoryBar() {

@@ -141,8 +141,12 @@ class Subscription {
   // ---------- 直播源地址持久化 ----------
 
   static List<String> loadLiveUrls() {
-    final List<dynamic> raw = Storage.getJsonList(_keyLiveUrls);
-    return raw.map((dynamic e) => e.toString()).toList();
+    // 存储格式是 [{"url": "..."}]，必须取 url 字段；早前直接 toString()
+    // 会把整个 map 变成 "{url: ...}"，导致直播地址永远以 "{" 开头而拉不到。
+    return Storage.getJsonList(_keyLiveUrls)
+        .map((Map<String, dynamic> m) => (m['url'] ?? '').toString().trim())
+        .where((String u) => u.isNotEmpty)
+        .toList();
   }
 
   static Future<void> saveLiveUrls(List<String> urls) async {

@@ -12,6 +12,8 @@ import '../../core/control_server.dart';
 import '../../core/relay_client.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
+import '../tv/source_registry.dart';
+import '../tv/subscription_page.dart';
 import '../../widgets/ui.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -116,26 +118,10 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _copyToken() async {
-    final token = RelayConfig.token;
-    if (token.isEmpty) {
-      _snack('令牌尚未配置');
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: token));
-    _snack('中继令牌已复制');
-  }
-
-  Future<void> _copyRelayConfig() async {
-    await Clipboard.setData(ClipboardData(text: RelayConfig.configText));
-    _snack('中继配置已复制，可直接发给小豆');
-  }
-
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppState>();
     final theme = context.watch<ThemeController>();
-    final control = ControlServer.instance;
     final relay = context.watch<RelayClient>();
     final avatar = appState.avatarPath;
     final secondary = AppTokens.secondary(context);
@@ -166,7 +152,7 @@ class _ProfilePageState extends State<ProfilePage> {
         children: <Widget>[
           const PageHeading(
             title: '我的',
-            subtitle: '门店信息、外观与远程连接设置',
+            subtitle: '门店信息、外观与常用设置',
           ),
           AppCard(
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
@@ -340,7 +326,133 @@ class _ProfilePageState extends State<ProfilePage> {
               ],
             ),
           ),
-          const SectionTitle(title: '外部控制 · 小豆'),
+          const SectionTitle(title: '小豆配置'),
+          AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+            child: SettingsRow(
+              icon: Icons.link,
+              title: '连接设置',
+              subtitle: relay.isOnline ? '已连接 · 可远程控制' : '查看中继、令牌与调试服务',
+              onTap: () async {
+                await Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (BuildContext context) => const XiaodouSettingsPage(),
+                  ),
+                );
+              },
+              showDivider: false,
+            ),
+          ),
+          const SectionTitle(title: '订阅源'),
+          AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+            child: SettingsRow(
+              icon: Icons.live_tv_outlined,
+              title: '订阅源',
+              subtitle: '${SourceRegistry.load().length} 条 · 检测通过的源才会加入',
+              onTap: () async {
+                await Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (BuildContext context) => const SubscriptionPage(),
+                  ),
+                );
+                if (!mounted) return;
+                setState(() {});
+              },
+              showDivider: false,
+            ),
+          ),
+          const SectionTitle(title: '关于'),
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Tao work',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.3,
+                    color: AppTokens.primaryText(context),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '版本 2.0.1 · Bundle ID com.taowork.taowork',
+                  style: TextStyle(fontSize: 12, color: secondary),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'iOS 独立版当前包含报数、排班工时、娱乐与个人设置。'
+                  '数据默认保存在本机，可通过剪贴板 JSON 备份迁移。',
+                  style: TextStyle(fontSize: 13, height: 1.45, color: secondary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 小豆配置的二级页面：中继状态、分享码、令牌与本机调试信息收在这里，
+/// 「我的」首页只保留常规入口名称。
+class XiaodouSettingsPage extends StatefulWidget {
+  const XiaodouSettingsPage({super.key});
+
+  @override
+  State<XiaodouSettingsPage> createState() => _XiaodouSettingsPageState();
+}
+
+class _XiaodouSettingsPageState extends State<XiaodouSettingsPage> {
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _copyToken() async {
+    final String token = RelayConfig.token;
+    if (token.isEmpty) {
+      _snack('令牌尚未配置');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: token));
+    _snack('中继令牌已复制');
+  }
+
+  Future<void> _copyRelayConfig() async {
+    await Clipboard.setData(ClipboardData(text: RelayConfig.configText));
+    _snack('中继配置已复制，可直接发给小豆');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final relay = context.watch<RelayClient>();
+    final control = ControlServer.instance;
+    final secondary = AppTokens.secondary(context);
+
+    return Scaffold(
+      backgroundColor: AppTokens.isDark(context)
+          ? AppTokens.darkBackground
+          : AppTokens.lightBackground,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: const Text('小豆配置'),
+        iconTheme: IconThemeData(color: AppTokens.primaryText(context)),
+      ),
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          AppTokens.bottomContentPadding(context),
+        ),
+        children: <Widget>[
           AppCard(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -359,7 +471,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ? AppTokens.danger
                                 : relay.state == RelayState.connecting
                                     ? AppTokens.accent(context)
-                                    : AppTokens.secondary(context),
+                                    : secondary,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -388,25 +500,12 @@ class _ProfilePageState extends State<ProfilePage> {
                 const SizedBox(height: 10),
                 Text(
                   relay.isOnline
-                      ? '已连接 · 小豆可跨 Wi-Fi / 5G / 任意网络下发指令，换网会自动重连（App 需保持前台）'
-                      : relay.state == RelayState.paused
-                          ? 'App 在后台已暂停，回到前台会自动重连'
-                          : relay.state == RelayState.connecting
-                              ? (relay.lastError ?? '正在连接公网中继…')
-                              : (relay.lastError ?? '暂时无法连接公网中继，正在自动重试'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.45,
-                    color: relay.state == RelayState.offline
-                        ? AppTokens.danger
-                        : secondary,
-                  ),
+                      ? '已连接 · 小豆可跨任意网络下发指令，换网自动重连（App 需保持前台）'
+                      : (relay.lastError ?? '暂时无法连接公网中继，正在自动重试'),
+                  style: TextStyle(fontSize: 12, height: 1.45, color: secondary),
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  '中继地址',
-                  style: TextStyle(fontSize: 12, color: secondary),
-                ),
+                Text('中继地址', style: TextStyle(fontSize: 12, color: secondary)),
                 const SizedBox(height: 2),
                 SelectableText(
                   RelayConfig.baseUrl,
@@ -446,15 +545,11 @@ class _ProfilePageState extends State<ProfilePage> {
                 const SizedBox(height: 12),
                 Divider(height: 1, color: AppTokens.hairline(context)),
                 const SizedBox(height: 10),
-                Text(
-                  '访问令牌',
-                  style: TextStyle(fontSize: 13, color: secondary),
-                ),
+                Text('访问令牌', style: TextStyle(fontSize: 13, color: secondary)),
                 const SizedBox(height: 6),
                 Container(
                   width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
                     color: AppTokens.softFill(context),
                     borderRadius: BorderRadius.circular(10),
@@ -464,7 +559,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.4,
-                        color: AppTokens.primaryText(context),
+                      color: AppTokens.primaryText(context),
                     ),
                   ),
                 ),
@@ -477,47 +572,13 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '本机调试服务：${control.isRunning ? '0.0.0.0:${control.port} 运行中' : '未启动'}（仅同一 Wi-Fi 调试可选）。'
-                  '跨网络已由上面的中继承担：App 主动向外连接固定公网地址，手机无需公网入口，不需要内网穿透，也不要求手机与电脑在同一网络。',
+                  '本机调试服务：${control.isRunning ? '0.0.0.0:${control.port} 运行中' : '未启动'}（仅同一 Wi-Fi 调试可选）。',
                   style: TextStyle(fontSize: 12, height: 1.45, color: secondary),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '动作：status · report.fill · shift.add · navigate · ping',
-                  style: TextStyle(
-                    fontSize: 11,
-                    height: 1.5,
-                    color: secondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SectionTitle(title: '关于'),
-          AppCard(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  'Tao work',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.3,
-                    color: AppTokens.primaryText(context),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '版本 2.0.1 · Bundle ID com.taowork.taowork',
-                  style: TextStyle(fontSize: 12, color: secondary),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'iOS 独立版当前包含报数、排班工时与个人设置。'
-                  '数据默认保存在本机，可通过剪贴板 JSON 备份迁移。',
-                  style: TextStyle(fontSize: 13, height: 1.45, color: secondary),
+                  '动作：status · report.fill · shift.add · navigate · tv.*',
+                  style: TextStyle(fontSize: 11, height: 1.5, color: secondary),
                 ),
               ],
             ),

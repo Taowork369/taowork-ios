@@ -3,6 +3,7 @@ import UIKit
 import Vision
 import Flutter
 import Photos
+import UniformTypeIdentifiers
 
 /// 原生能力桥：Vision OCR、图片保存到相册、剪贴板图片、企微跳转、玻璃 Dock。
 /// 所有 Flutter 侧调用都通过 com.taowork/native 这个 MethodChannel。
@@ -12,6 +13,7 @@ final class NativeBridge: NSObject, FlutterPlugin {
   static let dockChannelName = "com.taowork/glass_dock"
 
   private var dockView: GlassDockPlatformView?
+  private var textPickerDelegate: TextFilePickerDelegate?
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let instance = NativeBridge()
@@ -48,6 +50,8 @@ final class NativeBridge: NSObject, FlutterPlugin {
       result(ok)
     case "decodeText":
       decodeText(call, result)
+    case "pickTextFile":
+      pickTextFile(result)
     case "dockTap":
       // 兼容旧调用：统一转发到 Dock 自己的事件流。
       if let num = call.arguments as? NSNumber {
@@ -63,6 +67,34 @@ final class NativeBridge: NSObject, FlutterPlugin {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  // MARK: - 文件导入（订阅配置 / M3U）
+
+  private func pickTextFile(_ result: @escaping FlutterResult) {
+    let delegate = TextFilePickerDelegate(result: result)
+    textPickerDelegate = delegate
+    let picker = UIDocumentPickerViewController(
+      forOpeningContentTypes: [UTType.json, UTType.plainText, UTType.text],
+      asCopy: true)
+    picker.delegate = delegate
+    picker.allowsMultipleSelection = false
+    guard let presenter = Self.topViewController() else {
+      result(nil)
+      return
+    }
+    presenter.present(picker, animated: true)
+  }
+
+  private static func topViewController() -> UIViewController? {
+    var vc = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+      .first(where: { $0.isKeyWindow })?.rootViewController
+    while let presented = vc?.presentedViewController {
+      vc = presented
+    }
+    return vc
   }
 
   // MARK: - Vision 文字识别
@@ -183,5 +215,33 @@ final class NativeBridge: NSObject, FlutterPlugin {
       }
     }
     result(false)
+  }
+}
+
+private final class TextFilePickerDelegate: NSObject, UIDocumentPickerDelegate {
+  private let result: FlutterResult
+
+  init(result: @escaping FlutterResult) {
+    self.result = result
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController,
+                      didPickDocumentsAt urls: [URL]) {
+    guard let url = urls.first else {
+      result(nil)
+      return
+    }
+    do {
+      let text = try String(contentsOf: url, encoding: .utf8)
+      result(["name": url.lastPathComponent, "text": text])
+    } catch {
+      result(FlutterError(code: "READ_FAILED",
+                          message: "无法读取该文件，请确认是 UTF-8 文本",
+                          details: nil))
+    }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    result(nil)
   }
 }

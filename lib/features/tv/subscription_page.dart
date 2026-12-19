@@ -1,170 +1,138 @@
 import 'package:flutter/material.dart';
 
-import '../../widgets/molecular_effects.dart';
+import '../../core/native_service.dart';
 import '../../widgets/ui.dart';
-import 'maccms.dart';
+import 'source_registry.dart';
 import 'subscription.dart';
+import 'tv_actions.dart';
 
-/// 订阅导入页：支持三种输入
-/// 1) tvbox 配置地址（如 jsm.json，自动镜像重试）
-/// 2) 直接粘贴配置 JSON 文本
-/// 3) 单个 maccms 采集接口地址
-/// 导入后自动提取标准采集站 + 直播源，并通知点播/直播页立即刷新。
+/// 订阅源管理：添加 / 删除 / 重新检测。
+/// 每一条源在加入前都会实际请求检测，不可用的源直接提示并拒绝加入。
 class SubscriptionPage extends StatefulWidget {
-  const SubscriptionPage({super.key, this.onImported});
-
-  /// true = 导入到了点播源；false = 只导入到直播源。
-  final ValueChanged<bool>? onImported;
+  const SubscriptionPage({super.key});
 
   @override
   State<SubscriptionPage> createState() => _SubscriptionPageState();
 }
 
 class _SubscriptionPageState extends State<SubscriptionPage> {
-  static const String _sampleConfigUrl =
-      'https://raw.githubusercontent.com/qist/tvbox/master/jsm.json';
-
-  final TextEditingController _urlCtrl = TextEditingController();
-  bool _loading = false;
+  final TextEditingController _inputCtrl = TextEditingController();
+  bool _busy = false;
   String? _message;
-  List<MaccmsSite> _savedSites = Subscription.loadSites();
-  List<String> _savedLiveUrls = Subscription.loadLiveUrls();
-  String _savedName = Subscription.getName();
+  bool _messageOk = false;
+  List<SubscriptionSource> _sources = SourceRegistry.load();
 
   @override
   void initState() {
     super.initState();
-    Subscription.revision.addListener(_onSourcesChanged);
+    Subscription.revision.addListener(_onChanged);
   }
 
   @override
   void dispose() {
-    Subscription.revision.removeListener(_onSourcesChanged);
-    _urlCtrl.dispose();
+    Subscription.revision.removeListener(_onChanged);
+    _inputCtrl.dispose();
     super.dispose();
   }
 
-  void _onSourcesChanged() {
+  void _onChanged() {
+    if (!mounted) return;
+    setState(() => _sources = SourceRegistry.load());
+  }
+
+  List<String> get _lines => _inputCtrl.text
+      .split(RegExp(r'\r?\n'))
+      .map((String s) => s.trim())
+      .where((String s) => s.isNotEmpty)
+      .toList();
+
+  void _show(String message, {required bool ok}) {
     if (!mounted) return;
     setState(() {
-      _savedSites = Subscription.loadSites();
-      _savedLiveUrls = Subscription.loadLiveUrls();
-      _savedName = Subscription.getName();
+      _message = message;
+      _messageOk = ok;
+      _sources = SourceRegistry.load();
     });
   }
 
-  bool _looksLikeSingleApi(String text) {
-    final String lower = text.toLowerCase();
-    return lower.contains('api.php/provide/vod') ||
-        lower.contains('/api/maccms') ||
-        lower.contains('/api/provide/vod') ||
-        lower.endsWith('.xml');
-  }
-
-  /// raw.githubusercontent.com 在部分网络会被重置，按顺序尝试 CDN 镜像。
-  List<String> _candidateUrls(String input) {
-    final Uri? uri = Uri.tryParse(input);
-    if (uri == null || uri.host != 'raw.githubusercontent.com') {
-      return <String>[input];
-    }
-    final List<String> parts =
-        uri.pathSegments.where((String s) => s.isNotEmpty).toList();
-    if (parts.length < 4) return <String>[input];
-    final String owner = parts[0];
-    final String repo = parts[1];
-    final String ref = parts[2];
-    final String file = parts.sublist(3).join('/');
-    return <String>[
-      input,
-      'https://cdn.jsdelivr.net/gh/$owner/$repo@$ref/$file',
-      'https://fastly.jsdelivr.net/gh/$owner/$repo@$ref/$file',
-      'https://github.com/$owner/$repo/raw/$ref/$file',
-      'https://ghproxy.net/https://raw.githubusercontent.com/$owner/$repo/$ref/$file',
-    ];
-  }
-
-  Future<String> _fetchWithFallback(String input) async {
-    final List<String> errors = <String>[];
-    for (final String url in _candidateUrls(input)) {
-      try {
-        return await Maccms.fetchText(url);
-      } catch (e) {
-        errors.add('· $e');
-      }
-    }
-    throw Exception("全部地址均失败：\n${errors.join('\n')}");
-  }
-
-  Future<void> _import() async {
-    final String input = _urlCtrl.text.trim();
-    if (input.isEmpty) {
-      setState(() => _message = '请输入配置地址、接口地址，或直接粘贴配置 JSON');
+  Future<void> _add() async {
+    final List<String> lines = _lines;
+    if (lines.isEmpty) {
+      _show('请输入源地址，或粘贴配置 JSON / M3U', ok: false);
       return;
     }
-
-    setState(() {
-      _loading = true;
-      _message = null;
-    });
-
-    try {
-      late final SubscriptionResult result;
-      late final String sourceName;
-
-      if (input.startsWith('{') || input.startsWith('[')) {
-        result = Subscription.parse(input);
-        sourceName = '粘贴的配置 JSON';
-      } else if (_looksLikeSingleApi(input)) {
-        final MaccmsSite? site = Subscription.siteFromApiUrl(input);
-        if (site == null) throw const FormatException('接口地址无效');
-        result = SubscriptionResult(
-          sites: <MaccmsSite>[site],
-          liveUrls: <String>[],
-          siteCount: 1,
-        );
-        sourceName = site.name;
-      } else {
-        if (!input.toLowerCase().startsWith('http')) {
-          throw const FormatException('地址需以 http(s) 开头，或直接粘贴配置 JSON');
-        }
-        final String raw = await _fetchWithFallback(input);
-        result = Subscription.parse(raw);
-        sourceName = input;
-      }
-
-      if (result.sites.isEmpty && result.liveUrls.isEmpty) {
-        setState(() {
-          _loading = false;
-          _message = result.siteCount == 0
-              ? '没有识别到 site/lives 字段，请确认是 tvbox 配置或 maccms 接口'
-              : '找到 ${result.siteCount} 个源，但都是脚本爬虫源（type3），iOS 端无法直接运行；'
-                  '请换用含 type0/1 标准采集接口的配置';
-        });
-        return;
-      }
-
-      await Subscription.apply(result, name: sourceName);
-      if (!mounted) return;
-
-      final String msg =
-          '导入成功：${result.sites.length} 个点播源 · ${result.liveUrls.length} 个直播源'
-          '${result.siteCount > result.sites.length ? '（跳过 ${result.siteCount - result.sites.length} 个脚本源）' : ''}';
-      setState(() {
-        _loading = false;
-        _savedSites = Subscription.loadSites();
-        _savedLiveUrls = Subscription.loadLiveUrls();
-        _savedName = Subscription.getName();
-        _message = msg;
-      });
-      AppEffects.instance.toast(msg);
-      widget.onImported?.call(result.sites.isNotEmpty);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _message = '导入失败：$e';
-      });
+    setState(() => _busy = true);
+    final Map<String, dynamic> r = await TvActions.addMany(lines);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final Map<String, dynamic> data =
+        (r['data'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+    final List<dynamic> results = data['results'] as List<dynamic>? ?? <dynamic>[];
+    final StringBuffer detail = StringBuffer(r['message']?.toString() ?? '');
+    for (final dynamic item in results) {
+      if (item is! Map) continue;
+      detail.writeln("\n${item['ok'] == true ? '✓' : '✗'} ${item['message']}");
     }
+    _show(detail.toString(), ok: r['ok'] == true);
+    if (r['ok'] == true) _inputCtrl.clear();
+  }
+
+  Future<void> _checkInput() async {
+    final List<String> lines = _lines;
+    if (lines.isEmpty) {
+      _show('请先填写一个源地址', ok: false);
+      return;
+    }
+    setState(() => _busy = true);
+    final Map<String, dynamic> r = await TvActions.check(lines.first);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _show(r['message']?.toString() ?? '', ok: r['ok'] == true);
+  }
+
+  Future<void> _pickFile() async {
+    final Map<String, dynamic>? picked = await NativeService.pickTextFile();
+    if (picked == null || !mounted) return;
+    final String name = (picked['name'] ?? '文件').toString();
+    final String text = (picked['text'] ?? '').toString();
+    if (text.trim().isEmpty) {
+      _show('文件是空的：$name', ok: false);
+      return;
+    }
+    setState(() => _inputCtrl.text = text);
+    _show('已读取 $name，点「一键添加」会先检测再加入', ok: true);
+  }
+
+  Future<void> _retest(SubscriptionSource source) async {
+    setState(() => _busy = true);
+    final Map<String, dynamic> r = await TvActions.retest(source.id);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _show('${source.name}：${r['message']}', ok: r['ok'] == true);
+  }
+
+  Future<void> _delete(SubscriptionSource source) async {
+    final bool confirmed = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext context) => AppDialogShell(
+            title: '删除订阅源',
+            content: Text('确定删除「${source.name}」吗？该源贡献的站点会一起移除。'),
+            actions: <Widget>[
+              AppSecondaryButton(
+                text: '取消',
+                onPressed: () => Navigator.of(context).pop(false),
+              ),
+              AppPrimaryButton(
+                text: '删除',
+                onPressed: () => Navigator.of(context).pop(true),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed) return;
+    final Map<String, dynamic> r = await TvActions.delete(source.id);
+    _show(r['message']?.toString() ?? '', ok: r['ok'] == true);
   }
 
   @override
@@ -183,21 +151,21 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
           ),
           children: <Widget>[
             const PageHeading(
-              title: '订阅',
-              subtitle: '导入配置后，点播与直播页会自动刷新',
+              title: '订阅源',
+              subtitle: '检测通过的源才会加入，失效源直接提示并跳过',
             ),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   TextField(
-                    controller: _urlCtrl,
-                    keyboardType: TextInputType.url,
-                    minLines: 1,
-                    maxLines: 4,
+                    controller: _inputCtrl,
+                    minLines: 3,
+                    maxLines: 8,
                     decoration: const InputDecoration(
-                      labelText: '配置地址 / 接口地址 / 配置 JSON',
-                      hintText: 'https://.../jsm.json\n或 https://.../api.php/provide/vod',
+                      labelText: '源地址（支持多行一次添加）',
+                      hintText: '每行一个配置地址 / maccms 接口 / M3U 地址，'
+                          '也可直接粘贴配置 JSON',
                       prefixIcon: Icon(Icons.link, size: 20),
                     ),
                   ),
@@ -207,30 +175,29 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                     runSpacing: 8,
                     children: <Widget>[
                       AppSecondaryButton(
-                        text: '填入 jsm.json 地址',
+                        text: '从文件导入',
+                        icon: Icons.folder_open,
                         compact: true,
-                        onPressed: () =>
-                            _urlCtrl.text = _sampleConfigUrl,
+                        onPressed: _busy ? null : _pickFile,
+                      ),
+                      AppSecondaryButton(
+                        text: '仅检测',
+                        icon: Icons.fact_check_outlined,
+                        compact: true,
+                        onPressed: _busy ? null : _checkInput,
                       ),
                       AppSecondaryButton(
                         text: '清空',
                         compact: true,
-                        onPressed: () => _urlCtrl.clear(),
+                        onPressed: () => setState(() => _inputCtrl.clear()),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    '支持完整 tvbox 配置、配置 JSON 文本，或单个 maccms 采集接口。'
-                    '只提取 type0/1 标准采集站与 M3U 直播源；脚本爬虫源会跳过。'
-                    'App 不内置任何资源。',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
-                  ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   AppPrimaryButton(
-                    text: _loading ? '导入中…' : '导入订阅',
-                    icon: Icons.download,
-                    onPressed: _loading ? null : _import,
+                    text: _busy ? '检测并添加中…' : '一键添加可用源',
+                    icon: Icons.add,
+                    onPressed: _busy ? null : _add,
                   ),
                 ],
               ),
@@ -243,7 +210,7 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                   _message!,
                   style: TextStyle(
                     fontSize: 13,
-                    color: _message!.startsWith('导入成功')
+                    color: _messageOk
                         ? AppTokens.statusGreen(context)
                         : AppTokens.secondary(context),
                   ),
@@ -252,91 +219,96 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
             ],
             const SizedBox(height: 20),
             SectionTitle(
-              title: '当前订阅',
-              trailing: _savedSites.isEmpty ? '未导入' : '${_savedSites.length} 源',
+              title: '当前源',
+              trailing: '${_sources.length} 条',
             ),
             const SizedBox(height: 8),
-            if (_savedName.isEmpty)
-              _hint()
-            else
+            if (_sources.isEmpty)
               AppCard(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      _savedName,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppTokens.secondary(context),
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '点播 ${_savedSites.length} 个 · 直播 ${_savedLiveUrls.length} 个',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppTokens.primaryText(context),
-                      ),
-                    ),
-                    if (_savedSites.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 10),
-                      const Divider(height: 1),
-                      const SizedBox(height: 8),
-                      for (final MaccmsSite site
-                          in _savedSites.take(12).toList())
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Text(
-                            '${site.name} · ${site.isXml ? 'XML' : 'JSON'}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppTokens.secondary(context),
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      if (_savedSites.length > 12)
-                        Text(
-                          '…… 还有 ${_savedSites.length - 12} 个',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppTokens.secondary(context),
-                          ),
-                        ),
-                    ],
-                  ],
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  '还没有添加订阅源。粘贴地址或选择文件后点「一键添加可用源」。',
+                  style: TextStyle(fontSize: 13, color: AppTokens.secondary(context)),
                 ),
-              ),
-            const SizedBox(height: 12),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4),
-              child: Text(
-                '提示：标准采集站多为第三方公开接口，稳定性与合法性由源提供方负责，可能随时失效。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
-              ),
-            ),
+              )
+            else
+              for (final SubscriptionSource source in _sources)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _sourceCard(source),
+                ),
           ],
         ),
       ),
     );
   }
 
-  Widget _hint() {
+  Widget _sourceCard(SubscriptionSource source) {
     return AppCard(
-      padding: const EdgeInsets.all(16),
-      child: Row(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(Icons.info_outline, size: 20, color: AppTokens.secondary(context)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              '粘贴配置地址、接口地址或配置 JSON 并导入后，点播与直播页即可使用。',
-              style: TextStyle(fontSize: 13, color: AppTokens.secondary(context)),
+          Row(
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: source.lastOk
+                      ? AppTokens.statusGreen(context)
+                      : AppTokens.danger,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  source.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: AppTokens.primaryText(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${source.kind} · 点播 ${source.siteCount} · 直播 ${source.liveCount}',
+            style: TextStyle(fontSize: 12, color: AppTokens.secondary(context)),
+          ),
+          if (source.lastMessage.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              source.lastMessage,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: AppTokens.secondary(context)),
             ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: AppSecondaryButton(
+                  text: '重新检测',
+                  compact: true,
+                  onPressed: _busy ? null : () => _retest(source),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: AppSecondaryButton(
+                  text: '删除',
+                  compact: true,
+                  onPressed: _busy ? null : () => _delete(source),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -81,6 +81,21 @@ class NativeService {
     }
   }
 
+  /// 调起 iOS 文件选择器，读取用户选择的配置 / M3U 文本。
+  /// 返回 {name, text}；用户取消返回 null。
+  static Future<Map<String, dynamic>?> pickTextFile() async {
+    try {
+      final Map<dynamic, dynamic>? result =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('pickTextFile');
+      if (result == null) return null;
+      return Map<String, dynamic>.from(result);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// 原生 Dock 点击流。
   static Stream<int> get dockTaps => _dockEvents
       .receiveBroadcastStream()

@@ -21,7 +21,12 @@
   python xiaodou_client.py template --op save --name 早班 --start 09:00 --end 18:00
   python xiaodou_client.py template --op apply --id tpl_xxx --name 张志超 --date 2026-12-15
   python xiaodou_client.py swap --op add --from-name 张三 --to-name 李四 --date 2026-12-15
-  python xiaodou_client.py navigate --tab 0
+  python xiaodou_client.py navigate --tab 3
+  python xiaodou_client.py tvsources
+  python xiaodou_client.py tvsource --op test --source https://.../jsm.json
+  python xiaodou_client.py tvsource --op add --source https://.../jsm.json
+  python xiaodou_client.py tvsearch --keyword 三体
+  python xiaodou_client.py tvplay --url https://.../channel.m3u8
   python xiaodou_client.py settings --nickname 某某店
   python xiaodou_client.py logs
   python xiaodou_client.py diagnostics
@@ -161,7 +166,27 @@ def main():
     sw.add_argument("--status", default=None)
 
     n = sub.add_parser("navigate")
-    n.add_argument("--tab", required=True, help="0 报数 / 1 排班 / 2 我的")
+    n.add_argument("--tab", required=True, help="0 报数 / 1 排班 / 2 我的 / 3 娱乐")
+
+    sub.add_parser("tvsources")
+    sub.add_parser("tvrefresh")
+
+    tvs = sub.add_parser("tvsource")
+    tvs.add_argument("--op", choices=["test", "add", "delete"], required=True)
+    tvs.add_argument("--source", default=None, help="配置地址 / 接口 / JSON / M3U")
+    tvs.add_argument("--sources", default=None, help="多行地址，每行一个")
+    tvs.add_argument("--id", default=None, help="删除订阅源时的 id")
+
+    tvsrch = sub.add_parser("tvsearch")
+    tvsrch.add_argument("--keyword", required=True)
+
+    tvn = sub.add_parser("tvnavigate")
+    tvn.add_argument("--section", choices=["vod", "live"], required=True)
+
+    tvp = sub.add_parser("tvplay")
+    tvp.add_argument("--url", default=None)
+    tvp.add_argument("--site-key", dest="site_key", default=None)
+    tvp.add_argument("--id", default=None)
 
     s = sub.add_parser("settings")
     s.add_argument("--nickname", default=None)
@@ -288,6 +313,32 @@ def main():
             call("shift.swap.delete", {"id": args.id})
     elif args.cmd == "navigate":
         call("navigate", {"tab": args.tab})
+    elif args.cmd == "tvsources":
+        call("tv.sources")
+    elif args.cmd == "tvrefresh":
+        call("tv.refresh")
+    elif args.cmd == "tvsource":
+        if args.op == "delete":
+            call("tv.source.delete", {"id": args.id})
+        else:
+            body = {}
+            if args.sources:
+                body["sources"] = [x.strip() for x in args.sources.split("\n") if x.strip()]
+            elif args.source:
+                body["source"] = args.source
+            call("tv.source.test" if args.op == "test" else "tv.source.add", body)
+    elif args.cmd == "tvsearch":
+        call("tv.search", {"keyword": args.keyword})
+    elif args.cmd == "tvnavigate":
+        call("tv.navigate", {"section": args.section})
+    elif args.cmd == "tvplay":
+        body = {}
+        if args.url:
+            body["url"] = args.url
+        if args.site_key and args.id:
+            body["siteKey"] = args.site_key
+            body["id"] = args.id
+        call("tv.play", body)
     elif args.cmd == "settings":
         body = {}
         if args.nickname is not None:

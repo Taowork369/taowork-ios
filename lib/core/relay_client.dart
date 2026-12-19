@@ -473,6 +473,38 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         method = 'POST';
         path = '/api/navigate';
         break;
+      case 'tv.sources':
+        method = 'GET';
+        path = '/api/tv/sources';
+        break;
+      case 'tv.source.add':
+        method = 'POST';
+        path = '/api/tv/source/add';
+        break;
+      case 'tv.source.delete':
+        method = 'POST';
+        path = '/api/tv/source/delete';
+        break;
+      case 'tv.source.test':
+        method = 'POST';
+        path = '/api/tv/source/test';
+        break;
+      case 'tv.search':
+        method = 'POST';
+        path = '/api/tv/search';
+        break;
+      case 'tv.play':
+        method = 'POST';
+        path = '/api/tv/play';
+        break;
+      case 'tv.navigate':
+        method = 'POST';
+        path = '/api/tv/navigate';
+        break;
+      case 'tv.refresh':
+        method = 'POST';
+        path = '/api/tv/refresh';
+        break;
       case 'settings.update':
         method = 'POST';
         path = '/api/settings/update';

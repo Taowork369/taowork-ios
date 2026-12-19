@@ -7,6 +7,7 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 
 import '../features/report/report_logic.dart';
+import '../features/tv/tv_actions.dart';
 import 'app_state.dart';
 import 'safe_store.dart';
 import 'shift_actions.dart';
@@ -92,6 +93,14 @@ class ControlServer {
       ..post('/api/shift/swap/update', _shiftSwapUpdate)
       ..post('/api/shift/swap/delete', _shiftSwapDelete)
       ..post('/api/navigate', _navigate)
+      ..get('/api/tv/sources', _tvSources)
+      ..post('/api/tv/source/add', _tvSourceAdd)
+      ..post('/api/tv/source/delete', _tvSourceDelete)
+      ..post('/api/tv/source/test', _tvSourceTest)
+      ..post('/api/tv/search', _tvSearch)
+      ..post('/api/tv/play', _tvPlay)
+      ..post('/api/tv/navigate', _tvNavigate)
+      ..post('/api/tv/refresh', _tvRefresh)
       ..post('/api/settings/update', _updateSettings)
       ..get('/api/diagnostics', _diagnostics)
       ..post('/api/storage/restore', _restoreStorage)
@@ -677,13 +686,23 @@ class ControlServer {
 
   Future<Response> _navigate(Request request) async {
     final body = await _readJson(request);
-    final tab = body?['tab'];
-    final index = tab is num
-        ? tab.toInt()
-        : (int.tryParse(tab?.toString() ?? '0') ?? 0);
-    if (index < 0 || index > 2) {
-      return _json(200, 1, 'tab 取值应为 0~2（0 报数 / 1 排班 / 2 我的）',
-          <String, dynamic>{'tab': index});
+    final Object? tab = body?['tab'];
+    int index;
+    if (tab is num) {
+      index = tab.toInt();
+    } else {
+      final String text = tab?.toString().trim().toLowerCase() ?? '0';
+      index = switch (text) {
+        'report' || 'work' => 0,
+        'shift' || 'schedule' => 1,
+        'profile' || 'me' || 'mine' => 2,
+        'tv' || 'entertainment' || '娱乐' => 3,
+        _ => int.tryParse(text) ?? -1,
+      };
+    }
+    if (index < 0 || index > 3) {
+      return _json(200, 1, 'tab 取值应为 0~3（0 报数 / 1 排班 / 2 我的 / 3 娱乐）',
+          <String, dynamic>{'tab': tab});
     }
     final delivered = _navController.hasListener;
     if (delivered) _navController.add(index);
@@ -692,6 +711,81 @@ class ControlServer {
       'delivered': delivered,
     });
   }
+
+  // ---------- 娱乐页：小豆与界面共用 TvActions ----------
+
+  Future<Response> _tvSources(Request request) async =>
+      _json(200, 0, 'ok', TvActions.snapshot());
+
+  Future<Response> _tvSourceAdd(Request request) async {
+    final body = await _readJson(request);
+    final Object? raw = body?['source'] ?? body?['url'] ?? body?['input'];
+    final Object? list = body?['sources'] ?? body?['urls'];
+    late final Map<String, dynamic> result;
+    if (list is List) {
+      result = await TvActions.addMany(list.map((Object? e) => e.toString()).toList());
+    } else if (raw != null && raw.toString().trim().isNotEmpty) {
+      result = await TvActions.add(raw.toString());
+    } else {
+      result = <String, dynamic>{'ok': false, 'message': 'source / sources 必填'};
+    }
+    return _actionsResponse(result);
+  }
+
+  Future<Response> _tvSourceDelete(Request request) async {
+    final body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (id.isEmpty) return _json(200, 1, 'id 必填', <String, dynamic>{});
+    return _actionsResponse(await TvActions.delete(id));
+  }
+
+  Future<Response> _tvSourceTest(Request request) async {
+    final body = await _readJson(request);
+    final String input = (body?['source'] ?? body?['url'] ?? body?['input'] ?? '').toString();
+    if (input.isEmpty) {
+      return _json(200, 1, 'source 必填', <String, dynamic>{});
+    }
+    final Map<String, dynamic> result = await TvActions.check(input);
+    return _json(200, result['ok'] == true ? 0 : 1, result['message']?.toString() ?? '',
+        <String, dynamic>{
+          'sites': (result['sites'] as List<dynamic>)
+              .map((dynamic s) => (s as dynamic).name.toString())
+              .toList(),
+          'failures': result['failures'],
+        });
+  }
+
+  Future<Response> _tvSearch(Request request) async {
+    final body = await _readJson(request);
+    final keyword = (body?['keyword'] ?? body?['wd'] ?? body?['q'] ?? '').toString();
+    return _actionsResponse(await TvActions.search(keyword));
+  }
+
+  Future<Response> _tvPlay(Request request) async {
+    final body = await _readJson(request);
+    final String url = (body?['url'] ?? '').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    final String id = (body?['id'] ?? '').toString();
+    late final Map<String, dynamic> result;
+    if (url.isNotEmpty) {
+      result = TvActions.playLive(url);
+    } else if (siteKey.isNotEmpty && id.isNotEmpty) {
+      result = await TvActions.playVod(siteKey, id);
+    } else {
+      result = <String, dynamic>{'ok': false, 'message': 'url 或 siteKey+id 必填'};
+    }
+    return _actionsResponse(result);
+  }
+
+  Future<Response> _tvNavigate(Request request) async {
+    final body = await _readJson(request);
+    final String section = (body?['section'] ?? body?['tab'] ?? 'vod').toString();
+    TvActions.navigate(section);
+    return _json(200, 0, '已切换娱乐页板块', <String, dynamic>{'section': section});
+  }
+
+  Future<Response> _tvRefresh(Request request) async =>
+      _actionsResponse(await TvActions.refreshLive());
 
   Future<Response> _updateSettings(Request request) async {
     final body = await _readJson(request);

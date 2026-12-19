@@ -612,6 +612,7 @@ class ShiftActions {
     final names = <String>[];
     final roleCount = <String, int>{};
     var totalMinutes = 0;
+    var restTotal = 0;
     final dayPeople = <String, Set<String>>{};
     for (final s in shifts) {
       if (!names.contains(s.name)) names.add(s.name);
@@ -620,6 +621,11 @@ class ShiftActions {
       totalMinutes += (shiftMinutes(s.startMinutes, s.endMinutes) -
               s.breakMinutes)
           .clamp(0, 1440);
+      if (s.recordedHours > 0) {
+        final actual = shiftMinutes(s.startMinutes, s.endMinutes);
+        final recorded = (s.recordedHours * 60).round();
+        restTotal += restMinutes(actual, recorded) ?? 0;
+      }
       dayPeople.putIfAbsent(dateKey(s.date), () => <String>{}).add(s.name);
     }
     return <String, dynamic>{
@@ -628,6 +634,9 @@ class ShiftActions {
       'dayCount': dayPeople.length,
       'roleCount': roleCount,
       'totalHours': (totalMinutes / 60.0),
+      'restMinutes': restTotal,
+      'restText': restText(restTotal),
+      'restRule': '实际时间 - 记录时间 + 每满4小时加10分钟',
       'names': names,
     };
   }

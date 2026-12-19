@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../widgets/ui.dart';
-import 'maccms.dart';
 import 'player_page.dart';
 import 'subscription.dart';
+import 'tv_actions.dart';
 import 'tv_source.dart';
 
 /// 直播页：从订阅的 M3U 拉取频道列表，按组展示，点选播放。
@@ -19,6 +19,7 @@ class _LivePageState extends State<LivePage> {
   List<String> _urls = <String>[];
   String? _error;
   bool _loading = false;
+  final TextEditingController _searchCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -32,6 +33,7 @@ class _LivePageState extends State<LivePage> {
   @override
   void dispose() {
     Subscription.revision.removeListener(_onSourcesChanged);
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -52,30 +54,12 @@ class _LivePageState extends State<LivePage> {
       _loading = true;
       _error = null;
     });
-    final List<LiveChannel> merged = <LiveChannel>[];
-    final Set<String> seen = <String>{};
-    String? lastError;
-    for (final String url in _urls) {
-      try {
-        final String raw = await Maccms.fetchText(url);
-        final List<LiveChannel> parsed =
-            Subscription.parseM3uChannels(raw, fallbackName: '频道');
-        for (final LiveChannel c in parsed) {
-          if (seen.add(c.url)) merged.add(c);
-        }
-      } catch (e) {
-        lastError = e.toString();
-      }
-    }
+    final Map<String, dynamic> result = await TvActions.refreshLive();
     if (!mounted) return;
     setState(() {
       _loading = false;
-      if (merged.isNotEmpty) {
-        _channels = merged;
-        Subscription.saveChannels(merged);
-      } else if (lastError != null) {
-        _error = '直播源加载失败：$lastError';
-      }
+      _channels = Subscription.loadChannels();
+      _error = result['ok'] == true ? null : result['message']?.toString();
     });
   }
 
@@ -113,6 +97,38 @@ class _LivePageState extends State<LivePage> {
               title: '直播',
               subtitle: _channels.isEmpty ? '导入订阅后可使用' : '${_channels.length} 个频道',
             ),
+            const SizedBox(height: 10),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: '搜索全部频道…',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      filled: true,
+                      fillColor: AppTokens.softFill(context),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                AppSecondaryButton(
+                  text: '清空',
+                  compact: true,
+                  onPressed: () => setState(() => _searchCtrl.clear()),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             if (_urls.isNotEmpty)
               Row(
                 children: <Widget>[
@@ -144,8 +160,27 @@ class _LivePageState extends State<LivePage> {
   }
 
   Widget _channelList() {
+    final String kw = _searchCtrl.text.trim().toLowerCase();
+    final List<LiveChannel> visible = kw.isEmpty
+        ? _channels
+        : _channels
+            .where((LiveChannel c) =>
+                c.name.toLowerCase().contains(kw) ||
+                c.group.toLowerCase().contains(kw))
+            .toList();
+    if (visible.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 56),
+        child: Center(
+          child: Text(
+            '没有匹配的频道',
+            style: TextStyle(fontSize: 13, color: AppTokens.secondary(context)),
+          ),
+        ),
+      );
+    }
     final Map<String, List<LiveChannel>> groups = <String, List<LiveChannel>>{};
-    for (final LiveChannel c in _channels) {
+    for (final LiveChannel c in visible) {
       groups.putIfAbsent(c.group, () => <LiveChannel>[]).add(c);
     }
     final List<Widget> children = <Widget>[];
@@ -227,7 +262,7 @@ class _LivePageState extends State<LivePage> {
             ),
             const SizedBox(height: 6),
             Text(
-              '在「订阅」页导入配置后，点「刷新频道」拉取。',
+              '在「我的 → 订阅源」导入配置后，点「刷新频道」拉取。',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: AppTokens.secondary(context)),
             ),

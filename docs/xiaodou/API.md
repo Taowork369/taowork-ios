@@ -96,7 +96,15 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `shift.swap.update` | 更新换班状态/原因 | `{"id":"swap_xxx","status":"confirmed"}` |
 | `shift.swap.list` | 读取换班记录 | `{}` |
 | `shift.swap.delete` | 删除换班记录 | `{"id":"swap_xxx"}` |
-| `navigate` | 切换底部标签（App 前台立即生效） | `{"tab":"0"}`（0 报数 / 1 排班·工时 / 2 我的） |
+| `navigate` | 切换底部标签（App 前台立即生效） | `{"tab":"0"}`（0 报数 / 1 排班·工时 / 2 我的 / 3 娱乐；也接受 report/shift/profile/tv） |
+| `tv.sources` | 读取娱乐页订阅源、点播站点、直播频道数（只读） | `{}` |
+| `tv.source.test` | **先检测不写入**：实际请求源地址，返回可用站点/失效原因 | `{"source":"https://.../jsm.json"}` |
+| `tv.source.add` | 检测通过后加入；多条用 sources 数组，失效源会被拒绝并逐条说明 | `{"source":"https://.../jsm.json"}` 或 `{"sources":["url1","url2"]}` |
+| `tv.source.delete` | 删除订阅源及其贡献的站点 | `{"id":"src_xxx"}` |
+| `tv.search` | 聚合搜索所有点播源，单源失败不影响其他结果 | `{"keyword":"三体"}` |
+| `tv.play` | 播放直播地址，或按站点+影片 ID 播放点播首集 | `{"url":"https://.../channel.m3u8"}` 或 `{"siteKey":"xxx","id":"123"}` |
+| `tv.navigate` | 切换娱乐页板块 | `{"section":"vod"}` / `{"section":"live"}` |
+| `tv.refresh` | 刷新全部直播频道 | `{}` |
 | `settings.update` | 修改设置（含主题/表情/头像/时薪/动作） | `{"nickname":"某某店","theme":"dark","emojiOn":true,"avatar":"😀"}` |
 | `theme.set` | 日夜切换 | `{"mode":"light"/"dark"/"toggle"}` |
 | `emoji.set` | 随机表情开关 | `{"on":true}` |

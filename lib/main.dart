@@ -66,7 +66,7 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
   /// 工作页内的分段（0 报数 / 1 排班），由小豆远程导航一起驱动。
   final ValueNotifier<int> _workSection = ValueNotifier<int>(0);
 
-  static const List<String> _titles = <String>['工作', 'TV', '我的'];
+  static const List<String> _titles = <String>['工作', '娱乐', '我的'];
 
   static const List<IconData> _icons = <IconData>[
     Icons.work_outline,
@@ -78,9 +78,7 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
   void initState() {
     super.initState();
     // 小豆 HTTP 控制接口下发的切页指令（/api/navigate）。
-    // 保持旧协议语义：0 报数 / 1 排班 / 2 我的。
-    // 新结构是 工作(tab0, 内含报数/排班) / TV(tab1) / 我的(tab2)，
-    // 所以 0、1 落到工作页对应分段，2 落到我的页。
+    // 0 报数 / 1 排班 / 2 我的 / 3 娱乐（兼容旧协议，3 为新增）。
     _navSub = ControlServer.instance.navigateEvents.listen((int index) {
       if (!mounted) return;
       if (index == 0) {
@@ -89,8 +87,10 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
       } else if (index == 1) {
         _workSection.value = 1;
         _selectTab(0);
-      } else {
+      } else if (index == 2) {
         _selectTab(2);
+      } else if (index == 3) {
+        _selectTab(1);
       }
     });
   }
