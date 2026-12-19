@@ -91,9 +91,10 @@ struct DetailView: View {
     if urls.count == 1 {
       playURL = PlayableURL(url: urls[0])
     } else {
-      NetworkClient.shared.probeFastest(urls) { [weak self] best in
+      NetworkClient.shared.probeFastest(urls) { best in
         DispatchQueue.main.async {
-          self?.playURL = PlayableURL(url: best ?? urls[0])
+          // DetailView 是 struct，不能 weak 捕获；@State 的写入是安全的。
+          self.playURL = PlayableURL(url: best ?? urls[0])
         }
       }
     }

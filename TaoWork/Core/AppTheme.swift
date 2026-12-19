@@ -109,23 +109,25 @@ enum DesignToken {
 /// - 正文与说明用系统默认 SF Pro，保证小字号可读性；
 /// - 不再把字号写死，系统放大字号时布局随之成长。
 enum AppFont {
+  // 注意：`.system(_:design:weight:)` 是 iOS 16+ API；项目部署目标 iOS 15，
+  // 因此改用 iOS 14+ 的 `.system(_:design:)` 再链式 `.weight(_:)`。
   static func hero(_ weight: Font.Weight = .semibold) -> Font {
-    .system(.largeTitle, design: .rounded, weight: weight)
+    .system(.largeTitle, design: .rounded).weight(weight)
   }
   static func title(_ weight: Font.Weight = .semibold) -> Font {
-    .system(.title2, design: .rounded, weight: weight)
+    .system(.title2, design: .rounded).weight(weight)
   }
   static func section(_ weight: Font.Weight = .semibold) -> Font {
-    .system(.headline, design: .rounded, weight: weight)
+    .system(.headline, design: .rounded).weight(weight)
   }
   static func body(_ weight: Font.Weight = .regular) -> Font {
-    .system(.body, design: .default, weight: weight)
+    .system(.body, design: .default).weight(weight)
   }
   static func callout(_ weight: Font.Weight = .regular) -> Font {
-    .system(.footnote, design: .default, weight: weight)
+    .system(.footnote, design: .default).weight(weight)
   }
   static func micro(_ weight: Font.Weight = .semibold) -> Font {
-    .system(.caption2, design: .default, weight: weight)
+    .system(.caption2, design: .default).weight(weight)
   }
 }
 
