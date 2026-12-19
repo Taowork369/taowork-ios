@@ -1,102 +1,108 @@
 workflows:
-  tao-work-ios-self-sign:
-    name: Tao work iOS IPA (self-sign ready)
+  tao-work-v3-ios-self-sign:
+    name: Tao work v3 SwiftUI IPA (self-sign ready)
     max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
       vars:
         BUNDLE_ID: com.taowork.taowork
         DISPLAY_NAME: Tao work
-      flutter: 3.35.0
-      xcode: latest
-      cocoapods: default
+      xcode: 27.2
 
     triggering:
       events:
         - push
         - tag
       branch_patterns:
-        - pattern: main
+        - pattern: v3
           include: true
           source: true
 
-    scripts:
-      - name: Preserve custom iOS sources
-        script: |
-          rm -rf /tmp/taowork_ios_custom
-          mkdir -p /tmp/taowork_ios_custom
-          cp -R ios /tmp/taowork_ios_custom/
+    # 缓存 xcodebuild 的 DerivedData，第二次起增量编译，显著提速
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/build
 
-      - name: Materialize standard Xcode project
+    scripts:
+      - name: Verify Xcode and SDK
         script: |
-          flutter create --platforms=ios --org com.taowork --project-name taowork --no-pub bootstrap
-          rm -rf ios
-          cp -R bootstrap/ios ./ios
-          rm -rf bootstrap
-          cp -R /tmp/taowork_ios_custom/ios/Runner/AppDelegate.swift ios/Runner/
-          cp /tmp/taowork_ios_custom/ios/Runner/NativeBridge.swift ios/Runner/
-          cp /tmp/taowork_ios_custom/ios/Runner/GlassDock.swift ios/Runner/
-          cp /tmp/taowork_ios_custom/ios/Runner/GlassNavigationBar.swift ios/Runner/
-          cp /tmp/taowork_ios_custom/ios/Runner/PrivacyInfo.xcprivacy ios/Runner/
-          cp -R /tmp/taowork_ios_custom/ios/Scripts ios/
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen (skip if preinstalled)
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        script: xcodegen generate --spec project.yml
+
+      # 本地预检：逐文件 swiftc -parse，秒级挡住语法错误
+      - name: Preflight - Swift syntax parse
+        script: |
+          FAIL=0
+          while IFS= read -r f; do
+            if ! swiftc -parse "$f" 2>parse.err; then
+              echo "Swift syntax error: $f"
+              cat parse.err
+              FAIL=1
+            fi
+          done < <(find TaoWork -name '*.swift' -type f)
+          if [ "$FAIL" -ne 0 ]; then exit 1; fi
+          echo "Preflight passed: all Swift files parsed"
 
       - name: Apply custom app icon
         script: |
           ruby -rjson -e '
-            set = "ios/Runner/Assets.xcassets/AppIcon.appiconset"
-            JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
-              next unless img["filename"]
-              side = img["size"].split("x").first.to_f
-              scale = img["scale"].to_s[/\d+/].to_f
-              px = (side * scale).round
-              abort("sips failed for #{img["filename"]}") unless system(
-                "sips", "-z", px.to_s, px.to_s,
-                "assets/app_icon_1024.png",
-                "--out", "#{set}/#{img["filename"]}")
+            set = "TaoWork/Resources/Assets.xcassets/AppIcon.appiconset"
+            src = "assets/app_icon_1024.png"
+            if File.exist?(src)
+              JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
+                next unless img["filename"]
+                side = img["size"].split("x").first.to_f
+                scale = img["scale"].to_s[/\d+/].to_f
+                px = (side * scale).round
+                system("sips", "-z", px.to_s, px.to_s, src, "--out", "#{set}/#{img["filename"]}")
+              end
             end
           '
 
-      - name: Configure Info.plist
-        script: |
-          PLIST=ios/Runner/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName ${DISPLAY_NAME}" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string wxwork" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string weixin" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 用于拍摄班次表和报数凭证，自动识别填入" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 用于选择照片识别并填入报数" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 用于保存识别后的照片到相册" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 用于把您说出的报数内容识别并自动填入" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 用于语音输入报数" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 用于在同一局域网内与小豆控制端通信（本地 HTTP 接口，Bearer Token 鉴权）" "$PLIST" 2>/dev/null || true
-
-      - name: Install dependencies
-        script: flutter pub get
-
-      - name: Configure Runner target (native sources + bundle id)
-        script: |
-          sudo gem install xcodeproj --no-document
-          BUNDLE_ID="$BUNDLE_ID" DEPLOYMENT_TARGET='26.0' ruby ios/Scripts/configure_runner.rb
-
-      - name: Dart static check
-        script: dart analyze --no-fatal-warnings lib
-
       - name: Build iOS release without code signing
         script: |
-          flutter build ios --release --no-codesign \
-            --dart-define=TW_RELAY_TOKEN=${TW_RELAY_TOKEN:-}
+          xcodebuild -project TaoWork.xcodeproj -scheme TaoWork \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ./build \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee xcodebuild.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "xcodebuild failed"
+            grep -E "error:|warning:" xcodebuild.log | head -80
+            exit "$STATUS"
+          fi
+
+      - name: Locate built app
+        script: |
+          APP=$(find . -type d -name 'TaoWork.app' -not -path './Payload/*' | head -1)
+          if [ -z "$APP" ]; then
+            echo "TaoWork.app not found"
+            find build -maxdepth 5 -type d 2>/dev/null | head -40
+            exit 1
+          fi
+          echo "$APP" > .app_path
+          echo "Found app: $APP"
 
       - name: Package ad-hoc signed IPA
         script: |
+          APP=$(cat .app_path)
           rm -rf Payload
           mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
-          if [ -d Payload/Runner.app/PlugIns ]; then
-            find Payload/Runner.app/PlugIns -maxdepth 1 -name '*.appex' -print0 \
-              | xargs -0 -I {} codesign --force --sign - {}
-          fi
-          codesign --force --deep --sign - Payload/Runner.app
-          zip -qr taowork-self-sign-ready.ipa Payload
+          cp -R "$APP" Payload/
+          codesign --force --deep --sign - Payload/TaoWork.app
+          zip -qr taowork-v3-self-sign-ready.ipa Payload
 
     artifacts:
-      - taowork-self-sign-ready.ipa
+      - taowork-v3-self-sign-ready.ipa
