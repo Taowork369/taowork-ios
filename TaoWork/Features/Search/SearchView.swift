@@ -10,6 +10,8 @@ struct SearchView: View {
   @State private var query: String = ""
   @State private var history: [String] = ["报数", "直播源", "排班"]
   @State private var committed: Bool = false
+  @State private var remoteResults: [VodItem] = []
+  @State private var isSearching = false
 
   private let hotTerms = ["热播影视", "排行榜", "工时统计", "4K 电影"]
 
@@ -21,7 +23,11 @@ struct SearchView: View {
   private var results: [VodItem] {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !q.isEmpty else { return [] }
-    return tv.items.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.category.contains(q) }
+    // 先给即时本地反馈；本地无命中时展示跨站搜索结果。
+    let local = tv.items.filter {
+      $0.name.localizedCaseInsensitiveContains(q) || $0.category.contains(q)
+    }
+    return local.isEmpty ? remoteResults : local
   }
 
   var body: some View {
@@ -59,6 +65,8 @@ struct SearchView: View {
           Button {
             query = ""
             committed = false
+            remoteResults = []
+            isSearching = false
           } label: {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(theme.tertiaryText)
@@ -142,6 +150,10 @@ struct SearchView: View {
           .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
           .foregroundStyle(theme.tertiaryText)
         Spacer()
+        if isSearching {
+          ProgressView()
+            .tint(theme.secondaryText)
+        }
       }
       .padding(.horizontal, DesignToken.Layout.contentInset)
       .padding(.top, 12)
@@ -152,7 +164,7 @@ struct SearchView: View {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 32, weight: .regular))
             .foregroundStyle(theme.tertiaryText)
-          Text("没有找到「\(query)」相关内容")
+          Text(isSearching ? "正在跨站搜索…" : "没有找到「\(query)」相关内容")
             .font(.system(size: DesignToken.Typography.footnote))
             .foregroundStyle(theme.secondaryText)
         }
@@ -161,17 +173,20 @@ struct SearchView: View {
       } else {
         LazyVGrid(columns: columns, spacing: 16) {
           ForEach(results, id: \.id) { item in
-            VStack(alignment: .leading, spacing: 8) {
-              CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
-                .aspectRatio(0.78, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .cornerRadius(DesignToken.Radius.standard)
-              Text(item.name)
-                .font(.system(size: DesignToken.Typography.body, weight: .medium))
-                .foregroundStyle(theme.primaryText)
-                .lineLimit(2)
+            NavigationLink(destination: DetailView(item: item)) {
+              VStack(alignment: .leading, spacing: 8) {
+                CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
+                  .aspectRatio(0.78, contentMode: .fill)
+                  .frame(maxWidth: .infinity)
+                  .clipped()
+                  .cornerRadius(DesignToken.Radius.standard)
+                Text(item.name)
+                  .font(.system(size: DesignToken.Typography.body, weight: .medium))
+                  .foregroundStyle(theme.primaryText)
+                  .lineLimit(2)
+              }
             }
+            .buttonStyle(.plain)
           }
         }
         .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -187,6 +202,12 @@ struct SearchView: View {
     if !history.contains(q) {
       history.insert(q, at: 0)
       if history.count > 8 { history.removeLast() }
+    }
+    remoteResults = []
+    isSearching = true
+    tv.search(keyword: q) { found in
+      self.remoteResults = found
+      self.isSearching = false
     }
   }
 }

@@ -108,6 +108,30 @@ struct VodParse: Identifiable {
   var id: String { name + url }
 }
 
+/// 单集（maccms `vod_play_url` 中 `名称$地址` 的一段）。
+struct VodEpisode: Identifiable, Hashable {
+  let name: String
+  let url: String
+  var id: String { name + "|" + url }
+}
+
+/// 一条播放线路（maccms `vod_play_from` 用 `$$$` 分隔）。
+struct VodPlayLine: Identifiable, Hashable {
+  let name: String
+  let episodes: [VodEpisode]
+  var id: String { name }
+}
+
+/// 影片详情：简介 + 多线路选集。
+struct VodDetail: Identifiable {
+  let id: String
+  let name: String
+  let pic: String
+  let content: String
+  let remarks: String
+  let lines: [VodPlayLine]
+}
+
 /// 内置推荐订阅源（与 v2 `source_registry.dart` 一致）。
 enum BuiltInSource {
   static let all: [(name: String, url: String)] = [
@@ -384,6 +408,88 @@ final class TVRepository: ObservableObject {
     }
   }
 
+  // MARK: - 详情 / 选集（cattv 交互：进详情 → 选线路 → 选集 → 系统播放器）
+
+  /// 跨站点取详情：同一 ids 并行请求，取第一个带播放线路的站点（等价「寻找片源」）。
+  func detail(for id: String, done: @escaping (VodDetail?) -> Void) {
+    let targets = Array(sites.prefix(8))
+    guard !targets.isEmpty, !id.isEmpty else { done(nil); return }
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var best: VodDetail?
+    for site in targets {
+      guard let url = endpoint(site: site, params: ["ac": "detail", "ids": id]) else { continue }
+      group.enter()
+      fetchData(url: url) { [weak self] data in
+        defer { group.leave() }
+        guard let strongSelf = self, let data = data else { return }
+        let parsed = site.isXML
+          ? strongSelf.parseDetailXML(data: data, fallbackID: id)
+          : strongSelf.parseDetailJSON(data: data, fallbackID: id)
+        guard let detail = parsed, !detail.lines.isEmpty else { return }
+        lock.lock()
+        if best == nil { best = detail }
+        lock.unlock()
+      }
+    }
+    group.notify(queue: .main) { done(best) }
+  }
+
+  private func parseDetailJSON(data: Data, fallbackID: String) -> VodDetail? {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let list = dict["list"] as? [[String: Any]],
+          let row = list.first else { return nil }
+    return VodDetail(
+      id: Self.str(row["vod_id"] ?? fallbackID),
+      name: Self.str(row["vod_name"] ?? row["name"] ?? "未命名"),
+      pic: Self.str(row["vod_pic"] ?? row["pic"]),
+      content: Self.str(row["vod_content"] ?? row["content"]),
+      remarks: Self.str(row["vod_remarks"] ?? row["remarks"]),
+      lines: Self.parseLines(from: Self.str(row["vod_play_from"] ?? row["play_from"]),
+                             text: Self.str(row["vod_play_url"] ?? row["play_url"]))
+    )
+  }
+
+  private func parseDetailXML(data: Data, fallbackID: String) -> VodDetail? {
+    let parser = XMLDetailParser(fallbackID: fallbackID)
+    guard parser.parse(data) else { return nil }
+    return parser.detail
+  }
+
+  /// maccms 线路格式：from = "线路A$$$线路B"；url = "第1集$http...#第2集$http...$$$..."。
+  fileprivate static func parseLines(from: String, text: String) -> [VodPlayLine] {
+    guard !text.isEmpty else { return [] }
+    let froms = from.components(separatedBy: "$$$")
+    let blocks = text.components(separatedBy: "$$$")
+    var lines: [VodPlayLine] = []
+    for (i, block) in blocks.enumerated() {
+      let rawName = i < froms.count
+        ? froms[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+      let lineName = rawName.isEmpty ? "线路 \(i + 1)" : rawName
+      var episodes: [VodEpisode] = []
+      for segment in block.components(separatedBy: "#") {
+        let piece = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !piece.isEmpty else { continue }
+        var epName = ""
+        var epURL = piece
+        if let dollar = piece.firstIndex(of: "$") {
+          epName = String(piece[..<dollar]).trimmingCharacters(in: .whitespacesAndNewlines)
+          epURL = String(piece[piece.index(after: dollar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard epURL.hasPrefix("http") || epURL.hasPrefix("file") else { continue }
+        episodes.append(VodEpisode(
+          name: epName.isEmpty ? "第 \(episodes.count + 1) 集" : epName,
+          url: epURL
+        ))
+      }
+      if !episodes.isEmpty {
+        lines.append(VodPlayLine(name: lineName, episodes: episodes))
+      }
+    }
+    return lines
+  }
+
   // MARK: - 网络
 
   private func fetchData(url: URL, done: @escaping (Data?) -> Void) {
@@ -452,6 +558,59 @@ private final class XMLItemsParser: NSObject, XMLParserDelegate {
           tag: value("vod_tag")
         ))
       }
+      current = [:]
+    }
+    element = ""
+  }
+}
+
+/// 详情 XML 解析器：提取 vod_* / play_* 字段，线路解析复用 TVRepository.parseLines。
+private final class XMLDetailParser: NSObject, XMLParserDelegate {
+  private(set) var detail: VodDetail?
+  private var current: [String: String] = [:]
+  private var element = ""
+  private let fallbackID: String
+
+  init(fallbackID: String) { self.fallbackID = fallbackID }
+
+  func parse(_ data: Data) -> Bool {
+    let parser = XMLParser(data: data)
+    parser.delegate = self
+    return parser.parse()
+  }
+
+  func parser(_ parser: XMLParser, didStartElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
+    element = name.lowercased()
+    if element == "video" { current = [:] }
+  }
+
+  func parser(_ parser: XMLParser, foundCharacters string: String) {
+    guard !element.isEmpty else { return }
+    current[element] = (current[element] ?? "") + string
+  }
+
+  func parser(_ parser: XMLParser, didEndElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?) {
+    if name.lowercased() == "video" {
+      let value: ([String]) -> String = { keys in
+        for key in keys {
+          let s = self.current[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          if !s.isEmpty { return s }
+        }
+        return ""
+      }
+      let id = value(["vod_id", "id"])
+      let name = value(["vod_name", "name"])
+      detail = VodDetail(
+        id: id.isEmpty ? fallbackID : id,
+        name: name.isEmpty ? "未命名" : name,
+        pic: value(["vod_pic", "pic"]),
+        content: value(["vod_content", "content"]),
+        remarks: value(["vod_remarks", "remarks"]),
+        lines: TVRepository.parseLines(from: value(["vod_play_from", "play_from"]),
+                                       text: value(["vod_play_url", "play_url"]))
+      )
       current = [:]
     }
     element = ""

@@ -128,8 +128,7 @@ struct HomeView: View {
     Shelf(header: "热播 · 继续观看", actionTitle: "更多") {
       if case .loaded = tv.state {
         ForEach(Array(tv.items.prefix(12)), id: \.id) { item in
-          NavigationLink(destination: CatalogView(category: item.category.isEmpty ? "全部" : item.category,
-                                                   title: item.name)) {
+          NavigationLink(destination: DetailView(item: item)) {
             ContentCard(
               title: item.name,
               subtitle: item.remarks.isEmpty ? item.category : item.remarks,

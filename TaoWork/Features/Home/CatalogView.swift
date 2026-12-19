@@ -96,7 +96,10 @@ struct CatalogView: View {
       } else {
         LazyVGrid(columns: columns, spacing: 16) {
           ForEach(filtered, id: \.id) { item in
-            gridCard(item)
+            NavigationLink(destination: DetailView(item: item)) {
+              gridCard(item)
+            }
+            .buttonStyle(.plain)
           }
         }
         .padding(.horizontal, DesignToken.Layout.contentInset)
