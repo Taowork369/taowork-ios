@@ -11,8 +11,8 @@ import 'core/relay_client.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
 import 'features/profile/profile_page.dart';
-import 'features/report/report_page.dart';
-import 'features/schedule/schedule_page.dart';
+import 'features/tv/tv_page.dart';
+import 'features/work/work_page.dart';
 import 'widgets/glass_dock.dart';
 import 'widgets/glass_nav_bar.dart';
 import 'widgets/molecular_effects.dart';
@@ -63,17 +63,14 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
 
-  final List<Widget> _pages = const <Widget>[
-    ReportPage(),
-    SchedulePage(),
-    ProfilePage(),
-  ];
+  /// 工作页内的分段（0 报数 / 1 排班），由小豆远程导航一起驱动。
+  final ValueNotifier<int> _workSection = ValueNotifier<int>(0);
 
-  static const List<String> _titles = <String>['报数', '排班·工时', '我的'];
+  static const List<String> _titles = <String>['工作', 'TV', '我的'];
 
   static const List<IconData> _icons = <IconData>[
-    Icons.assignment_outlined,
-    Icons.calendar_month_outlined,
+    Icons.work_outline,
+    Icons.play_circle_outline,
     Icons.person_outline,
   ];
 
@@ -81,15 +78,27 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
   void initState() {
     super.initState();
     // 小豆 HTTP 控制接口下发的切页指令（/api/navigate）。
+    // 保持旧协议语义：0 报数 / 1 排班 / 2 我的。
+    // 新结构是 工作(tab0, 内含报数/排班) / TV(tab1) / 我的(tab2)，
+    // 所以 0、1 落到工作页对应分段，2 落到我的页。
     _navSub = ControlServer.instance.navigateEvents.listen((int index) {
       if (!mounted) return;
-      _selectTab(index);
+      if (index == 0) {
+        _workSection.value = 0;
+        _selectTab(0);
+      } else if (index == 1) {
+        _workSection.value = 1;
+        _selectTab(0);
+      } else {
+        _selectTab(2);
+      }
     });
   }
 
   @override
   void dispose() {
     _navSub?.cancel();
+    _workSection.dispose();
     super.dispose();
   }
 
@@ -140,7 +149,14 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
                   body: Stack(
                     children: <Widget>[
                       Positioned.fill(
-                        child: IndexedStack(index: _tab, children: _pages),
+                        child: IndexedStack(
+                          index: _tab,
+                          children: <Widget>[
+                            WorkPage(sectionNotifier: _workSection),
+                            const TvPage(),
+                            const ProfilePage(),
+                          ],
+                        ),
                       ),
                       Positioned(
                         top: 0,

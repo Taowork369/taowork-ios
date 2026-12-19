@@ -18,6 +18,7 @@ dependencies:
   shelf: ^1.4.1
   shelf_router: ^1.1.4
   app_links: ^6.3.2
+  video_player: 2.10.1
 
 flutter:
   uses-material-design: true

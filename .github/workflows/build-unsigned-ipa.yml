@@ -90,6 +90,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 用于把您说出的报数内容识别并自动填入" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 用于语音输入报数" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 用于在同一局域网内与小豆控制端通信（本地 HTTP 接口，Bearer Token 鉴权）" "$PLIST" 2>/dev/null || true
+          # TV 播放器需加载用户自己导入的视频源（含 http 直链），放开 ATS 传输安全限制。
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null || true
 
       - name: Install xcodeproj gem
         run: sudo gem install xcodeproj --no-document

@@ -15,6 +15,9 @@ class StorageKeys {
   static const shiftTemplates = 'shift_templates';
   static const shiftSwaps = 'shift_swaps';
   static const controlToken = 'control_token';
+  // TV 影视播放器：片源（直链 / M3U 条目 / 本地视频）与播放进度。
+  static const tvSources = 'tv_sources';
+  static const tvHistory = 'tv_history';
 }
 
 class Storage {
