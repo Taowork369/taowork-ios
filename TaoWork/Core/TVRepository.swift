@@ -5,7 +5,7 @@ import Foundation
 // 并补齐 cattv `conf.json` 的 lives / parses 结构。
 
 /// 一个标准采集站点。type 兼容 cattv：显式 type 优先，否则按 api 路径 at/xml 推断。
-struct MaccmsSite: Identifiable {
+struct MaccmsSite: Identifiable, Codable {
   let key: String
   let name: String
   let api: String
@@ -33,7 +33,7 @@ struct MaccmsSite: Identifiable {
 }
 
 /// 一条影片条目。字段映射与 maccms.dart `_itemsJson` 一致。
-struct VodItem: Identifiable, Hashable {
+struct VodItem: Identifiable, Hashable, Codable {
   let id: String
   let name: String
   let pic: String
@@ -76,7 +76,7 @@ struct VodItem: Identifiable, Hashable {
 }
 
 /// 直播频道（cattv lives[].channels[]，可多线路）。
-struct LiveChannel: Identifiable, Hashable {
+struct LiveChannel: Identifiable, Hashable, Codable {
   let id: String
   let name: String
   let urls: [String]
@@ -89,7 +89,7 @@ struct LiveChannel: Identifiable, Hashable {
 }
 
 /// 直播分组（cattv lives[]）。
-struct LiveGroup: Identifiable, Hashable {
+struct LiveGroup: Identifiable, Hashable, Codable {
   let id: String
   let name: String
   let channels: [LiveChannel]
@@ -102,10 +102,18 @@ struct LiveGroup: Identifiable, Hashable {
 }
 
 /// 解析器（cattv parses[]）。
-struct VodParse: Identifiable {
+struct VodParse: Identifiable, Codable {
   let name: String
   let url: String
   var id: String { name + url }
+}
+
+/// 配置缓存：一次解析结果整体落盘，下次启动秒显。
+struct CachedConfig: Codable {
+  let sites: [MaccmsSite]
+  let liveGroups: [LiveGroup]
+  let parses: [VodParse]
+  let sourceName: String
 }
 
 /// 单集（maccms `vod_play_url` 中 `名称$地址` 的一段）。
@@ -179,16 +187,26 @@ final class TVRepository: ObservableObject {
   private var cache: [String: (date: Date, items: [VodItem])] = [:]
   private let cacheTTL: TimeInterval = 90
 
+  // 持久化缓存：配置解析结果 + 影片列表落 UserDefaults，实现秒开 + 离线可见。
+  private let configCacheKey = "tv3_config_cache"
+  private let itemsCacheKey = "tv3_items_cache"
+  private let cacheTimeKey = "tv3_cache_time"
+  private let refreshInterval: TimeInterval = 180  // 3 分钟后台静默刷新
+
   private init() {}
 
   // MARK: - 公开接口
 
+  /// 首次进入：先秒显缓存，再按策略后台刷新。避免「要点分类才出现」的等待。
   func loadIfNeeded() {
-    guard case .idle = state else { return }
-    reload()
+    if case .idle = state {
+      let hasCache = restoreCache()
+      state = hasCache ? .loaded : .loading
+      refreshIfStale(force: !hasCache)
+    }
   }
 
-  /// 强制刷新（下拉 / 分类切换）。已保存源优先，逐个 fallback；没有则依次试内置源。
+  /// 强制刷新（下拉 / 用户主动）。
   func reload() {
     state = .loading
     let saved = savedSources()
@@ -196,11 +214,80 @@ final class TVRepository: ObservableObject {
     resolveFirstValidConfig(from: candidates) { [weak self] in
       guard let strongSelf = self else { return }
       if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
-        strongSelf.state = .failed("订阅源不可用，请在「我的 · 订阅源」更换或添加")
+        // 配置拉取失败但只要缓存有内容，就保持可用，不把用户踢到失败态。
+        if strongSelf.items.isEmpty {
+          strongSelf.state = .failed("订阅源不可用，请在「我的 · 订阅源」更换或添加")
+        } else {
+          strongSelf.state = .loaded
+        }
       } else {
         strongSelf.fetchAllItems()
       }
     }
+  }
+
+  /// 缓存过期（>3 分钟）或强制时，后台静默刷新，不影响已显示内容。
+  private func refreshIfStale(force: Bool) {
+    let last = UserDefaults.standard.double(forKey: cacheTimeKey)
+    let stale = force || Date().timeIntervalSince1970 - last > refreshInterval
+    guard stale else { return }
+    reload(silent: true)
+  }
+
+  /// silent=YES 时不切 loading 态，避免后台刷新让已显示内容闪成骨架屏。
+  private func reload(silent: Bool) {
+    let saved = savedSources()
+    let candidates = saved.isEmpty ? BuiltInSource.sources : saved
+    if !silent { state = .loading }
+    resolveFirstValidConfig(from: candidates) { [weak self] in
+      guard let strongSelf = self else { return }
+      if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
+        // 静默刷新失败：保留缓存内容，不打扰用户。
+        if strongSelf.items.isEmpty, !silent {
+          strongSelf.state = .failed("订阅源不可用，请在「我的 · 订阅源」更换或添加")
+        }
+      } else {
+        strongSelf.fetchAllItems(silent: silent)
+      }
+    }
+  }
+
+  // MARK: - 持久化缓存
+
+  private func restoreCache() -> Bool {
+    let defaults = UserDefaults.standard
+    var restored = false
+    if let data = defaults.data(forKey: configCacheKey),
+       let dict = try? JSONDecoder().decode(CachedConfig.self, from: data) {
+      sites = dict.sites
+      liveGroups = dict.liveGroups
+      parses = dict.parses
+      sourceName = dict.sourceName
+      restored = true
+    }
+    if let data = defaults.data(forKey: itemsCacheKey),
+       let list = try? JSONDecoder().decode([VodItem].self, from: data), !list.isEmpty {
+      items = list
+      restored = true
+    }
+    return restored
+  }
+
+  private func persistCache() {
+    let defaults = UserDefaults.standard
+    let config = CachedConfig(sites: sites, liveGroups: liveGroups, parses: parses, sourceName: sourceName)
+    if let data = try? JSONEncoder().encode(config) { defaults.set(data, forKey: configCacheKey) }
+    if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: itemsCacheKey) }
+    defaults.set(Date().timeIntervalSince1970, forKey: cacheTimeKey)
+  }
+
+  /// 清空缓存（卸载源 / 一键清空时调用）。
+  func clearCache() {
+    let defaults = UserDefaults.standard
+    defaults.removeObject(forKey: configCacheKey)
+    defaults.removeObject(forKey: itemsCacheKey)
+    defaults.removeObject(forKey: cacheTimeKey)
+    cache.removeAll()
   }
 
   // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
@@ -286,6 +373,10 @@ final class TVRepository: ObservableObject {
     saveSources([source])
     state = .idle
     cache.removeAll()
+    items = []
+    sites = []
+    liveGroups = []
+    clearCache()  // 换源后旧缓存必须清，否则失败时残留旧源内容。
     reload()
   }
 
@@ -391,6 +482,7 @@ final class TVRepository: ObservableObject {
         if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
         if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
         if !sourceName.isEmpty { strongSelf.sourceName = sourceName }
+        if ok { strongSelf.persistCache() }
         done(ok)
       }
     }
@@ -451,11 +543,14 @@ final class TVRepository: ObservableObject {
 
   // MARK: - maccms 列表拉取
 
-  private func fetchAllItems() {
-    let targets = Array(sites.prefix(6))
+  private func fetchAllItems(silent: Bool = false) {
+    // 并发拉更多站点（12 个）以凑够内容量；已缓存的站点直接复用。
+    let targets = Array(sites.prefix(12))
     guard !targets.isEmpty else {
-      DispatchQueue.main.async {
-        self.state = .failed("未找到可用采集站，请到「我的 · 订阅源」添加")
+      if !silent {
+        DispatchQueue.main.async {
+          self.state = .failed("未找到可用采集站，请到「我的 · 订阅源」添加")
+        }
       }
       return
     }
@@ -487,8 +582,14 @@ final class TVRepository: ObservableObject {
       guard let strongSelf = self else { return }
       var seen: Set<String> = []
       let unique = collected.filter { seen.insert($0.id).inserted }
-      strongSelf.items = unique
-      strongSelf.state = unique.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
+      // 只有拉到新内容才覆盖，否则保留缓存，避免刷新失败把页面清空。
+      if !unique.isEmpty {
+        strongSelf.items = unique
+        strongSelf.persistCache()
+      }
+      if !silent {
+        strongSelf.state = strongSelf.items.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
+      }
     }
   }
 
@@ -630,7 +731,7 @@ final class TVRepository: ObservableObject {
 
   private func fetchData(url: URL, done: @escaping (Data?) -> Void) {
     var request = URLRequest(url: url)
-    request.timeoutInterval = 10
+    request.timeoutInterval = 8
     request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
     URLSession.shared.dataTask(with: request) { data, response, _ in
       guard let data,

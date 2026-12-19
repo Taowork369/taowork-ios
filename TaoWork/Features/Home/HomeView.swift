@@ -127,7 +127,7 @@ struct HomeView: View {
   private var hotVodShelf: some View {
     Shelf(header: "热播 · 继续观看", actionTitle: "更多") {
       if case .loaded = tv.state {
-        ForEach(Array(tv.items.prefix(12)), id: \.id) { item in
+        ForEach(Array(tv.items.prefix(30)), id: \.id) { item in
           NavigationLink(destination: DetailView(item: item)) {
             ContentCard(
               title: item.name,
