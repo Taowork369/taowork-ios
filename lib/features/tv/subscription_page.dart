@@ -65,6 +65,21 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
     final Map<String, dynamic> r = await TvActions.addMany(lines);
     if (!mounted) return;
     setState(() => _busy = false);
+    _showResult(r);
+    if (r['ok'] == true) _inputCtrl.clear();
+  }
+
+  Future<void> _addRecommended() async {
+    setState(() => _busy = true);
+    final Map<String, dynamic> r = await TvActions.addMany(
+      recommendedSources.map((RecommendedSource s) => s.url).toList(),
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _showResult(r);
+  }
+
+  void _showResult(Map<String, dynamic> r) {
     final Map<String, dynamic> data =
         (r['data'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
     final List<dynamic> results = data['results'] as List<dynamic>? ?? <dynamic>[];
@@ -74,7 +89,6 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
       detail.writeln("\n${item['ok'] == true ? '✓' : '✗'} ${item['message']}");
     }
     _show(detail.toString(), ok: r['ok'] == true);
-    if (r['ok'] == true) _inputCtrl.clear();
   }
 
   Future<void> _checkInput() async {
@@ -154,6 +168,56 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
               title: '订阅源',
               subtitle: '检测通过的源才会加入，失效源直接提示并跳过',
             ),
+            const SizedBox(height: 12),
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(Icons.auto_awesome_outlined,
+                          size: 18, color: AppTokens.accent(context)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '内置主备源',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppTokens.primaryText(context),
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${recommendedSources.length} 条',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTokens.secondary(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '饭太硬官方 · 宝盒4K聚合 · 摸鱼影视 · 蓝色影视王二小 · 兔年影视仓4K。'
+                    '按主备顺序逐条检测，iOS 不支持的 jar/js 脚本源会自动跳过。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.45,
+                      color: AppTokens.secondary(context),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  AppPrimaryButton(
+                    text: _busy ? '检测中…' : '一键检测添加推荐源',
+                    icon: Icons.playlist_add_check,
+                    onPressed: _busy ? null : _addRecommended,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
             AppCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

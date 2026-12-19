@@ -31,13 +31,16 @@ class SubscriptionResult {
     required this.sites,
     required this.liveUrls,
     required this.siteCount,
+    this.scriptSiteCount = 0,
   });
 
   final List<MaccmsSite> sites;
-  /// lives 里的 m3u 订阅地址（供后续下载解析频道）。
+  /// lives 里的直播订阅地址（m3u/txt/php 均支持，实际可用性由检测决定）。
   final List<String> liveUrls;
   /// 原始站点总数（含不支持的爬虫源），用于提示用户。
   final int siteCount;
+  /// type=3/4 脚本爬虫源数量：iOS 无法执行 jar/js/python，必须明确提示跳过。
+  final int scriptSiteCount;
 }
 
 /// 订阅解析：把用户导入的 tvbox 配置（JSON）拆成标准采集站点 + 直播源。
@@ -52,10 +55,11 @@ class Subscription {
   /// 修复「在订阅页导入后切回点播仍显示未导入」的假死问题。
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
-  /// 解析配置 JSON 文本：支持完整 tvbox 配置、站点数组、单个 maccms 接口。
+  /// 解析配置文本：支持完整 tvbox 配置、站点数组、单个 maccms 接口。
+  /// 真实配置常见 `//` 注释、行尾逗号甚至字符串里裸换行，先做容错清洗再 jsonDecode。
   static SubscriptionResult parse(String raw) {
     final String text = raw.trim().startsWith('\uFEFF') ? raw.trim().substring(1) : raw.trim();
-    final dynamic decoded = jsonDecode(text);
+    final dynamic decoded = jsonDecode(_cleanJson(text));
 
     final List<MaccmsSite> sites = <MaccmsSite>[];
     List<dynamic> rawSites = <dynamic>[];
@@ -70,13 +74,20 @@ class Subscription {
       throw const FormatException('配置不是 JSON 对象或数组');
     }
 
+    int scriptSiteCount = 0;
     for (final dynamic e in rawSites) {
       if (e is! Map) continue;
       final Map<String, dynamic> m = Map<String, dynamic>.from(e);
       final int type = _toInt(m['type']);
-      if (type != 0 && type != 1) continue;
+      if (type != 0 && type != 1) {
+        scriptSiteCount++;
+        continue;
+      }
       final String api = (m['api'] ?? '').toString().trim();
-      if (!api.toLowerCase().startsWith('http')) continue;
+      if (!api.toLowerCase().startsWith('http')) {
+        scriptSiteCount++;
+        continue;
+      }
       sites.add(MaccmsSite.fromJson(m));
     }
 
@@ -84,18 +95,67 @@ class Subscription {
     for (final dynamic e in lives) {
       if (e is! Map) continue;
       final String url = (e['url'] ?? '').toString().trim();
-      final String lower = url.toLowerCase();
-      if (lower.startsWith('http') &&
-          (lower.contains('.m3u') || lower.contains('.txt'))) {
-        liveUrls.add(url);
-      }
+      // 不再只认 .m3u/.txt：不少配置用 .php/.nzk 动态输出 m3u，
+      // 是否可用交给后面的真实请求检测决定。
+      if (url.toLowerCase().startsWith('http')) liveUrls.add(url);
     }
 
     return SubscriptionResult(
       sites: sites,
       liveUrls: liveUrls,
       siteCount: rawSites.length,
+      scriptSiteCount: scriptSiteCount,
     );
+  }
+
+  /// 清洗社区配置里常见的非标准 JSON 写法：
+  /// 1. `//` 与 `/* */` 注释；2. 字符串内裸换行/控制字符；3. 行尾逗号。
+  static String _cleanJson(String text) {
+    final StringBuffer out = StringBuffer();
+    String? quote;
+    bool escaped = false;
+    for (int i = 0; i < text.length; i++) {
+      final String c = text[i];
+      if (quote != null) {
+        if (escaped) {
+          out.write(c);
+          escaped = false;
+          continue;
+        }
+        if (c == '\\') {
+          out.write(c);
+          escaped = true;
+          continue;
+        }
+        if (c == quote) quote = null;
+        // 字符串里出现裸换行时 jsonDecode 会失败，直接丢弃该控制字符。
+        if (c.codeUnitAt(0) < 32) continue;
+        out.write(c);
+        continue;
+      }
+      if (c == '"' || c == "'") {
+        quote = c;
+        out.write(c);
+        continue;
+      }
+      if (c == '/' && i + 1 < text.length && text[i + 1] == '/') {
+        i += 2;
+        while (i < text.length && text[i] != '\n' && text[i] != '\r') i++;
+        if (i >= text.length) break;
+        out.write(text[i]);
+        continue;
+      }
+      if (c == '/' && i + 1 < text.length && text[i + 1] == '*') {
+        i += 2;
+        while (i + 1 < text.length && !(text[i] == '*' && text[i + 1] == '/')) {
+          i++;
+        }
+        i += 1;
+        continue;
+      }
+      out.write(c);
+    }
+    return out.toString().replaceAll(RegExp(r',(\s*[}\]])'), r'$1');
   }
 
   static int _toInt(Object? value) {

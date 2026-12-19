@@ -87,6 +87,48 @@ class SubscriptionSource {
   }
 }
 
+/// 内置主备源：用户给的配置文件地址，按主备顺序内置，管理中可一键检测添加。
+/// 这些地址只是“配置入口”，真正加入的是配置里检测通过的标准采集站与直播源。
+class RecommendedSource {
+  const RecommendedSource({
+    required this.name,
+    required this.url,
+    required this.note,
+  });
+
+  final String name;
+  final String url;
+  final String note;
+}
+
+const List<RecommendedSource> recommendedSources = <RecommendedSource>[
+  RecommendedSource(
+    name: '饭太硬官方',
+    url: 'https://raw.githubusercontent.com/FongMi/TV/refs/heads/release/json/config.json',
+    note: '首选 · 4K 资源丰富，更新快',
+  ),
+  RecommendedSource(
+    name: '宝盒4K聚合',
+    url: 'https://700sjro44343.vicp.fun/eggp/0415/tv.php',
+    note: '主接口备用 · 自动跳转到最新地址',
+  ),
+  RecommendedSource(
+    name: '摸鱼影视',
+    url: 'https://tv.nxog.top/moyu.json',
+    note: '线路多 · 纪录片与独播剧',
+  ),
+  RecommendedSource(
+    name: '蓝色影视王二小',
+    url: 'https://9280.kstore.vip/newwex.json',
+    note: '点播补充 · 蓝色影视 4K/HD',
+  ),
+  RecommendedSource(
+    name: '兔年影视仓4K',
+    url: 'http://xhztv.top/4k.json',
+    note: '4K 专用 · 含标准采集接口',
+  ),
+];
+
 /// 订阅源注册表：支持多条源、删除、单条重测。
 class SourceRegistry {
   static const String key = 'tv_source_registry';

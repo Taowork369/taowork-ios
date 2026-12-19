@@ -40,7 +40,10 @@ class MaccmsSite {
         name: (j['name'] ?? '未命名').toString(),
         api: (j['api'] ?? '').toString(),
         type: (j['type'] is num) ? (j['type'] as num).toInt() : 1,
-        searchable: j['searchable'] == 1 || j['searchable'] == true,
+        // 社区配置常省略 searchable；缺省按可搜索处理，只有明确写 0/false 才跳过。
+        searchable: j['searchable'] != 0 &&
+            j['searchable'] != false &&
+            j['searchable'] != '0',
       );
 }
 
@@ -119,6 +122,10 @@ class Maccms {
     if (uri == null || !uri.hasScheme) throw const FormatException('无效地址');
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8);
+    // 用户自导入的影视源大量使用自签证书；仅 TV 网络层放宽证书校验，
+    // 避免 iPhone 上明明地址可访问却被证书拦截。
+    client.badCertificateCallback =
+        (X509Certificate cert, String host, int port) => true;
     try {
       final HttpClientRequest req = await client
           .getUrl(uri)

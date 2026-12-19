@@ -14,6 +14,7 @@ class _ParsedInput {
     required this.channels,
     required this.name,
     required this.kind,
+    this.skippedCount = 0,
   });
 
   final List<MaccmsSite> sites;
@@ -21,6 +22,7 @@ class _ParsedInput {
   final List<LiveChannel> channels;
   final String name;
   final String kind;
+  final int skippedCount;
 }
 
 /// 娱乐页统一动作层：界面与小豆远程指令共用同一套逻辑。
@@ -44,6 +46,7 @@ class TvActions {
   }
 
   /// raw.githubusercontent.com 在部分网络会被重置，按顺序尝试 CDN 镜像。
+  /// 兼容 /owner/repo/refs/heads/branch/path 与 /owner/repo/branch/path 两种写法。
   static List<String> mirrorUrls(String input) {
     final Uri? uri = Uri.tryParse(input);
     if (uri == null || uri.host != 'raw.githubusercontent.com') {
@@ -54,12 +57,15 @@ class TvActions {
     if (parts.length < 4) return <String>[input];
     final String owner = parts[0];
     final String repo = parts[1];
-    final String ref = parts[2];
-    final String file = parts.sublist(3).join('/');
+    final bool isRefs = parts[2] == 'refs' && parts.length >= 5;
+    final String ref = isRefs ? parts.sublist(3, 5).join('/') : parts[2];
+    final String shortRef = isRefs ? parts[4] : parts[2];
+    final String file = parts.sublist(isRefs ? 5 : 3).join('/');
+    if (file.isEmpty) return <String>[input];
     return <String>[
       input,
-      'https://cdn.jsdelivr.net/gh/$owner/$repo@$ref/$file',
-      'https://fastly.jsdelivr.net/gh/$owner/$repo@$ref/$file',
+      'https://cdn.jsdelivr.net/gh/$owner/$repo@$shortRef/$file',
+      'https://fastly.jsdelivr.net/gh/$owner/$repo@$shortRef/$file',
       'https://github.com/$owner/$repo/raw/$ref/$file',
       'https://ghproxy.net/https://raw.githubusercontent.com/$owner/$repo/$ref/$file',
     ];
@@ -98,6 +104,7 @@ class TvActions {
         channels: channels,
         name: '粘贴的配置',
         kind: 'text',
+        skippedCount: result.scriptSiteCount,
       );
     }
 
@@ -140,6 +147,7 @@ class TvActions {
         channels: <LiveChannel>[],
         name: text,
         kind: 'config',
+        skippedCount: result.scriptSiteCount,
       );
     }
     final List<LiveChannel> channels = Subscription.parseM3uChannels(body);
@@ -234,10 +242,17 @@ class TvActions {
 
       final bool ok =
           sites.isNotEmpty || liveUrls.isNotEmpty || channels.isNotEmpty;
+      final String failureText =
+          failures.isEmpty ? '' : '；跳过 ${failures.length} 个失效源';
+      final String skippedText = parsed.skippedCount > 0
+          ? '；已跳过 ${parsed.skippedCount} 个脚本源（iOS 不支持 jar/js）'
+          : '';
       final String message = ok
           ? '检测通过：${sites.length} 个点播源 · ${liveUrls.length + (parsed.channels.isNotEmpty ? 1 : 0)} 个直播源'
-              '${failures.isEmpty ? '' : '；跳过 ${failures.length} 个失效源'}'
-          : "检测失败：没有可用源${failures.isEmpty ? '' : '\n' + failures.take(5).join('\n')}";
+              '$failureText$skippedText'
+          : '检测失败：没有可用源'
+              '${failures.isEmpty ? '' : '\n' + failures.take(5).join('\n')}'
+              '$skippedText';
 
       return <String, dynamic>{
         'ok': ok,

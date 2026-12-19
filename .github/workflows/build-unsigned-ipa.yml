@@ -101,7 +101,7 @@ jobs:
         run: ruby ios/Scripts/configure_runner.rb
         env:
           BUNDLE_ID: com.taowork.taowork
-          DEPLOYMENT_TARGET: '26.0'
+          DEPLOYMENT_TARGET: '15.0'
 
       - name: Flutter pub get
         run: flutter pub get
