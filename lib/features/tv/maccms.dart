@@ -258,7 +258,9 @@ class Maccms {
     final VodHome? hit = _cached<VodHome>(key, _listTtl);
     if (hit != null) return hit;
     final String raw = await fetchText(_endpoint(site, <String, String>{'ac': 'list'}).toString());
-    final VodHome result = site.isXml ? _homeXml(raw) : _homeJson(raw);
+    final VodHome result = site.isXml
+        ? _homeXml(raw, site.api)
+        : _homeJson(raw, site.api);
     _remember(key, result);
     return result;
   }
@@ -273,7 +275,9 @@ class Maccms {
       'tid': tid,
       'pg': '$pg',
     }).toString());
-    final List<VodItem> result = site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    final List<VodItem> result = site.isXml
+        ? _itemsXml(raw, site.api)
+        : _itemsJson(raw, site.api);
     _remember(key, result);
     return result;
   }
@@ -287,7 +291,9 @@ class Maccms {
       'ac': 'detail',
       'wd': wd,
     }).toString());
-    final List<VodItem> result = site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    final List<VodItem> result = site.isXml
+        ? _itemsXml(raw, site.api)
+        : _itemsJson(raw, site.api);
     _remember(key, result);
     return result;
   }
@@ -301,7 +307,9 @@ class Maccms {
       'ac': 'detail',
       'ids': id,
     }).toString());
-    final VodDetail result = site.isXml ? _detailXml(raw, id) : _detailJson(raw, id);
+    final VodDetail result = site.isXml
+        ? _detailXml(raw, id, site.api)
+        : _detailJson(raw, id, site.api);
     _remember(key, result);
     return result;
   }
@@ -316,13 +324,29 @@ class Maccms {
 
   static String _s(Object? v) => v == null ? '' : v.toString();
 
+  /// 把采集站返回的封面补全为绝对 URL。
+  /// 很多 maccms 站点的 vod_pic 是相对路径（/upload/xxx.jpg 或 upload/xxx.jpg），
+  /// Image.network 无法直接加载相对路径，必须以站点 api 的 origin 为基准补全。
+  /// 已经是 http(s) 的原样返回；协议相对（//host/...）补 https:。
+  static String absolutePic(String pic, String api) {
+    final String p = pic.trim();
+    if (p.isEmpty) return '';
+    if (p.startsWith('http://') || p.startsWith('https://')) return p;
+    final Uri? base = Uri.tryParse(api);
+    if (base == null) return p;
+    final String origin = '${base.scheme}://${base.host}${base.hasPort ? ':${base.port}' : ''}';
+    if (p.startsWith('//')) return '${base.scheme}:$p';
+    if (p.startsWith('/')) return origin + p;
+    return '$origin/$p';
+  }
+
   static int _i(Object? v) {
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v) ?? 0;
     return 0;
   }
 
-  static VodHome _homeJson(String raw) {
+  static VodHome _homeJson(String raw, String api) {
     final Map<String, dynamic> root = _asMap(jsonDecode(raw));
     final List<VodCategory> cats = _asList(root['class']).map((dynamic e) {
       final Map<String, dynamic> m = _asMap(e);
@@ -333,19 +357,19 @@ class Maccms {
     }).toList();
     return VodHome(
       categories: cats,
-      items: _itemsJson(raw),
+      items: _itemsJson(raw, api),
       pageCount: _i(root['pagecount']).clamp(1, 999),
     );
   }
 
-  static List<VodItem> _itemsJson(String raw) {
+  static List<VodItem> _itemsJson(String raw, String api) {
     final Map<String, dynamic> root = _asMap(jsonDecode(raw));
     return _asList(root['list']).map((dynamic e) {
       final Map<String, dynamic> m = _asMap(e);
       return VodItem(
         id: _s(m['vod_id'] ?? m['id']),
         name: _s(m['vod_name'] ?? m['name'] ?? '未命名'),
-        pic: _s(m['vod_pic'] ?? m['pic']),
+        pic: absolutePic(_s(m['vod_pic'] ?? m['pic']), api),
         remarks: _s(m['vod_remarks'] ?? m['remarks'] ?? m['type_name'] ?? ''),
         category: _s(m['type_name'] ?? m['category'] ?? m['vod_class'] ?? ''),
         year: _s(m['vod_year'] ?? m['year'] ?? ''),
@@ -357,14 +381,14 @@ class Maccms {
     }).where((VodItem v) => v.id.isNotEmpty).toList();
   }
 
-  static VodDetail _detailJson(String raw, String fallbackId) {
+  static VodDetail _detailJson(String raw, String fallbackId, String api) {
     final Map<String, dynamic> root = _asMap(jsonDecode(raw));
     final List<dynamic> rows = _asList(root['list']);
     final Map<String, dynamic> m =
         rows.isEmpty ? <String, dynamic>{} : _asMap(rows.first);
     return VodDetail(
       name: _s(m['vod_name'] ?? m['name'] ?? '未命名'),
-      pic: _s(m['vod_pic'] ?? m['pic']),
+      pic: absolutePic(_s(m['vod_pic'] ?? m['pic']), api),
       content: _s(m['vod_content'] ?? m['content']),
       remarks: _s(m['vod_remarks'] ?? m['remarks']),
       category: _s(m['type_name'] ?? m['category'] ?? m['vod_class'] ?? ''),
@@ -400,7 +424,7 @@ class Maccms {
       .replaceAll('&apos;', "'")
       .replaceAll(RegExp(r'<[^>]+>'), '');
 
-  static VodHome _homeXml(String raw) {
+  static VodHome _homeXml(String raw, String api) {
     final String classBlock = _tag(raw, 'class');
     final List<VodCategory> cats = <VodCategory>[];
     final RegExp tyRe = RegExp(r'<ty[^>]*id="([^"]*)"[^>]*>([\s\S]*?)</ty>');
@@ -412,19 +436,19 @@ class Maccms {
     }
     return VodHome(
       categories: cats,
-      items: _itemsXml(raw),
+      items: _itemsXml(raw, api),
       pageCount: _i(_tag(raw, 'pagecount')),
     );
   }
 
-  static List<VodItem> _itemsXml(String raw) {
+  static List<VodItem> _itemsXml(String raw, String api) {
     final String listBlock = _tag(raw, 'list');
     final List<String> videos = _tags(listBlock, 'video');
     return videos.map((String v) {
       return VodItem(
         id: _unescape(_tag(v, 'id')),
         name: _unescape(_tag(v, 'name')),
-        pic: _unescape(_tag(v, 'pic')),
+        pic: absolutePic(_unescape(_tag(v, 'pic')), api),
         remarks: _unescape(_tag(v, 'remarks')),
         category: _unescape(_tag(v, 'type_name')),
         year: _unescape(_tag(v, 'year')),
@@ -436,12 +460,12 @@ class Maccms {
     }).where((VodItem v) => v.id.isNotEmpty).toList();
   }
 
-  static VodDetail _detailXml(String raw, String fallbackId) {
+  static VodDetail _detailXml(String raw, String fallbackId, String api) {
     final List<String> videos = _tags(_tag(raw, 'list'), 'video');
     final String v = videos.isEmpty ? '' : videos.first;
     return VodDetail(
       name: _unescape(_tag(v, 'name')),
-      pic: _unescape(_tag(v, 'pic')),
+      pic: absolutePic(_unescape(_tag(v, 'pic')), api),
       content: _unescape(_tag(v, 'content')),
       remarks: _unescape(_tag(v, 'remarks')),
       category: _unescape(_tag(v, 'type_name')),

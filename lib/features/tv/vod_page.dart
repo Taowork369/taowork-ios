@@ -600,8 +600,7 @@ class _VodPageState extends State<VodPage> {
   Widget _filterBar() {
     final List<String> years = _options((VodItem e) => e.year);
     final List<String> areas = _options((VodItem e) => e.area);
-    final List<String> tags = _options((VodItem e) => e.tag.isEmpty ? e.category : e.tag);
-    if (years.isEmpty && areas.isEmpty && tags.isEmpty) {
+    if (years.isEmpty && areas.isEmpty) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -613,8 +612,6 @@ class _VodPageState extends State<VodPage> {
             _filterRow('年份', years, _year, (String? v) => setState(() => _year = v)),
           if (areas.isNotEmpty)
             _filterRow('地区', areas, _area, (String? v) => setState(() => _area = v)),
-          if (tags.isNotEmpty)
-            _filterRow('标签', tags, _tag, (String? v) => setState(() => _tag = v)),
         ],
       ),
     );

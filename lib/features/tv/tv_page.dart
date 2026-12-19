@@ -8,6 +8,7 @@ import 'live_page.dart';
 import 'maccms.dart';
 import 'player_page.dart';
 import 'subscription.dart';
+import 'hot_vod_strip.dart';
 import 'tv_actions.dart';
 import 'tv_remote.dart';
 import 'tv_source.dart';
@@ -119,30 +120,21 @@ class _TvPageState extends State<TvPage> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
-        top: false,
+        top: true,
         child: Column(
           children: <Widget>[
+            // 顶栏与「娱乐」标题已按用户要求去掉；分段直接上移到状态栏下方。
             Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                AppTokens.topContentPadding(context),
-                16,
-                10,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  const PageHeading(title: '娱乐', subtitle: '点播 · 直播'),
-                  const SizedBox(height: 10),
-                  AppSegmented<String>(
-                    values: const <String>['vod', 'live'],
-                    labels: const <String>['点播', '直播'],
-                    groupValue: _section,
-                    onChanged: (String v) => setState(() => _section = v),
-                  ),
-                ],
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: AppSegmented<String>(
+                values: const <String>['vod', 'live'],
+                labels: const <String>['点播', '直播'],
+                groupValue: _section,
+                onChanged: (String v) => setState(() => _section = v),
               ),
             ),
+            // 原红框区域：热播影视封面横滑（点播/直播共用，点击进详情）。
+            if (_section == 'vod') const HotVodStrip(),
             Expanded(
               child: IndexedStack(
                 index: _section == 'live' ? 1 : 0,

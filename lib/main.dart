@@ -179,17 +179,20 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
                           ],
                         ),
                       ),
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: NativeGlassNavigationBar(
-                          isDark: theme.isDark,
-                          busy: false,
-                          topInset: topInset,
-                          onThemeToggle: _toggleTheme,
+                      // 娱乐页按用户要求去掉顶栏（Tao-Work 标题 + 主题切换胶囊），
+                      // 其余页面保持不变；主题切换仍可在「我的」设置里完成。
+                      if (_tab != 1)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: NativeGlassNavigationBar(
+                            isDark: theme.isDark,
+                            busy: false,
+                            topInset: topInset,
+                            onThemeToggle: _toggleTheme,
+                          ),
                         ),
-                      ),
                       // 粒子特效与轻提示：IgnorePointer 不拦截任何页面交互。
                       const Positioned.fill(child: MolecularEffectHost()),
                       // 关键修复：Dock 直接放进 body 的 Stack，不再经过 Scaffold.bottomSheet。
