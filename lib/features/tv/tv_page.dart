@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../widgets/ui.dart';
+import 'live_page.dart';
 import 'player_page.dart';
+import 'subscription_page.dart';
 import 'tv_source.dart';
+import 'vod_page.dart';
 
-/// TV 影视播放器首页：管理用户自己导入的片源，点选即播。
-/// 不内置任何资源、不提供任何采集站订阅，只播放用户有权访问的内容。
+/// TV 影视中心总入口：点播 / 直播 / 片源 / 订阅 四个板块。
+/// 应用不内置任何资源，点播与直播的站点全部来自用户自行导入的订阅。
 class TvPage extends StatefulWidget {
   const TvPage({super.key});
 
@@ -15,6 +18,64 @@ class TvPage extends StatefulWidget {
 }
 
 class _TvPageState extends State<TvPage> {
+  String _section = 'vod';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                AppTokens.topContentPadding(context),
+                16,
+                10,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const PageHeading(title: 'TV', subtitle: '点播 · 直播 · 片源'),
+                  const SizedBox(height: 10),
+                  AppSegmented<String>(
+                    values: const <String>['vod', 'live', 'source', 'sub'],
+                    labels: const <String>['点播', '直播', '片源', '订阅'],
+                    groupValue: _section,
+                    onChanged: (String v) => setState(() => _section = v),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: const <String>['vod', 'live', 'source', 'sub'].indexOf(_section),
+                children: const <Widget>[
+                  VodPage(),
+                  LivePage(),
+                  _SourcePage(),
+                  SubscriptionPage(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 原有片源管理：视频直链 / M3U 列表 / 本地视频。
+class _SourcePage extends StatefulWidget {
+  const _SourcePage();
+
+  @override
+  State<_SourcePage> createState() => _SourcePageState();
+}
+
+class _SourcePageState extends State<_SourcePage> {
   List<TvSource> _sources = <TvSource>[];
 
   @override
@@ -109,7 +170,9 @@ class _TvPageState extends State<TvPage> {
     );
     if (result != 'ok') return;
     final String url = urlCtrl.text.trim();
-    final String name = nameCtrl.text.trim().isEmpty ? '视频 ${_sources.length + 1}' : nameCtrl.text.trim();
+    final String name = nameCtrl.text.trim().isEmpty
+        ? '视频 ${_sources.length + 1}'
+        : nameCtrl.text.trim();
     setState(() {
       _sources.insert(
         0,
@@ -178,7 +241,8 @@ class _TvPageState extends State<TvPage> {
 
   Future<void> _pickLocal() async {
     try {
-      final XFile? file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      final XFile? file =
+          await ImagePicker().pickVideo(source: ImageSource.gallery);
       if (file == null) return;
       final String name = file.name.isEmpty ? '本地视频' : file.name;
       setState(() {
@@ -201,45 +265,31 @@ class _TvPageState extends State<TvPage> {
 
   @override
   Widget build(BuildContext context) {
-    final double top = AppTokens.topContentPadding(context);
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          clipBehavior: Clip.none,
-          padding: EdgeInsets.fromLTRB(
-            16,
-            top,
-            16,
-            AppTokens.bottomContentPadding(context),
-          ),
-          children: <Widget>[
-            const PageHeading(
-              title: 'TV',
-              subtitle: '导入你自己的片源，点选即播',
-            ),
-            _actionRow(context),
-            const SizedBox(height: 8),
-            if (_sources.isEmpty)
-              _emptyState(context)
-            else
-              _sourceList(context),
-            const SizedBox(height: 12),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4),
-              child: Text(
-                '提示：仅播放你有权访问的视频。App 不内置、不提供任何影视资源或采集站订阅。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
-              ),
-            ),
-          ],
-        ),
+    return ListView(
+      clipBehavior: Clip.none,
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        AppTokens.bottomContentPadding(context),
       ),
+      children: <Widget>[
+        _actionRow(),
+        const SizedBox(height: 8),
+        if (_sources.isEmpty) _emptyState() else _sourceList(),
+        const SizedBox(height: 12),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            '提示：仅播放你有权访问的视频。App 不内置、不提供任何影视资源或采集站订阅。',
+            style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _actionRow(BuildContext context) {
+  Widget _actionRow() {
     return Row(
       children: <Widget>[
         Expanded(
@@ -269,7 +319,7 @@ class _TvPageState extends State<TvPage> {
     );
   }
 
-  Widget _emptyState(BuildContext context) {
+  Widget _emptyState() {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 48),
       child: Center(
@@ -282,7 +332,8 @@ class _TvPageState extends State<TvPage> {
                 color: AppTokens.accentSoft(context),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.play_circle_outline, size: 38, color: AppTokens.accent(context)),
+              child: Icon(Icons.play_circle_outline,
+                  size: 38, color: AppTokens.accent(context)),
             ),
             const SizedBox(height: 16),
             Text(
@@ -305,7 +356,7 @@ class _TvPageState extends State<TvPage> {
     );
   }
 
-  Widget _sourceList(BuildContext context) {
+  Widget _sourceList() {
     final Map<String, List<TvSource>> groups = <String, List<TvSource>>{};
     for (final TvSource source in _sources) {
       groups.putIfAbsent(source.group, () => <TvSource>[]).add(source);
@@ -314,14 +365,14 @@ class _TvPageState extends State<TvPage> {
     for (final MapEntry<String, List<TvSource>> entry in groups.entries) {
       children.add(SectionTitle(title: entry.key, trailing: '${entry.value.length} 条'));
       for (final TvSource source in entry.value) {
-        children.add(_sourceCard(context, source));
+        children.add(_sourceCard(source));
         children.add(const SizedBox(height: 10));
       }
     }
     return Column(children: children);
   }
 
-  Widget _sourceCard(BuildContext context, TvSource source) {
+  Widget _sourceCard(TvSource source) {
     final String sub = source.positionMs > 0
         ? '续播 ${_fmtMs(source.positionMs)} · ${source.url.startsWith('http') ? '网络' : '本地'}'
         : (source.isNetwork ? '网络视频' : '本地视频');
@@ -339,7 +390,8 @@ class _TvPageState extends State<TvPage> {
                 color: AppTokens.accentSoft(context),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Icon(Icons.play_arrow_rounded, size: 30, color: AppTokens.accent(context)),
+              child: Icon(Icons.play_arrow_rounded,
+                  size: 30, color: AppTokens.accent(context)),
             ),
           ),
           const SizedBox(width: 12),
@@ -374,7 +426,8 @@ class _TvPageState extends State<TvPage> {
             onTap: () => _remove(source),
             child: Padding(
               padding: const EdgeInsets.all(8),
-              child: Icon(Icons.delete_outline, size: 20, color: AppTokens.dangerInk(context)),
+              child: Icon(Icons.delete_outline,
+                  size: 20, color: AppTokens.dangerInk(context)),
             ),
           ),
         ],
