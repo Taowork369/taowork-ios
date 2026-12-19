@@ -50,6 +50,14 @@ class ThemeController extends ChangeNotifier {
     return base.copyWith(
       colorScheme: colorScheme,
       scaffoldBackgroundColor: pageBg,
+      // 玻璃兜底：任何 Material/BottomSheet 的默认实色都不得垫在原生玻璃层下方，
+      // 否则 UIGlassEffect 模糊到实色就会显得不透明、像多铺了一层背景。
+      canvasColor: Colors.transparent,
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: Colors.transparent,
+        modalBackgroundColor: Colors.transparent,
+        elevation: 0,
+      ),
       useMaterial3: false,
       splashColor: Colors.transparent,
       highlightColor: Colors.transparent,

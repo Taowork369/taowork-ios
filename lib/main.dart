@@ -155,18 +155,26 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
                       ),
                       // 粒子特效与轻提示：IgnorePointer 不拦截任何页面交互。
                       const Positioned.fill(child: MolecularEffectHost()),
+                      // 关键修复：Dock 直接放进 body 的 Stack，不再经过 Scaffold.bottomSheet。
+                      // bottomSheet 内部会包一层 Material（默认取 canvasColor 实色），
+                      // 正好垫在原生玻璃 Dock 下方，把玻璃「撑」成不透明、看起来多一层背景。
+                      // 放进 Stack 后玻璃背后就是真实页面内容，实现真正的透视；
+                      // 键盘弹出时不渲染，把底部空间让给输入。
+                      if (!keyboardVisible)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: NativeGlassDock(
+                            selected: _tab,
+                            titles: _titles,
+                            icons: _icons,
+                            isDark: theme.isDark,
+                            onTap: _selectTab,
+                          ),
+                        ),
                     ],
                   ),
-                  // 键盘弹出时隐藏 Dock，把底部空间让给输入。
-                  bottomSheet: keyboardVisible
-                      ? null
-                      : NativeGlassDock(
-                          selected: _tab,
-                          titles: _titles,
-                          icons: _icons,
-                          isDark: theme.isDark,
-                          onTap: _selectTab,
-                        ),
                 ),
               );
             },

@@ -11,6 +11,7 @@ import '../../core/native_service.dart';
 import '../../core/storage.dart';
 import '../../models/models.dart';
 import '../../widgets/molecular_effects.dart';
+import '../../widgets/trend_card.dart';
 import '../../widgets/ui.dart';
 import 'report_logic.dart';
 
@@ -680,6 +681,10 @@ class _ReportPageState extends State<ReportPage> {
                   savedAt: _lastSavedAt,
                 ),
               ),
+              const SizedBox(height: 12),
+              // 惊喜功能：从本地历史生成经营趋势，随历史归档实时刷新。
+              // key 绑定历史条数：归档/删除后条数变化会强制卡片重建并读取最新历史。
+              TrendCard(key: ValueKey<int>(_historyCount)),
               const SizedBox(height: 4),
               AppCard(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
@@ -1160,43 +1165,13 @@ class _ReportPageState extends State<ReportPage> {
                 color: AppTokens.accentSoft(context),
                 borderRadius: BorderRadius.circular(21),
               ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: <Widget>[
-                  Text(
-                    '历史',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: AppTokens.accentInk(context),
-                    ),
-                  ),
-                  Positioned(
-                    right: 2,
-                    top: 3,
-                    child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTokens.accent(context),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '$_draftCount/$_historyCount',
-                          style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                            fontFeatures: <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              // 只显示「历史」两字，不再叠加草稿/历史数量的角标。
+              child: Text(
+                '历史',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppTokens.accentInk(context),
                 ),
               ),
             ),
