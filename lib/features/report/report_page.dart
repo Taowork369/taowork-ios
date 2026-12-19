@@ -662,9 +662,9 @@ class _ReportPageState extends State<ReportPage> {
               16,
               AppTokens.topContentPadding(context),
               16,
-                  keyboardVisible
-                      ? 18
-                      : AppTokens.bottomContentPadding(context) + 78,
+              keyboardVisible
+                  ? 18
+                  : AppTokens.bottomContentPadding(context) + 56,
             ),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             children: <Widget>[
@@ -831,7 +831,7 @@ class _ReportPageState extends State<ReportPage> {
             Positioned(
               left: 16,
               right: 16,
-              bottom: 96 + bottom,
+              bottom: 74 + bottom,
               child: _primaryBar(),
             ),
         ],

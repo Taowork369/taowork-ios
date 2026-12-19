@@ -229,8 +229,8 @@ class _GlassDockState extends State<GlassDock>
     final n = widget.titles.length;
 
     return Container(
-      margin: EdgeInsets.fromLTRB(16, 0, 16, 8 + bottom),
-      height: 64,
+      margin: EdgeInsets.fromLTRB(16, 0, 16, 12 + bottom),
+      height: 56,
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           final width = constraints.maxWidth;
@@ -262,9 +262,9 @@ class _GlassDockState extends State<GlassDock>
                       end: Alignment.bottomCenter,
                       colors: <Color>[
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.09 : 0.05),
+                            .withOpacity(isDark ? 0.18 : 0.10),
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.09 : 0.05),
+                            .withOpacity(isDark ? 0.18 : 0.10),
                       ],
                     ),
                     border: Border.all(
@@ -285,16 +285,16 @@ class _GlassDockState extends State<GlassDock>
                       // 选中胶囊：连续位置 + 跟手拉伸，形状保持胶囊圆角。
                       Positioned(
                         left: pillLeft,
-                        top: 5,
+                        top: 4,
                         width: pillWidth,
-                        height: 54,
+                        height: 48,
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               color: isDark
                                   ? Colors.white.withOpacity(0.14)
-                                  : Colors.white.withOpacity(0.40),
-                              borderRadius: BorderRadius.circular(27),
+                                  : Colors.white.withOpacity(0.62),
+                              borderRadius: BorderRadius.circular(24),
                               border: Border.all(
                                 color: AppTokens.glassBorder(context),
                                 width: 0.5,
@@ -334,7 +334,7 @@ class _GlassDockState extends State<GlassDock>
                                 label: widget.titles[index],
                                 onTap: () => _selectIndex(index),
                                 child: SizedBox(
-                                  height: 64,
+                                  height: 56,
                                   child: Transform.scale(
                                     scale: scale,
                                     alignment: Alignment.center,

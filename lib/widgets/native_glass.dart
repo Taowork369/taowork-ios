@@ -174,8 +174,8 @@ class _NativeGlassDockState extends State<NativeGlassDock> {
     }
     final bottom = MediaQuery.of(context).viewPadding.bottom;
     return Container(
-      margin: EdgeInsets.fromLTRB(16, 0, 16, 8 + bottom),
-      height: 64,
+      margin: EdgeInsets.fromLTRB(16, 0, 16, 12 + bottom),
+      height: 56,
       child: UiKitView(
         viewType: _dockViewType,
         creationParams: <String, dynamic>{

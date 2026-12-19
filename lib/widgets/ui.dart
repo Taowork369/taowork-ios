@@ -85,7 +85,7 @@ class AppTokens {
   static double topContentPadding(BuildContext context) =>
       MediaQuery.of(context).viewPadding.top + 72;
 
-  /// 页面内容底部安全距离：Dock 64pt + 8pt 外边距 + 24pt 间距 + 底部安全区，
+  /// 页面内容底部安全距离：Dock 64pt + 12pt 外边距 + 20pt 间距 + 底部安全区，
   /// 保证列表滚到底部时最后一个按钮不被悬浮 Dock 遮挡。
   static double bottomContentPadding(BuildContext context) =>
       MediaQuery.of(context).viewPadding.bottom + 96;
