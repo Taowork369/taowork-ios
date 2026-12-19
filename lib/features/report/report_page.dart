@@ -1175,6 +1175,7 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ),
             ),
+          ),
           const SizedBox(width: 6),
           Pressable(
             onTap: _openWeCom,
