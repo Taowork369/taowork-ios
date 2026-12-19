@@ -229,7 +229,7 @@ class _GlassDockState extends State<GlassDock>
     final n = widget.titles.length;
 
     return Container(
-      margin: EdgeInsets.fromLTRB(16, 0, 16, 12 + bottom),
+      margin: EdgeInsets.fromLTRB(16, 0, 16, 8 + bottom),
       height: 64,
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
@@ -262,9 +262,9 @@ class _GlassDockState extends State<GlassDock>
                       end: Alignment.bottomCenter,
                       colors: <Color>[
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.18 : 0.10),
+                            .withOpacity(isDark ? 0.09 : 0.05),
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.18 : 0.10),
+                            .withOpacity(isDark ? 0.09 : 0.05),
                       ],
                     ),
                     border: Border.all(
@@ -293,7 +293,7 @@ class _GlassDockState extends State<GlassDock>
                             decoration: BoxDecoration(
                               color: isDark
                                   ? Colors.white.withOpacity(0.14)
-                                  : Colors.white.withOpacity(0.62),
+                                  : Colors.white.withOpacity(0.40),
                               borderRadius: BorderRadius.circular(27),
                               border: Border.all(
                                 color: AppTokens.glassBorder(context),

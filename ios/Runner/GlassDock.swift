@@ -118,8 +118,8 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       return isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white
     }
     return isDark
-      ? UIColor(white: 0.10, alpha: 0.18)
-      : UIColor.white.withAlphaComponent(0.10)
+      ? UIColor(white: 0.10, alpha: 0.09)
+      : UIColor.white.withAlphaComponent(0.05)
   }
 
   private func buildDock() {
@@ -341,8 +341,8 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
   private func itemColor(on: Bool) -> UIColor {
     guard on else { return .clear }
     return isDark
-      ? UIColor.white.withAlphaComponent(0.18)
-      : UIColor.white.withAlphaComponent(0.62)
+      ? UIColor.white.withAlphaComponent(0.14)
+      : UIColor.white.withAlphaComponent(0.40)
   }
 
   private func textContentColor(on: Bool) -> UIColor {

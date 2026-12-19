@@ -238,8 +238,8 @@ final class GlassNavigationBarPlatformView: NSObject, FlutterPlatformView {
     let fill: UIColor = UIAccessibility.isReduceTransparencyEnabled
       ? (isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white)
       : (isDark
-          ? UIColor(white: 0.10, alpha: 0.18)
-          : UIColor.white.withAlphaComponent(0.10))
+          ? UIColor(white: 0.10, alpha: 0.09)
+          : UIColor.white.withAlphaComponent(0.05))
     let border = isDark
       ? UIColor.white.withAlphaComponent(0.14)
       : UIColor.white.withAlphaComponent(0.85)
