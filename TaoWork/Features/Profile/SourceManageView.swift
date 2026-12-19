@@ -48,12 +48,12 @@ struct SourceManageView: View {
         .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
         .foregroundStyle(theme.secondaryText)
 
-      TextField("https://.../config.json 或 .m3u（支持多行粘贴）", text: $urlText, axis: .vertical)
+      // 注意：TextField(axis:) 是 iOS 16+ API，部署目标 iOS 15，改用普通 TextField。
+      TextField("https://.../config.json 或 .m3u（每行一个）", text: $urlText)
         .textFieldStyle(.roundedBorder)
         .autocapitalization(.none)
         .disableAutocorrection(true)
         .keyboardType(.URL)
-        .lineLimit(3)
 
       Text("一行一个地址，可同时导入多个。只提取标准采集站（HTTP/JSON/XML）与直播 M3U；脚本爬虫源会跳过。App 不内置任何资源，请自行导入你有权限访问的配置。")
         .font(.system(size: DesignToken.Typography.caption))

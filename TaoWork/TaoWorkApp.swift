@@ -18,29 +18,20 @@ struct TaoWorkApp: App {
 }
 
 /// 外观三态：跟随系统 / 浅色 / 深色。
-/// - 跟随系统时不设置 preferredColorScheme（让系统配色原样透传）；
-/// - 手动模式才强制 preferredColorScheme，并把实际深浅写回 theme.isDark 供 UI 取色。
+/// 修复：旧版用 preferredColorScheme + environment colorScheme 的 onChange 互相触发，
+/// 形成反馈环，导致深浅色不受控制地来回自动切换。
+/// 新版统一由 AppTheme.applyAppearance() 设置 window.overrideUserInterfaceStyle，
+/// 只在 mode 真正改变 / App 回到前台时应用一次，不读被污染的 environment colorScheme。
 struct RootView: View {
-  @Environment(\.colorScheme) private var systemScheme
   @EnvironmentObject var theme: AppTheme
-
-  private var preferred: ColorScheme? {
-    switch theme.mode {
-    case .system: return nil
-    case .light: return .light
-    case .dark: return .dark
-    }
-  }
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     ContentView()
-      .preferredColorScheme(preferred)
-      .onAppear { sync() }
-      .onChange(of: systemScheme) { _ in sync() }
-      .onChange(of: theme.mode) { _ in sync() }
-  }
-
-  private func sync() {
-    theme.isDark = theme.resolve(systemIsDark: (systemScheme == .dark))
+      .onAppear { theme.applyAppearance() }
+      .onChange(of: theme.mode) { _ in theme.applyAppearance() }
+      .onChange(of: scenePhase) { phase in
+        if phase == .active { theme.applyAppearance() }
+      }
   }
 }

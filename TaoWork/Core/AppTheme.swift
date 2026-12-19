@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 外观模式：跟随系统 / 手动浅色 / 手动深色。
 /// 说明：Apple HIG `dark-mode.md › Best practices` 建议避免 App 内独立外观开关；
@@ -159,6 +160,40 @@ final class AppTheme: ObservableObject {
     case .light: return false
     case .dark: return true
     }
+  }
+
+  /// 权威外观应用：直接设置 window.overrideUserInterfaceStyle，
+  /// 不再依赖 preferredColorScheme + environment colorScheme 的 onChange 反馈环
+  /// （那个反馈环会导致深浅色不受控制地来回自动切换）。
+  /// - 跟随系统：override = .unspecified，isDark 取系统真实 trait。
+  /// - 手动浅/深：override 固定，isDark 直接由 mode 决定。
+  func applyAppearance() {
+    let style: UIUserInterfaceStyle
+    switch mode {
+    case .system: style = .unspecified
+    case .light:  style = .light
+    case .dark:   style = .dark
+    }
+    // 先写 override，再读系统 trait：系统模式下才能拿到未被 override 影响的真实外观。
+    for scene in UIApplication.shared.connectedScenes {
+      guard let ws = scene as? UIWindowScene else { continue }
+      for window in ws.windows where window.overrideUserInterfaceStyle != style {
+        window.overrideUserInterfaceStyle = style
+      }
+    }
+    let systemDark = Self.systemIsDark()
+    let resolved = resolve(systemIsDark: systemDark)
+    if isDark != resolved { isDark = resolved }
+  }
+
+  /// 读取系统真实外观（用 UIScreen 的 trait，不受单个 window override 影响）。
+  static func systemIsDark() -> Bool {
+    if let scene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first(where: { $0.activationState == .foregroundActive }) {
+      return scene.traitCollection.userInterfaceStyle == .dark
+    }
+    return UIScreen.main.traitCollection.userInterfaceStyle == .dark
   }
 
   // MARK: - 语义色（深浅两套）

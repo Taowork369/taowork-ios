@@ -66,7 +66,8 @@ struct CoverImage: View {
     if p.hasPrefix("/") { return scheme + "://" + host + p }
     // maccms 相对路径可能不带前导斜杠，如 "upload/vod.jpg"。
     var root = scheme + "://" + host
-    if let path = b.path, path != "/" { root += path.hasSuffix("/") ? path : path + "/" }
+    let path = b.path  // URL.path 是非 Optional String（iOS 15）。
+    if !path.isEmpty, path != "/" { root += path.hasSuffix("/") ? path : path + "/" }
     return root + p
   }
 }
