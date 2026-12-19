@@ -147,19 +147,6 @@ struct TVSource: Identifiable, Hashable {
   var id: String { input }
 }
 
-/// 内置推荐订阅源（与 v2 `source_registry.dart` 一致）。
-enum BuiltInSource {
-  static let all: [(name: String, url: String)] = [
-    ("饭太硬官方", "https://raw.githubusercontent.com/FongMi/TV/refs/heads/release/json/config.json"),
-    ("宝盒4K聚合", "https://700sjro44343.vicp.fun/eggp/0415/tv.php"),
-    ("摸鱼影视", "https://tv.nxog.top/moyu.json"),
-    ("蓝色影视王二小", "https://9280.kstore.vip/newwex.json"),
-    ("兔年影视仓4K", "http://xhztv.top/4k.json"),
-    ("猫TV cattv", "https://cdn.jsdelivr.net/gh/haha2313/cattv@main/conf.json"),
-  ]
-  static var sources: [TVSource] { all.map { TVSource(name: $0.name, input: $0.url) } }
-}
-
 /// 加载状态：驱动骨架屏 / 空态 / 错误态（HIG `loading.md`、`feedback.md`）。
 enum LoadState: Equatable {
   case idle
@@ -207,12 +194,16 @@ final class TVRepository: ObservableObject {
     }
   }
 
-  /// 强制刷新（下拉 / 用户主动）。
+  /// 强制刷新（下拉 / 用户主动）。不内置任何源：未导入时给出明确引导。
   func reload() {
     state = .loading
     let saved = savedSources()
-    let candidates = saved.isEmpty ? BuiltInSource.sources : saved
-    resolveFirstValidConfig(from: candidates) { [weak self] in
+    guard !saved.isEmpty else {
+      // V2 产品原则：App 不内置任何资源，请自行导入你有权限访问的配置。
+      state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
+      return
+    }
+    resolveFirstValidConfig(from: saved) { [weak self] in
       guard let strongSelf = self else { return }
       if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
         // 配置拉取失败但只要缓存有内容，就保持可用，不把用户踢到失败态。
@@ -238,9 +229,9 @@ final class TVRepository: ObservableObject {
   /// silent=YES 时不切 loading 态，避免后台刷新让已显示内容闪成骨架屏。
   private func reload(silent: Bool) {
     let saved = savedSources()
-    let candidates = saved.isEmpty ? BuiltInSource.sources : saved
+    guard !saved.isEmpty else { return }  // 未导入源：静默刷新直接跳过。
     if !silent { state = .loading }
-    resolveFirstValidConfig(from: candidates) { [weak self] in
+    resolveFirstValidConfig(from: saved) { [weak self] in
       guard let strongSelf = self else { return }
       if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
         // 静默刷新失败：保留缓存内容，不打扰用户。
@@ -528,6 +519,8 @@ final class TVRepository: ObservableObject {
     items = []
     sites = []
     liveGroups = []
+    // V2 语义：导入新配置整体替换旧的直播源（新配置会重新提取 lives[].url）。
+    saveLiveURLs([])
     clearCache()  // 换源后旧缓存必须清，否则失败时残留旧源内容。
     reload()
   }
@@ -627,16 +620,31 @@ final class TVRepository: ObservableObject {
       guard let strongSelf = self, let data else { done(false); return }
       let parsedSites = strongSelf.parseSites(data: data)
       let parsedLives = strongSelf.parseLives(data: data)
+      let parsedLiveURLs = Self.parseLiveURLs(data: data)
       let parsedParses = strongSelf.parseParses(data: data)
-      let ok = !parsedSites.isEmpty || !parsedLives.isEmpty
+      let ok = !parsedSites.isEmpty || !parsedLives.isEmpty || !parsedLiveURLs.isEmpty
       DispatchQueue.main.async {
         if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
         if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
         if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
         if !sourceName.isEmpty { strongSelf.sourceName = sourceName }
+        // V2 语义：配置里的 lives[].url 是 m3u 地址，存下来供直播页下载解析。
+        for u in parsedLiveURLs { strongSelf.addLiveURL(u) }
         if ok { strongSelf.persistCache() }
         done(ok)
       }
+    }
+  }
+
+  /// 从配置 JSON 提取 lives[].url（m3u/txt 直播地址），对齐 V2 Subscription.parse。
+  private static func parseLiveURLs(data: Data) -> [String] {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let lives = dict["lives"] as? [[String: Any]] else { return [] }
+    return lives.compactMap { raw -> String? in
+      let url = str(raw["url"])
+      guard url.hasPrefix("http"), url.contains(".m3u") || url.contains(".txt") else { return nil }
+      return url
     }
   }
 

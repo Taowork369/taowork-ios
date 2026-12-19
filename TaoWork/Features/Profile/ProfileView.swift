@@ -5,6 +5,7 @@ import SwiftUI
 struct ProfileView: View {
   @EnvironmentObject var theme: AppTheme
   @ObservedObject private var server = XiaoDouServer.shared
+  @State private var pipEnabled: Bool = Store.shared.bool("player.pip", default: true)
 
   var body: some View {
     NavigationView {
@@ -93,6 +94,7 @@ struct ProfileView: View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("偏好与数据")
       appearanceRow
+      pipRow
       row(symbol: "trash", title: "清除缓存") {
         // 占位：清缓存动作。
       }
@@ -138,6 +140,31 @@ struct ProfileView: View {
       .padding(.vertical, 6)
       .onChange(of: theme.mode) { _ in
         // 立即应用当前选择：由 RootView 的 resolve 统一处理。
+      }
+      Divider().padding(.leading, DesignToken.Layout.contentInset + 38)
+    }
+  }
+
+  /// 小窗播放（画中画）开关：控制播放器是否允许进入小窗。
+  private var pipRow: some View {
+    VStack(spacing: 0) {
+      Toggle(isOn: $pipEnabled) {
+        HStack(spacing: 12) {
+          Image(systemName: "rectangle.on.rectangle")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(theme.secondaryText)
+            .frame(width: 26)
+          Text("小窗播放")
+            .font(.system(size: DesignToken.Typography.body))
+            .foregroundStyle(theme.primaryText)
+        }
+      }
+      .tint(theme.accent)
+      .frame(minHeight: DesignToken.Layout.minTouchTarget)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.vertical, 6)
+      .onChange(of: pipEnabled) { value in
+        Store.shared.setBool(value, "player.pip")
       }
       Divider().padding(.leading, DesignToken.Layout.contentInset + 38)
     }
