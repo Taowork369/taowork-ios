@@ -44,8 +44,14 @@ struct DetailView: View {
     .onAppear(perform: load)
     .hidesFloatingChrome()
     .fullScreenCover(item: $playURL) { target in
-      SystemPlayer(url: target.url, title: target.url.lastPathComponent, onClose: nil)
-        .ignoresSafeArea()
+      SystemPlayer(
+        url: target.url,
+        title: target.url.lastPathComponent,
+        onClose: nil,
+        autoLandscape: true,
+        enablePiP: Store.shared.bool("player.pip", default: true)
+      )
+      .ignoresSafeArea()
     }
   }
 

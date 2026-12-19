@@ -173,12 +173,12 @@ struct ShelfHeader: View {
 // MARK: - 横向 shelf 容器
 
 struct Shelf<Content: View>: View {
-  let header: String
+  let header: String?
   var actionTitle: String? = nil
   var action: (() -> Void)? = nil
   let content: Content
 
-  init(header: String,
+  init(header: String?,
        actionTitle: String? = nil,
        action: (() -> Void)? = nil,
        @ViewBuilder content: () -> Content) {
@@ -189,8 +189,10 @@ struct Shelf<Content: View>: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: DesignToken.Layout.sectionHeaderSpacing) {
-      ShelfHeader(title: header, actionTitle: actionTitle, action: action)
+    VStack(alignment: .leading, spacing: header == nil ? 0 : DesignToken.Layout.sectionHeaderSpacing) {
+      if let header = header {
+        ShelfHeader(title: header, actionTitle: actionTitle, action: action)
+      }
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(alignment: .top, spacing: 12) {
           content

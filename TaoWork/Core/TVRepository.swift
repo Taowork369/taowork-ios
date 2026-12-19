@@ -552,6 +552,16 @@ final class TVRepository: ObservableObject {
     return matched.isEmpty ? items : matched
   }
 
+  /// 某个入口的代表封面：取最近一条有海报的影片（实时反映当前热播），无则空串回退图标。
+  func cover(forEntry entry: String) -> String {
+    let pool = items(forEntry: entry)
+    for it in pool where !it.pic.isEmpty {
+      let url = CoverImage.absolute(it.pic, base: it.pic)
+      if !url.isEmpty { return url }
+    }
+    return ""
+  }
+
   /// 某个入口下实际出现的真实分类（用于 chips），基于该入口匹配到的条目。
   func categories(forEntry entry: String) -> [String] {
     let pool = items(forEntry: entry)

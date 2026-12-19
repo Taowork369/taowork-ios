@@ -74,7 +74,7 @@ struct HomeView: View {
   // MARK: - ① 报数 / 工时入口卡（可横滑、可扩展）
 
   private var entryShelf: some View {
-    Shelf(header: "快捷入口") {
+    Shelf(header: nil) {
       EntryCard(kind: .report, isDark: theme.isDark) {
         // 入口：报数功能（后续迁入对应功能页）。
       }
@@ -108,10 +108,11 @@ struct HomeView: View {
               )
             }
           } else {
+            // 用该门类最近热播的真实海报做卡片封面，无海报时 ContentCard 回退图标。
             NavigationLink(destination: CatalogView(category: cat.0, title: cat.0)) {
               ContentCard(
                 title: cat.0, subtitle: cat.1, symbol: cat.2, tint: cat.3,
-                imageURL: "", badge: nil
+                imageURL: tv.cover(forEntry: cat.0), badge: nil
               )
             }
           }

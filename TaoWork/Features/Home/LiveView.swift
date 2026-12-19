@@ -52,8 +52,14 @@ struct LiveView: View {
       }
     }
     .fullScreenCover(item: $playURL) { item in
-      SystemPlayer(url: item.url, title: item.url.lastPathComponent, onClose: nil)
-        .ignoresSafeArea()
+      SystemPlayer(
+        url: item.url,
+        title: item.url.lastPathComponent,
+        onClose: nil,
+        autoLandscape: true,
+        enablePiP: Store.shared.bool("player.pip", default: true)
+      )
+      .ignoresSafeArea()
     }
     .onAppear {
       // 进直播页即拉取已保存的 m3u/txt 直播源，解析出频道分组（对齐 V2 LivePage）。
