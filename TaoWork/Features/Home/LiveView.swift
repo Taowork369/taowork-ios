@@ -1,0 +1,215 @@
+import SwiftUI
+
+/// 直播页：cattv lives 分组交互 —— 分组横向 tab + 频道网格 + 多线路切换 + 系统播放器。
+/// 交互逻辑对齐 cattv：点频道 → 若多线路则弹出线路选择 → 选中后系统播放器全屏播放。
+struct LiveView: View {
+  @EnvironmentObject var theme: AppTheme
+  @ObservedObject private var tv = TVRepository.shared
+
+  @State private var selectedGroup: String = ""
+  @State private var playingChannel: LiveChannel?
+  @State private var showLines = false
+  @State private var playURL: PlayableURL?
+
+  private let columns = [
+    GridItem(.flexible(), spacing: 12),
+    GridItem(.flexible(), spacing: 12),
+  ]
+
+  private var groups: [LiveGroup] { tv.liveGroups }
+  private var channels: [LiveChannel] {
+    guard !selectedGroup.isEmpty else { return groups.first?.channels ?? [] }
+    return groups.first { $0.name == selectedGroup }?.channels ?? []
+  }
+
+  var body: some View {
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 0) {
+        Text("直播")
+          .font(.system(size: DesignToken.Type.largeTitle, weight: .bold))
+          .foregroundStyle(theme.primaryText)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, DesignToken.Layout.contentInset)
+          .padding(.top, 8)
+          .padding(.bottom, 14)
+
+        if groups.isEmpty {
+          emptyState
+        } else {
+          groupTabs
+          channelGrid
+        }
+      }
+      .padding(.bottom, 32)
+    }
+    .background(theme.canvas.ignoresSafeArea())
+    .navigationTitle("直播")
+    .navigationBarTitleDisplayMode(.inline)
+    .sheet(isPresented: $showLines) {
+      if let channel = playingChannel {
+        lineSheet(channel)
+      }
+    }
+    .fullScreenCover(item: $playURL) { item in
+      SystemPlayer(url: item.url, title: item.url.lastPathComponent, onClose: nil)
+        .ignoresSafeArea()
+    }
+  }
+
+  // MARK: - 分组横向 tab
+
+  private var groupTabs: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(groups) { group in
+          Button {
+            withAnimation(.easeInOut(duration: DesignToken.Motion.quick)) {
+              selectedGroup = group.name
+            }
+          }           label: {
+            let isActive = selectedGroup == group.name || (selectedGroup.isEmpty && group.name == groups.first?.name)
+            Text(group.name)
+              .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+              .foregroundStyle(isActive ? Color.white : theme.secondaryText)
+              .padding(.horizontal, 14)
+              .padding(.vertical, 8)
+              .background(Capsule().fill(isActive ? theme.accent : theme.secondaryFill))
+              .frame(height: 32)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+    }
+    .padding(.bottom, 16)
+  }
+
+  // MARK: - 频道网格
+
+  private var channelGrid: some View {
+    LazyVGrid(columns: columns, spacing: 12) {
+      ForEach(channels) { channel in
+        Button {
+          playingChannel = channel
+          if channel.urls.count == 1 {
+            // 单线路直接播放。
+            play(url: channel.urls[0])
+          } else {
+            showLines = true
+          }
+        } label: {
+          HStack(spacing: 10) {
+            Image(systemName: "tv.fill")
+              .font(.system(size: 18, weight: .semibold))
+              .foregroundStyle(theme.accent)
+              .frame(width: 28)
+            Text(channel.name)
+              .font(.system(size: DesignToken.Type.body, weight: .medium))
+              .foregroundStyle(theme.primaryText)
+              .lineLimit(1)
+            Spacer(minLength: 0)
+            if channel.urls.count > 1 {
+              Text("\(channel.urls.count) 线路")
+                .font(.system(size: DesignToken.Type.caption))
+                .foregroundStyle(theme.tertiaryText)
+            }
+          }
+          .frame(minHeight: DesignToken.Layout.minTouchTarget)
+          .padding(.horizontal, 12)
+          .background(theme.panel)
+          .cornerRadius(DesignToken.Radius.standard)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+  }
+
+  /// 多线路选择 sheet（cattv 交互：一个频道多条 url）。
+  private func lineSheet(_ channel: LiveChannel) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(channel.name)
+        .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+        .foregroundStyle(theme.primaryText)
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+
+      Text("选择线路")
+        .font(.system(size: DesignToken.Type.footnote))
+        .foregroundStyle(theme.tertiaryText)
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+        .padding(.bottom, 8)
+
+      List {
+        ForEach(0..<channel.urls.count, id: \.self) { idx in
+          Button {
+            showLines = false
+            play(url: channel.urls[idx])
+          } label: {
+            HStack {
+              Text("线路 \(idx + 1)")
+                .foregroundStyle(theme.primaryText)
+              Spacer()
+              Image(systemName: "play.circle.fill")
+                .foregroundStyle(theme.accent)
+            }
+          }
+        }
+      }
+      .listStyle(.plain)
+    }
+    .presentationDetentsIfAvailable()
+    .background(theme.canvas)
+  }
+
+  /// 系统播放器全屏播放。
+  private func play(url: String) {
+    guard let u = URL(string: url) else { return }
+    playURL = PlayableURL(url: u)
+  }
+
+  private var emptyState: some View {
+    VStack(spacing: 12) {
+      Image(systemName: "antenna.radiowaves.left.and.right")
+        .font(.system(size: 32, weight: .regular))
+        .foregroundStyle(theme.tertiaryText)
+      Text("未加载到直播源，请到「我的 · 订阅源」添加 cattv 配置")
+        .font(.system(size: DesignToken.Type.footnote))
+        .foregroundStyle(theme.secondaryText)
+        .multilineTextAlignment(.center)
+      Button {
+        tv.reload()
+      } label: {
+        Text("重新加载")
+          .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 8)
+          .background(Capsule().fill(theme.accent))
+      }
+      .buttonStyle(.plain)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.top, 80)
+  }
+}
+
+/// 可播放 URL 包装，驱动 fullScreenCover(item:)。
+struct PlayableURL: Identifiable {
+  let id = UUID()
+  let url: URL
+}
+
+/// presentationDetents 只在 iOS 16+ 提供，低版本降级为默认 sheet。
+private struct DetentsCompat: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+  }
+}
+private extension View {
+  func presentationDetentsIfAvailable() -> some View {
+    modifier(DetentsCompat())
+  }
+}

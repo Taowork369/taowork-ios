@@ -1,0 +1,191 @@
+import SwiftUI
+
+/// 二级页：Kumone 精选式 —— 大标题 + 横向筛选 chips + 双列封面网格。
+/// 数据接 TVRepository（现有 maccms 协议）。含加载/空/错误态。
+/// 用 iOS 15 兼容的 NavigationView，返回按钮由系统提供（HIG `tab-bars.md` / 导航约定）。
+struct CatalogView: View {
+  @EnvironmentObject var theme: AppTheme
+  @ObservedObject private var tv = TVRepository.shared
+
+  let category: String
+  let title: String
+
+  private let columns = [
+    GridItem(.flexible(), spacing: 12),
+    GridItem(.flexible(), spacing: 12),
+  ]
+
+  private var chips: [String] {
+    ["全部"] + tv.categories
+  }
+
+  private var filtered: [VodItem] {
+    tv.items(for: selectedChip)
+  }
+
+  @State private var selectedChip: String = "全部"
+
+  var body: some View {
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 0) {
+        bigTitle
+        chipRow
+        contentGrid
+      }
+      .padding(.bottom, 32)
+    }
+    .background(theme.canvas.ignoresSafeArea())
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      tv.loadIfNeeded()
+      selectedChip = (category == "全部" || category.isEmpty) ? "全部" : category
+    }
+  }
+
+  // MARK: - 大标题
+
+  private var bigTitle: some View {
+    Text(title)
+      .font(.system(size: DesignToken.Type.largeTitle, weight: .bold))
+      .foregroundStyle(theme.primaryText)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.top, 8)
+      .padding(.bottom, 14)
+  }
+
+  // MARK: - 横向筛选 chips
+
+  private var chipRow: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(chips, id: \.self) { chip in
+          Button {
+            withAnimation(.easeInOut(duration: DesignToken.Motion.quick)) {
+              selectedChip = chip
+            }
+          } label: {
+            Text(chip)
+              .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+              .foregroundStyle(selectedChip == chip ? Color.white : theme.secondaryText)
+              .padding(.horizontal, 14)
+              .padding(.vertical, 8)
+              .background(
+                Capsule().fill(selectedChip == chip ? theme.accent : theme.secondaryFill)
+              )
+              .frame(height: 32)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(chip)
+        }
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+    }
+    .padding(.bottom, 16)
+  }
+
+  // MARK: - 双列网格 / 状态
+
+  @ViewBuilder
+  private var contentGrid: some View {
+    switch tv.state {
+    case .loaded:
+      if filtered.isEmpty {
+        emptyState(symbol: "tray", text: "「\(selectedChip)」下暂时没有内容")
+      } else {
+        LazyVGrid(columns: columns, spacing: 16) {
+          ForEach(filtered) { item in
+            gridCard(item)
+          }
+        }
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+      }
+    case .loading:
+      LazyVGrid(columns: columns, spacing: 16) {
+        ForEach(0..<6, id: \.self) { _ in skeletonCard }
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+    case .failed(let message):
+      VStack(spacing: 12) {
+        Image(systemName: "wifi.exclamationmark")
+          .font(.system(size: 32, weight: .regular))
+          .foregroundStyle(theme.tertiaryText)
+        Text(message)
+          .font(.system(size: DesignToken.Type.footnote))
+          .foregroundStyle(theme.secondaryText)
+          .multilineTextAlignment(.center)
+        Button {
+          tv.reload()
+        } label: {
+          Text("重试")
+            .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(theme.accent))
+        }
+        .buttonStyle(.plain)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.top, 80)
+    case .idle:
+      emptyState(symbol: "hand.raised", text: "正在准备内容")
+    }
+  }
+
+  /// 双列网格卡片：封面 + 标题（Kumone 精选页观感）。
+  private func gridCard(_ item: VodItem) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      ZStack(alignment: .topTrailing) {
+        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
+          .aspectRatio(0.78, contentMode: .fill)
+          .frame(maxWidth: .infinity)
+          .clipped()
+          .cornerRadius(DesignToken.Radius.standard)
+
+        if !item.remarks.isEmpty {
+          Text(item.remarks)
+            .font(.system(size: DesignToken.Type.caption, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.black.opacity(0.55))
+            .cornerRadius(DesignToken.Radius.badge)
+            .padding(6)
+            .lineLimit(1)
+        }
+      }
+
+      Text(item.name)
+        .font(.system(size: DesignToken.Type.body, weight: .medium))
+        .foregroundStyle(theme.primaryText)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+    }
+  }
+
+  private var skeletonCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      RoundedRectangle(cornerRadius: DesignToken.Radius.standard)
+        .fill(theme.secondaryFill)
+        .aspectRatio(0.78, contentMode: .fill)
+      RoundedRectangle(cornerRadius: DesignToken.Radius.badge)
+        .fill(theme.secondaryFill)
+        .frame(height: 12)
+    }
+  }
+
+  private func emptyState(symbol: String, text: String) -> some View {
+    VStack(spacing: 12) {
+      Image(systemName: symbol)
+        .font(.system(size: 32, weight: .regular))
+        .foregroundStyle(theme.tertiaryText)
+      Text(text)
+        .font(.system(size: DesignToken.Type.footnote))
+        .foregroundStyle(theme.secondaryText)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.top, 80)
+  }
+}

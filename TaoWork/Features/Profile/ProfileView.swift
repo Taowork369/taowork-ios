@@ -1,84 +1,180 @@
 import SwiftUI
 
-/// 我的页（宿主壳占位）。第二阶段迁入：小豆配置 / 订阅源 / 清缓存 / 清空数据 / 备份恢复。
+/// 我的页：个人头部 + 功能入口分组列表。视觉语言与首页统一。
+/// 外观切换：跟随系统 / 浅色 / 深色（默认跟随系统，符合用户要求）。
 struct ProfileView: View {
   @EnvironmentObject var theme: AppTheme
-  @ObservedObject var server = XiaoDouServer.shared
-  @State private var showSettings = false
+  @ObservedObject private var server = XiaoDouServer.shared
 
   var body: some View {
     NavigationView {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          Text("我的")
-            .font(.largeTitle.bold())
-            .foregroundStyle(theme.primaryText)
-
-          NavigationLink {
-            SettingsView()
-          } label: {
-            HStack {
-              Image(systemName: "gearshape").foregroundStyle(theme.secondaryText)
-              Text("设置").foregroundStyle(theme.primaryText)
-              Spacer()
-              Image(systemName: "chevron.right").foregroundStyle(theme.secondaryText)
-            }
-            .padding(16)
-            .background(theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-          }
-          .buttonStyle(.plain)
-
-          HStack(spacing: 8) {
-            Circle()
-              .fill(server.running ? Color.green : Color.orange)
-              .frame(width: 8, height: 8)
-            Text(server.running ? "小豆控制已启动 · 端口 \(server.port)" : "小豆控制未启动")
-              .font(.caption)
-              .foregroundStyle(theme.secondaryText)
-          }
-          .padding(.top, 4)
-
-          placeholderCard(title: "订阅源", note: "第二阶段迁入")
-          placeholderCard(title: "小豆配置", note: "第二阶段迁入")
+      ScrollView(.vertical, showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 0) {
+          profileHeader
+          serviceGroup
+          sourceGroup
+          dataGroup
+          aboutGroup
         }
-        .padding(20)
+        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
       }
       .background(theme.canvas.ignoresSafeArea())
-      .navigationTitle("我的")
-      .navigationBarTitleDisplayMode(.inline)
+      .navigationBarHidden(true)
+    }
+    .navigationViewStyle(.stack)
+  }
+
+  // MARK: - 个人头部
+
+  private var profileHeader: some View {
+    HStack(spacing: 14) {
+      ZStack {
+        Circle()
+          .fill(theme.secondaryFill)
+        Image(systemName: "person.fill")
+          .font(.system(size: 30, weight: .semibold))
+          .foregroundStyle(theme.secondaryText)
+      }
+      .frame(width: 64, height: 64)
+
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Tao")
+          .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+          .foregroundStyle(theme.primaryText)
+        Text("点击登录 / 设置")
+          .font(.system(size: DesignToken.Type.footnote))
+          .foregroundStyle(theme.tertiaryText)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, 12)
+    .padding(.bottom, 20)
+  }
+
+  // MARK: - 服务状态分组
+
+  private var serviceGroup: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      sectionTitle("服务")
+      HStack(spacing: 8) {
+        Circle()
+          .fill(server.running ? Color.green : Color.orange)
+          .frame(width: 8, height: 8)
+        Text(server.running ? "小豆控制已启动 · 端口 \(server.port)" : "小豆控制未启动")
+          .font(.system(size: DesignToken.Type.footnote))
+          .foregroundStyle(theme.secondaryText)
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.vertical, 12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.bottom, DesignToken.Layout.sectionSpacing)
+  }
+
+  // MARK: - 订阅源 / 小豆
+
+  private var sourceGroup: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      sectionTitle("内容与控制")
+      row(symbol: "antenna.radiowaves.left.and.right", title: "订阅源管理") {
+        // 占位：订阅源管理页（迁入）。
+      }
+      row(symbol: "externaldrive.connected.to.line.below", title: "小豆连接设置") {
+        // 占位：小豆配置页。
+      }
+    }
+    .padding(.bottom, DesignToken.Layout.sectionSpacing)
+  }
+
+  // MARK: - 数据（外观 + 清理）
+
+  private var dataGroup: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      sectionTitle("偏好与数据")
+      appearanceRow
+      row(symbol: "trash", title: "清除缓存") {
+        // 占位：清缓存动作。
+      }
+      row(symbol: "trash.fill", title: "一键清空数据", destructive: true) {
+        // 占位：清空数据动作（需二次确认，HIG alerts.md）。
+      }
+    }
+    .padding(.bottom, DesignToken.Layout.sectionSpacing)
+  }
+
+  private var aboutGroup: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      sectionTitle("关于")
+      row(symbol: "info.circle", title: "关于 / 版本") {
+        // 占位：关于页。
+      }
     }
   }
 
-  private func placeholderCard(title: String, note: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(title).font(.headline).foregroundStyle(theme.primaryText)
-      Text(note).font(.caption).foregroundStyle(theme.secondaryText)
+  // MARK: - 外观三态行
+
+  private var appearanceRow: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: theme.mode.symbol)
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(theme.secondaryText)
+          .frame(width: 26)
+        Text("外观")
+          .font(.system(size: DesignToken.Type.body))
+          .foregroundStyle(theme.primaryText)
+        Spacer(minLength: 8)
+        Picker("", selection: $theme.mode) {
+          ForEach(AppearanceMode.allCases) { mode in
+            Text(mode.title).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 210)
+      }
+      .frame(minHeight: DesignToken.Layout.minTouchTarget)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.vertical, 6)
+      .onChange(of: theme.mode) { _ in
+        // 立即应用当前选择：由 RootView 的 resolve 统一处理。
+      }
+      Divider().padding(.leading, DesignToken.Layout.contentInset + 38)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(18)
-    .background(theme.panel)
-    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
   }
-}
 
-/// 设置页：证明二级页面有返回按钮、实色背景、独立滚动，不与底层页面穿透。
-struct SettingsView: View {
-  @EnvironmentObject var theme: AppTheme
+  // MARK: - 通用组件
 
-  var body: some View {
-    List {
-      Section("小豆") {
-        Label("外部控制", systemImage: "antenna.radiowaves.left.and.right")
-        Label("中继配置", systemImage: "cloud")
+  private func sectionTitle(_ title: String) -> some View {
+    Text(title)
+      .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+      .foregroundStyle(theme.tertiaryText)
+      .textCase(.uppercase)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.bottom, 8)
+  }
+
+  private func row(symbol: String, title: String, destructive: Bool = false,
+                   action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(systemName: symbol)
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(destructive ? Color.red : theme.secondaryText)
+          .frame(width: 26)
+        Text(title)
+          .font(.system(size: DesignToken.Type.body))
+          .foregroundStyle(destructive ? Color.red : theme.primaryText)
+        Spacer(minLength: 8)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(theme.tertiaryText)
       }
-      Section("数据") {
-        Label("清除缓存", systemImage: "trash")
-        Label("一键清空数据", systemImage: "trash.fill")
-      }
+      .frame(minHeight: DesignToken.Layout.minTouchTarget)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .contentShape(Rectangle())
     }
-    .navigationTitle("设置")
-    .navigationBarTitleDisplayMode(.inline)
-    .background(theme.canvas)
+    .buttonStyle(.plain)
   }
 }

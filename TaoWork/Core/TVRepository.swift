@@ -1,0 +1,458 @@
+import Foundation
+
+// MARK: - 数据模型
+// 字段与 v2 `lib/features/tv/maccms.dart`、`source_registry.dart` 对齐，
+// 并补齐 cattv `conf.json` 的 lives / parses 结构。
+
+/// 一个标准采集站点。type 兼容 cattv：显式 type 优先，否则按 api 路径 at/xml 推断。
+struct MaccmsSite: Identifiable {
+  let key: String
+  let name: String
+  let api: String
+  let type: Int
+
+  var id: String { key.isEmpty ? api : key }
+  var isXML: Bool { type == 0 }
+
+  init(key: String, name: String, api: String, type: Int) {
+    self.key = key
+    self.name = name
+    self.api = api
+    self.type = type
+  }
+
+  /// cattv 站点没有 type 字段，api 含 `at/xml` → 0，否则 1。
+  static func inferType(api: String, explicit: Any?) -> Int {
+    if let e = explicit {
+      if let i = e as? Int { return i }
+      if let n = e as? NSNumber { return n.intValue }
+      if let s = e as? String, let i = Int(s) { return i }
+    }
+    return api.lowercased().contains("at/xml") ? 0 : 1
+  }
+}
+
+/// 一条影片条目。字段映射与 maccms.dart `_itemsJson` 一致。
+struct VodItem: Identifiable, Hashable {
+  let id: String
+  let name: String
+  let pic: String
+  let remarks: String
+  let category: String
+  let year: String
+  let area: String
+  let tag: String
+
+  init(id: String, name: String, pic: String, remarks: String,
+       category: String, year: String, area: String, tag: String) {
+    self.id = id
+    self.name = name
+    self.pic = pic
+    self.remarks = remarks
+    self.category = category
+    self.year = year
+    self.area = area
+    self.tag = tag
+  }
+
+  init?(json: [String: Any]) {
+    let id = Self.string(json["vod_id"] ?? json["id"])
+    guard !id.isEmpty else { return nil }
+    self.id = id
+    name = Self.string(json["vod_name"] ?? json["name"] ?? "未命名")
+    pic = Self.string(json["vod_pic"] ?? json["pic"])
+    remarks = Self.string(json["vod_remarks"] ?? json["remarks"] ?? json["type_name"])
+    category = Self.string(json["type_name"] ?? json["category"] ?? json["vod_class"])
+    year = Self.string(json["vod_year"] ?? json["year"])
+    area = Self.string(json["vod_area"] ?? json["area"])
+    tag = Self.string(json["vod_tag"] ?? json["tag"] ?? json["vod_class"])
+  }
+
+  private static func string(_ v: Any?) -> String {
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return ""
+  }
+}
+
+/// 直播频道（cattv lives[].channels[]，可多线路）。
+struct LiveChannel: Identifiable, Hashable {
+  let id: String
+  let name: String
+  let urls: [String]
+
+  init(name: String, urls: [String]) {
+    self.name = name
+    self.urls = urls
+    self.id = name + "|" + (urls.first ?? "")
+  }
+}
+
+/// 直播分组（cattv lives[]）。
+struct LiveGroup: Identifiable, Hashable {
+  let id: String
+  let name: String
+  let channels: [LiveChannel]
+
+  init(name: String, channels: [LiveChannel]) {
+    self.name = name
+    self.channels = channels
+    self.id = name
+  }
+}
+
+/// 解析器（cattv parses[]）。
+struct VodParse: Identifiable {
+  let name: String
+  let url: String
+  var id: String { name + url }
+}
+
+/// 内置推荐订阅源（与 v2 `source_registry.dart` 一致）。
+enum BuiltInSource {
+  static let all: [(name: String, url: String)] = [
+    ("饭太硬官方", "https://raw.githubusercontent.com/FongMi/TV/refs/heads/release/json/config.json"),
+    ("宝盒4K聚合", "https://700sjro44343.vicp.fun/eggp/0415/tv.php"),
+    ("摸鱼影视", "https://tv.nxog.top/moyu.json"),
+    ("蓝色影视王二小", "https://9280.kstore.vip/newwex.json"),
+    ("兔年影视仓4K", "http://xhztv.top/4k.json"),
+    ("猫TV cattv", "https://cdn.jsdelivr.net/gh/haha2313/cattv@main/conf.json"),
+  ]
+}
+
+/// 加载状态：驱动骨架屏 / 空态 / 错误态（HIG `loading.md`、`feedback.md`）。
+enum LoadState: Equatable {
+  case idle
+  case loading
+  case loaded
+  case failed(String)
+}
+
+/// TV 数据仓库：SwiftUI 侧接现有 TV 数据的唯一入口。
+/// 流程与 v2 一致：解析订阅配置 → 取 sites/lives/parses → 请求 `ac=list` → 映射条目。
+/// 纯 Foundation 实现，零新依赖，iOS 15 兼容。
+final class TVRepository: ObservableObject {
+  static let shared = TVRepository()
+
+  @Published private(set) var state: LoadState = .idle
+  @Published private(set) var items: [VodItem] = []
+  @Published private(set) var sites: [MaccmsSite] = []
+  @Published private(set) var liveGroups: [LiveGroup] = []
+  @Published private(set) var parses: [VodParse] = []
+  @Published private(set) var sourceName: String = ""
+
+  private let registryKey = "tv_source_registry"
+  private var cache: [String: (date: Date, items: [VodItem])] = [:]
+  private let cacheTTL: TimeInterval = 90
+
+  private init() {}
+
+  // MARK: - 公开接口
+
+  func loadIfNeeded() {
+    guard case .idle = state else { return }
+    reload()
+  }
+
+  /// 强制刷新（下拉 / 分类切换）。
+  func reload() {
+    state = .loading
+    let candidates = loadSavedSources()
+    if candidates.isEmpty {
+      let first = BuiltInSource.all[0]
+      resolveConfig(from: first.url, sourceName: first.name) { [weak self] in
+        self?.fetchAllItems()
+      }
+    } else {
+      resolveFirstValidConfig(from: candidates) { [weak self] in
+        self?.fetchAllItems()
+      }
+    }
+  }
+
+  /// 按分类筛选（二级页 chips）。
+  func items(for category: String?) -> [VodItem] {
+    guard let c = category, !c.isEmpty, c != "全部" else { return items }
+    return items.filter { $0.category.contains(c) || $0.tag.contains(c) }
+  }
+
+  var categories: [String] {
+    var seen: Set<String> = []
+    var result: [String] = []
+    for it in items {
+      let c = it.category
+      if !c.isEmpty, !seen.contains(c) {
+        seen.insert(c)
+        result.append(c)
+        if result.count >= 8 { break }
+      }
+    }
+    return result
+  }
+
+  // MARK: - 订阅配置解析
+
+  private func loadSavedSources() -> [String] {
+    guard let raw = UserDefaults.standard.string(forKey: registryKey),
+          let data = raw.data(using: .utf8),
+          let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      return []
+    }
+    return arr.compactMap { $0["input"] as? String }.filter { !$0.isEmpty }
+  }
+
+  private func resolveFirstValidConfig(from inputs: [String], done: @escaping () -> Void) {
+    let group = DispatchGroup()
+    var found = false
+    for input in inputs {
+      group.enter()
+      resolveConfig(from: input, sourceName: "") { [weak self] ok in
+        if ok && !found {
+          found = true
+          if let strongSelf = self { strongSelf.sourceName = "已保存的订阅源" }
+        }
+        group.leave()
+      }
+    }
+    group.notify(queue: .main) { done() }
+  }
+
+  /// 解析一个订阅配置地址：site / lives / parses 一次拿全。
+  private func resolveConfig(from input: String, sourceName: String, done: @escaping () -> Void) {
+    guard let url = URL(string: input) else { done(); return }
+    fetchData(url: url) { [weak self] data in
+      guard let strongSelf = self, let data else { done(); return }
+      let parsedSites = strongSelf.parseSites(data: data)
+      let parsedLives = strongSelf.parseLives(data: data)
+      let parsedParses = strongSelf.parseParses(data: data)
+      DispatchQueue.main.async {
+        if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
+        if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
+        if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
+        if !sourceName.isEmpty { strongSelf.sourceName = sourceName }
+        done()
+      }
+    }
+  }
+
+  /// 解析 sites。兼容 FongMi（显式 type）与 cattv（靠 api 路径推断）。
+  private func parseSites(data: Data) -> [MaccmsSite] {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any] else { return [] }
+    let candidates = dict["sites"] as? [[String: Any]] ?? dict["site"] as? [[String: Any]] ?? []
+    return candidates.compactMap { raw -> MaccmsSite? in
+      let api = Self.str(raw["api"] ?? raw["url"])
+      guard !api.isEmpty else { return nil }
+      let type = MaccmsSite.inferType(api: api, explicit: raw["type"])
+      guard type == 0 || type == 1 else { return nil }
+      return MaccmsSite(
+        key: Self.str(raw["key"] ?? raw["id"]),
+        name: Self.str(raw["name"]),
+        api: api,
+        type: type
+      )
+    }
+  }
+
+  /// 解析 cattv lives：group + channels(name + urls 多线路)。
+  private func parseLives(data: Data) -> [LiveGroup] {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let lives = dict["lives"] as? [[String: Any]] else { return [] }
+    return lives.compactMap { raw -> LiveGroup? in
+      let groupName = Self.str(raw["group"])
+      guard !groupName.isEmpty else { return nil }
+      let channels = (raw["channels"] as? [[String: Any]] ?? []).compactMap { ch -> LiveChannel? in
+        let name = Self.str(ch["name"])
+        guard !name.isEmpty else { return nil }
+        let urls = (ch["urls"] as? [Any] ?? []).compactMap { Self.str($0) }.filter {
+          $0.hasPrefix("http://") || $0.hasPrefix("https://")
+        }
+        guard !urls.isEmpty else { return nil }
+        return LiveChannel(name: name, urls: urls)
+      }
+      return LiveGroup(name: groupName, channels: channels)
+    }
+  }
+
+  /// 解析 cattv parses（解析器）。
+  private func parseParses(data: Data) -> [VodParse] {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let rows = dict["parses"] as? [[String: Any]] else { return [] }
+    return rows.compactMap { raw -> VodParse? in
+      let name = Self.str(raw["name"])
+      let url = Self.str(raw["url"])
+      guard !name.isEmpty, !url.isEmpty else { return nil }
+      return VodParse(name: name, url: url)
+    }
+  }
+
+  // MARK: - maccms 列表拉取
+
+  private func fetchAllItems() {
+    let targets = Array(sites.prefix(6))
+    guard !targets.isEmpty else {
+      DispatchQueue.main.async {
+        self.state = .failed("未找到可用采集站，请到「我的 · 订阅源」添加")
+      }
+      return
+    }
+
+    let group = DispatchGroup()
+    var collected: [VodItem] = []
+    let lock = NSLock()
+
+    for site in targets {
+      guard let url = endpoint(site: site, params: ["ac": "list"]) else { continue }
+      let cacheKey = site.api + "|home"
+      if let hit = cache[cacheKey], Date().timeIntervalSince(hit.date) < cacheTTL {
+        lock.lock(); collected.append(contentsOf: hit.items); lock.unlock()
+        continue
+      }
+      group.enter()
+      fetchData(url: url) { [weak self] data in
+        defer { group.leave() }
+        guard let strongSelf = self, let data else { return }
+        let parsed = site.isXML ? strongSelf.parseItemsXML(data: data) : strongSelf.parseItemsJSON(data: data)
+        if !parsed.isEmpty {
+          strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
+          lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+        }
+      }
+    }
+
+    group.notify(queue: .main) { [weak self] in
+      guard let strongSelf = self else { return }
+      var seen: Set<String> = []
+      let unique = collected.filter { seen.insert($0.id).inserted }
+      strongSelf.items = unique
+      strongSelf.state = unique.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
+    }
+  }
+
+  /// 拼接 maccms 采集参数。与 maccms.dart `_endpoint` 一致：保留原 query 再覆盖。
+  private func endpoint(site: MaccmsSite, params: [String: String]) -> URL? {
+    guard var comps = URLComponents(string: site.api) else { return nil }
+    var query = comps.queryItems ?? []
+    for (k, v) in params {
+      query.removeAll { $0.name == k }
+      query.append(URLQueryItem(name: k, value: v))
+    }
+    comps.queryItems = query
+    return comps.url
+  }
+
+  private func parseItemsJSON(data: Data) -> [VodItem] {
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let list = dict["list"] as? [[String: Any]] else { return [] }
+    return list.compactMap { VodItem(json: $0) }
+  }
+
+  /// 解析 maccms XML（`at/xml`）：用 XMLParser 提取 <video> 节点字段。
+  private func parseItemsXML(data: Data) -> [VodItem] {
+    let parser = XMLItemsParser()
+    guard parser.parse(data) else { return [] }
+    return parser.items
+  }
+
+  // MARK: - 搜索
+
+  /// 跨站点搜索（ac=detail&wd），与 v2 `MaccmsApi.search` 一致。
+  func search(keyword: String, done: @escaping ([VodItem]) -> Void) {
+    let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { done([]); return }
+    let targets = Array(sites.prefix(8))
+    let group = DispatchGroup()
+    var collected: [VodItem] = []
+    let lock = NSLock()
+    for site in targets {
+      guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
+      group.enter()
+      fetchData(url: url) { [weak self] data in
+        defer { group.leave() }
+        guard let strongSelf = self, let data else { return }
+        let parsed = site.isXML ? strongSelf.parseItemsXML(data: data) : strongSelf.parseItemsJSON(data: data)
+        lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+      }
+    }
+    group.notify(queue: .main) {
+      var seen: Set<String> = []
+      done(collected.filter { seen.insert($0.id).inserted })
+    }
+  }
+
+  // MARK: - 网络
+
+  private func fetchData(url: URL, done: @escaping (Data?) -> Void) {
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 10
+    request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+    URLSession.shared.dataTask(with: request) { data, response, _ in
+      guard let data,
+            let http = response as? HTTPURLResponse,
+            (200..<400).contains(http.statusCode) else {
+        done(nil)
+        return
+      }
+      done(data)
+    }.resume()
+  }
+
+  private static func str(_ v: Any?) -> String {
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return ""
+  }
+}
+
+// MARK: - maccms XML 解析器
+
+/// 轻量 XMLParser 委托：按 <video> 节点收集 vod_* 字段。
+private final class XMLItemsParser: NSObject, XMLParserDelegate {
+  private(set) var items: [VodItem] = []
+  private var current: [String: String] = [:]
+  private var element = ""
+
+  func parse(_ data: Data) -> Bool {
+    let parser = XMLParser(data: data)
+    parser.delegate = self
+    return parser.parse()
+  }
+
+  func parser(_ parser: XMLParser, didStartElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
+    element = name.lowercased()
+    if element == "video" { current = [:] }
+  }
+
+  func parser(_ parser: XMLParser, foundCharacters string: String) {
+    guard !element.isEmpty else { return }
+    current[element] = (current[element] ?? "") + string
+  }
+
+  func parser(_ parser: XMLParser, didEndElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?) {
+    if name.lowercased() == "video" {
+      let value: (String) -> String = { key in
+        self.current[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      }
+      let id = value("vod_id")
+      if !id.isEmpty {
+        items.append(VodItem(
+          id: id,
+          name: value("vod_name").isEmpty ? "未命名" : value("vod_name"),
+          pic: value("vod_pic"),
+          remarks: value("vod_remarks"),
+          category: value("type_name").isEmpty ? value("vod_class") : value("type_name"),
+          year: value("vod_year"),
+          area: value("vod_area"),
+          tag: value("vod_tag")
+        ))
+      }
+      current = [:]
+    }
+    element = ""
+  }
+}
