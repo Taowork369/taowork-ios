@@ -12,6 +12,8 @@ struct DetailView: View {
   @State private var isLoading = true
   @State private var selectedLine = 0
   @State private var playURL: PlayableURL?
+  @State private var showError = false
+  @State private var playError = ""
 
   private let columns = [
     GridItem(.flexible(), spacing: 12),
@@ -26,12 +28,12 @@ struct DetailView: View {
   var body: some View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        hero
+        hero.appearIn(delay: 0.02)
         if isLoading {
           loadingView
         } else if let detail = detail, !detail.lines.isEmpty {
-          lineChips(detail)
-          episodeGrid
+          lineChips(detail).appearIn(delay: 0.06)
+          episodeGrid.appearIn(delay: 0.10)
         } else {
           emptyView
         }
@@ -41,17 +43,59 @@ struct DetailView: View {
     .background(theme.canvas.ignoresSafeArea())
     .navigationTitle("详情")
     .navigationBarTitleDisplayMode(.inline)
-    .onAppear(perform: load)
-    .hidesFloatingChrome()
+      .onAppear(perform: load)
+      .hidesFloatingChrome()
+      .alert("无法播放", isPresented: $showError) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(playError)
+      }
     .fullScreenCover(item: $playURL) { target in
       SystemPlayer(
         url: target.url,
-        title: target.url.lastPathComponent,
-        onClose: nil,
+        title: item.name,
+        onClose: { playURL = nil },
         autoLandscape: true,
         enablePiP: Store.shared.bool("player.pip", default: true)
       )
       .ignoresSafeArea()
+    }
+  }
+
+  /// 点击某一集：多线路候选 → 格式过滤 → 探测最快线路 → 进入播放器。
+  /// 对齐 V2：切换线路/自动选路的体验，避免卡在慢线路缓冲。
+  private func play(episode: VodEpisode) {
+    guard PlaybackSupport.supports(episode.url) else {
+      // 不支持的格式明确提示，不让用户误以为"缓冲慢"（V2 PlaybackSupport.reason）。
+      playError = PlaybackSupport.reason(episode.url)
+      showError = true
+      return
+    }
+    WatchHistory.shared.record(item)
+
+    // 收集所有线路里「同一集名」的地址作为候选（V2 alternates 语义）。
+    var candidates: [String] = [episode.url]
+    if let detail = detail {
+      for line in detail.lines {
+        for alt in line.episodes where alt.name == episode.name && alt.url != episode.url {
+          if PlaybackSupport.supports(alt.url), !candidates.contains(alt.url) {
+            candidates.append(alt.url)
+          }
+        }
+      }
+    }
+    let urls = candidates.compactMap { URL(string: $0) }
+    guard !urls.isEmpty else { return }
+
+    // 单线路直接播；多线路并发探测选最快。
+    if urls.count == 1 {
+      playURL = PlayableURL(url: urls[0])
+    } else {
+      NetworkClient.shared.probeFastest(urls) { [weak self] best in
+        DispatchQueue.main.async {
+          self?.playURL = PlayableURL(url: best ?? urls[0])
+        }
+      }
     }
   }
 
@@ -139,8 +183,7 @@ struct DetailView: View {
       if let line = currentLine {
         ForEach(line.episodes, id: \.id) { episode in
           Button {
-            guard let url = URL(string: episode.url) else { return }
-            playURL = PlayableURL(url: url)
+            play(episode: episode)
           } label: {
             HStack(spacing: 8) {
               Image(systemName: "play.circle")

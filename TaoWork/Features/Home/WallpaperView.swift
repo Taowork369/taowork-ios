@@ -86,6 +86,7 @@ struct WallpaperView: View {
           .padding(.horizontal, DesignToken.Layout.contentInset)
           .padding(.top, 8)
           .padding(.bottom, 14)
+          .appearIn(delay: 0.02)
 
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {

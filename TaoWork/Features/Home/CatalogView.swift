@@ -31,9 +31,9 @@ struct CatalogView: View {
   var body: some View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        bigTitle
-        chipRow
-        contentGrid
+        bigTitle.appearIn(delay: 0.02)
+        chipRow.appearIn(delay: 0.06)
+        contentGrid.appearIn(delay: 0.10)
       }
       .padding(.bottom, 32)
     }
@@ -106,7 +106,7 @@ struct CatalogView: View {
             NavigationLink(destination: DetailView(item: item)) {
               gridCard(item)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableCard())
           }
         }
         .padding(.horizontal, DesignToken.Layout.contentInset)

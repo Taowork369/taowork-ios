@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct TaoWorkApp: App {
+  // 屏幕方向由 OrientationManager 统一裁决（播放器横屏 / 退出恢复竖屏）。
+  @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @StateObject private var theme = AppTheme.shared
   @StateObject private var chrome = AppChrome.shared
 

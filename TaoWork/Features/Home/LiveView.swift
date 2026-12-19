@@ -55,7 +55,7 @@ struct LiveView: View {
       SystemPlayer(
         url: item.url,
         title: item.url.lastPathComponent,
-        onClose: nil,
+        onClose: { playURL = nil },
         autoLandscape: true,
         enablePiP: Store.shared.bool("player.pip", default: true)
       )
@@ -176,9 +176,9 @@ struct LiveView: View {
     .background(theme.canvas)
   }
 
-  /// 系统播放器全屏播放。
+  /// 系统播放器全屏播放（用户已在线路 sheet 里选定线路）。
   private func play(url: String) {
-    guard let u = URL(string: url) else { return }
+    guard PlaybackSupport.supports(url), let u = URL(string: url) else { return }
     playURL = PlayableURL(url: u)
   }
 

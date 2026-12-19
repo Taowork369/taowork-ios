@@ -1,11 +1,15 @@
 import SwiftUI
 
-/// 我的页：个人头部 + 功能入口分组列表。视觉语言与首页统一。
+/// 我的页：个人头部 + 卡片化功能分组（原生 inset grouped 观感）。
 /// 外观切换：跟随系统 / 浅色 / 深色（默认跟随系统，符合用户要求）。
+/// 视觉语言与首页统一：SF Pro Rounded 标题、continuous 圆角、单强调色、极光只点缀。
 struct ProfileView: View {
   @EnvironmentObject var theme: AppTheme
   @ObservedObject private var server = XiaoDouServer.shared
+  @ObservedObject private var history = WatchHistory.shared
   @State private var pipEnabled: Bool = Store.shared.bool("player.pip", default: true)
+  @State private var showClearConfirm = false
+  @State private var toast: String = ""
 
   var body: some View {
     NavigationView {
@@ -21,36 +25,83 @@ struct ProfileView: View {
       }
       .background(theme.canvas.ignoresSafeArea())
       .navigationBarHidden(true)
+      .alert("清空全部数据", isPresented: $showClearConfirm) {
+        Button("取消", role: .cancel) {}
+        Button("确认清空", role: .destructive) { clearAllData() }
+      } message: {
+        Text("将清除报数、工时、观看历史、订阅缓存与所有偏好设置，且不可恢复。")
+      }
+      .overlay(alignment: .bottom) {
+        if !toast.isEmpty {
+          Text(toast)
+            .font(AppFont.callout(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.black.opacity(0.82), in: Capsule())
+            .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+      }
+      .animation(AppMotion.calm, value: toast)
     }
     .navigationViewStyle(.stack)
   }
 
-  // MARK: - 个人头部
+  /// 清除 TV 缓存（保留订阅源与偏好）。
+  private func clearCacheAction() {
+    TVRepository.shared.clearCache()
+    showToast("缓存已清除")
+  }
+
+  /// 一键清空：v3 数据 + 观看历史 + TV 缓存/订阅源。
+  private func clearAllData() {
+    Store.shared.clearAll()
+    WatchHistory.shared.clear()
+    TVRepository.shared.clearCache()
+    TVRepository.shared.saveSources([])
+    TVRepository.shared.saveLiveURLs([])
+    showToast("已清空全部数据")
+  }
+
+  private func showToast(_ text: String) {
+    toast = text
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { toast = "" }
+  }
+
+  // MARK: - 个人头部（签名极光头像环）
 
   private var profileHeader: some View {
-    HStack(spacing: 14) {
+    HStack(spacing: 16) {
       ZStack {
+        // 极光描边：品牌色只做点缀，不铺满。
+        Circle()
+          .stroke(
+            LinearGradient(colors: theme.aurora, startPoint: .topLeading, endPoint: .bottomTrailing),
+            lineWidth: 2.5
+          )
         Circle()
           .fill(theme.secondaryFill)
+          .padding(3)
         Image(systemName: "person.fill")
           .font(.system(size: 30, weight: .semibold))
           .foregroundStyle(theme.secondaryText)
       }
-      .frame(width: 64, height: 64)
+      .frame(width: 68, height: 68)
 
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: 5) {
         Text("Tao")
-          .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
+          .font(AppFont.title(.bold))
           .foregroundStyle(theme.primaryText)
         Text("点击登录 / 设置")
-          .font(.system(size: DesignToken.Typography.footnote))
+          .font(AppFont.callout())
           .foregroundStyle(theme.tertiaryText)
       }
       Spacer(minLength: 0)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 12)
-    .padding(.bottom, 20)
+    .padding(.top, 14)
+    .padding(.bottom, 22)
   }
 
   // MARK: - 服务状态分组
@@ -58,17 +109,25 @@ struct ProfileView: View {
   private var serviceGroup: some View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("服务")
-      HStack(spacing: 8) {
-        Circle()
-          .fill(server.running ? Color.green : Color.orange)
-          .frame(width: 8, height: 8)
+      HStack(spacing: 10) {
+        ZStack {
+          Circle().fill(server.running ? Color.green.opacity(0.18) : Color.orange.opacity(0.18))
+          Circle()
+            .fill(server.running ? Color.green : Color.orange)
+            .frame(width: 8, height: 8)
+            .breathing(scale: 1.35)
+        }
+        .frame(width: 20, height: 20)
         Text(server.running ? "小豆控制已启动 · 端口 \(server.port)" : "小豆控制未启动")
-          .font(.system(size: DesignToken.Typography.footnote))
+          .font(AppFont.callout())
           .foregroundStyle(theme.secondaryText)
       }
-      .padding(.horizontal, DesignToken.Layout.contentInset)
-      .padding(.vertical, 12)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 14)
       .frame(maxWidth: .infinity, alignment: .leading)
+      .background(theme.panel)
+      .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+      .padding(.horizontal, DesignToken.Layout.contentInset)
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
@@ -78,11 +137,16 @@ struct ProfileView: View {
   private var sourceGroup: some View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("内容与控制")
-      navigationRow(symbol: "antenna.radiowaves.left.and.right", title: "订阅源管理") {
-        SourceManageView()
-      }
-      row(symbol: "externaldrive.connected.to.line.below", title: "小豆连接设置") {
-        // 占位：小豆配置页。
+      groupedCard {
+        navigationRow(symbol: "antenna.radiowaves.left.and.right", title: "订阅源管理") {
+          SourceManageView()
+        }
+        navigationRow(symbol: "externaldrive.connected.to.line.below", title: "小豆连接设置") {
+          XiaoDouSettingsView()
+        }
+        navigationRow(symbol: "clock.arrow.circlepath", title: "工作（报数 · 工时）") {
+          WorkView()
+        }
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
@@ -93,13 +157,15 @@ struct ProfileView: View {
   private var dataGroup: some View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("偏好与数据")
-      appearanceRow
-      pipRow
-      row(symbol: "trash", title: "清除缓存") {
-        // 占位：清缓存动作。
-      }
-      row(symbol: "trash.fill", title: "一键清空数据", destructive: true) {
-        // 占位：清空数据动作（需二次确认，HIG alerts.md）。
+      groupedCard {
+        appearanceRow
+        pipRow
+        row(symbol: "trash", title: "清除缓存") {
+          clearCacheAction()
+        }
+        row(symbol: "trash.fill", title: "一键清空数据", destructive: true) {
+          showClearConfirm = true
+        }
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
@@ -108,8 +174,10 @@ struct ProfileView: View {
   private var aboutGroup: some View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("关于")
-      row(symbol: "info.circle", title: "关于 / 版本") {
-        // 占位：关于页。
+      groupedCard {
+        row(symbol: "info.circle", title: "关于 / 版本") {
+          // 占位：关于页。
+        }
       }
     }
   }
@@ -120,11 +188,11 @@ struct ProfileView: View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
         Image(systemName: theme.mode.symbol)
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(theme.secondaryText)
+          .font(.system(size: 19, weight: .semibold))
+          .foregroundStyle(theme.brandTint)
           .frame(width: 26)
         Text("外观")
-          .font(.system(size: DesignToken.Typography.body))
+          .font(AppFont.body())
           .foregroundStyle(theme.primaryText)
         Spacer(minLength: 8)
         Picker("", selection: $theme.mode) {
@@ -133,15 +201,12 @@ struct ProfileView: View {
           }
         }
         .pickerStyle(.segmented)
-        .frame(width: 210)
+        .frame(width: 200)
       }
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.horizontal, 14)
       .padding(.vertical, 6)
-      .onChange(of: theme.mode) { _ in
-        // 立即应用当前选择：由 RootView 的 resolve 统一处理。
-      }
-      Divider().padding(.leading, DesignToken.Layout.contentInset + 38)
+      Divider().padding(.leading, 52)
     }
   }
 
@@ -151,22 +216,22 @@ struct ProfileView: View {
       Toggle(isOn: $pipEnabled) {
         HStack(spacing: 12) {
           Image(systemName: "rectangle.on.rectangle")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(theme.secondaryText)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(theme.brandTint)
             .frame(width: 26)
           Text("小窗播放")
-            .font(.system(size: DesignToken.Typography.body))
+            .font(AppFont.body())
             .foregroundStyle(theme.primaryText)
         }
       }
       .tint(theme.accent)
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.horizontal, 14)
       .padding(.vertical, 6)
       .onChange(of: pipEnabled) { value in
         Store.shared.setBool(value, "player.pip")
       }
-      Divider().padding(.leading, DesignToken.Layout.contentInset + 38)
+      Divider().padding(.leading, 52)
     }
   }
 
@@ -174,12 +239,20 @@ struct ProfileView: View {
 
   private func sectionTitle(_ title: String) -> some View {
     Text(title)
-      .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
+      .font(AppFont.micro(.semibold))
       .foregroundStyle(theme.tertiaryText)
       .textCase(.uppercase)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.horizontal, DesignToken.Layout.contentInset + 2)
       .padding(.bottom, 8)
+  }
+
+  /// inset grouped 卡片容器：把一组行包进连续圆角面板。
+  private func groupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 0) { content() }
+      .background(theme.panel)
+      .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+      .padding(.horizontal, DesignToken.Layout.contentInset)
   }
 
   private func row(symbol: String, title: String, destructive: Bool = false,
@@ -187,11 +260,11 @@ struct ProfileView: View {
     Button(action: action) {
       HStack(spacing: 12) {
         Image(systemName: symbol)
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(destructive ? Color.red : theme.secondaryText)
+          .font(.system(size: 19, weight: .semibold))
+          .foregroundStyle(destructive ? Color.red : theme.brandTint)
           .frame(width: 26)
         Text(title)
-          .font(.system(size: DesignToken.Typography.body))
+          .font(AppFont.body())
           .foregroundStyle(destructive ? Color.red : theme.primaryText)
         Spacer(minLength: 8)
         Image(systemName: "chevron.right")
@@ -199,7 +272,7 @@ struct ProfileView: View {
           .foregroundStyle(theme.tertiaryText)
       }
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.horizontal, 14)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -212,11 +285,11 @@ struct ProfileView: View {
     NavigationLink(destination: destination()) {
       HStack(spacing: 12) {
         Image(systemName: symbol)
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(theme.secondaryText)
+          .font(.system(size: 19, weight: .semibold))
+          .foregroundStyle(theme.brandTint)
           .frame(width: 26)
         Text(title)
-          .font(.system(size: DesignToken.Typography.body))
+          .font(AppFont.body())
           .foregroundStyle(theme.primaryText)
         Spacer(minLength: 8)
         Image(systemName: "chevron.right")
@@ -224,7 +297,7 @@ struct ProfileView: View {
           .foregroundStyle(theme.tertiaryText)
       }
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.horizontal, 14)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

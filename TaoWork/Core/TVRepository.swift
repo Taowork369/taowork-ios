@@ -172,7 +172,8 @@ final class TVRepository: ObservableObject {
   private let registryKey = "tv_source_registry"
   private let legacyKey = "tv_maccms_sites"
   private var cache: [String: (date: Date, items: [VodItem])] = [:]
-  private let cacheTTL: TimeInterval = 90
+  /// 列表 TTL 对齐 V2（3 分钟），减少重复网络等待。
+  private let cacheTTL: TimeInterval = 180
 
   // 持久化缓存：配置解析结果 + 影片列表落 UserDefaults，实现秒开 + 离线可见。
   private let configCacheKey = "tv3_config_cache"
@@ -280,6 +281,7 @@ final class TVRepository: ObservableObject {
     defaults.removeObject(forKey: itemsCacheKey)
     defaults.removeObject(forKey: cacheTimeKey)
     cache.removeAll()
+    NetworkClient.shared.clearCache()
   }
 
   // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
@@ -352,7 +354,7 @@ final class TVRepository: ObservableObject {
     saveLiveURLs(list)
   }
 
-  private func saveLiveURLs(_ urls: [String]) {
+  func saveLiveURLs(_ urls: [String]) {
     if let data = try? JSONSerialization.data(withJSONObject: urls),
        let raw = String(data: data, encoding: .utf8) {
       UserDefaults.standard.set(raw, forKey: liveURLsKey)
@@ -464,8 +466,14 @@ final class TVRepository: ObservableObject {
     list.removeAll { $0.input == input }
     saveSources(list)
     if list.isEmpty {
-      // 删空后回退到内置源。
-      reload()
+      // 产品硬要求：不内置任何源。删空后清空内容与缓存，回到明确的引导态。
+      items = []
+      sites = []
+      liveGroups = []
+      parses = []
+      sourceName = ""
+      clearCache()
+      state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
     }
   }
 
@@ -527,35 +535,51 @@ final class TVRepository: ObservableObject {
 
   /// 入口大类名 → 源里真实分类的关键词。源的分类名五花八门（电视剧/欧美剧、电影/院线…），
   /// 直接用入口名 contains 会匹配不到导致空页，所以这里做一层语义映射。
+  /// 精度要点：剧集与电影关键词互斥——「喜剧片」含「剧」字，绝不能被剧集入口误吞；
+  /// 因此剧集侧不收单字「剧」，电影侧用完整词「喜剧片」等。
   static func categoryKeywords(for entry: String) -> [String] {
     switch entry {
-    case "剧集": return ["剧集", "电视剧", "连续剧", "美剧", "韩剧", "日剧", "泰剧", "港剧", "剧"]
-    case "电影": return ["电影", "院线", "影片", "影视"]
-    case "综艺": return ["综艺", "真人秀", "脱口秀"]
-    case "动漫": return ["动漫", "动画", "番剧"]
-    default: return []
+    case "剧集":
+      return ["电视剧", "国产剧", "港剧", "台剧", "欧美剧", "美剧", "韩剧", "日剧",
+              "泰剧", "连续剧", "剧集", "华语剧", "新加坡剧", "越南剧", "家庭剧", "爱情剧"]
+    case "电影":
+      return ["电影", "院线", "影片", "动作片", "喜剧片", "爱情片", "科幻片", "恐怖片",
+              "剧情片", "冒险片", "悬疑片", "犯罪片", "奇幻片", "战争片", "高清"]
+    case "综艺":
+      return ["综艺", "真人秀", "脱口秀", "选秀", "娱乐"]
+    case "动漫":
+      return ["动漫", "动画", "番剧", "卡通"]
+    default:
+      return []
     }
   }
 
-  /// 一个条目是否属于某个入口大类。
+  /// 一个条目是否属于某个入口大类。只看分类字段与类型标签，不看片名——
+  /// 片名里出现「剧」「电影」等字属于噪声，会导致分类串门（用户反馈「分类不精准」）。
   private static func item(_ item: VodItem, matchesEntry entry: String) -> Bool {
     let kws = categoryKeywords(for: entry)
     if kws.isEmpty { return false }
-    let hay = item.category + " " + item.tag + " " + item.name
+    let hay = item.category + " " + item.tag
     return kws.contains { hay.localizedCaseInsensitiveContains($0) }
   }
 
-  /// 某个入口下的条目（剧集/电影/综艺）。入口名匹配不到时返回全部，避免空页。
+  /// 某个入口下的条目（剧集/电影/综艺）。严格按分类匹配，匹配不到返回空——
+  /// 宁可显示空态，也不把无关内容塞进分类（用户硬要求「分类要准」）。
   func items(forEntry entry: String) -> [VodItem] {
     guard !entry.isEmpty, entry != "全部" else { return items }
-    let matched = items.filter { Self.item($0, matchesEntry: entry) }
-    return matched.isEmpty ? items : matched
+    return items.filter { Self.item($0, matchesEntry: entry) }
   }
 
-  /// 某个入口的代表封面：取最近一条有海报的影片（实时反映当前热播），无则空串回退图标。
+  /// 某个入口的代表封面：在该入口的真实影片里取一张有海报的图。
+  /// 不同入口用不同偏移量取图，保证「剧集」「电影」卡片不会显示同一张海报（用户反馈点）。
   func cover(forEntry entry: String) -> String {
-    let pool = items(forEntry: entry)
-    for it in pool where !it.pic.isEmpty {
+    let pool = items(forEntry: entry).filter { !$0.pic.isEmpty }
+    guard !pool.isEmpty else { return "" }
+    // 用入口名的哈希做稳定偏移，让各门类落到不同海报。
+    let hash = entry.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+    let offset = abs(hash) % pool.count
+    let ordered = (offset..<pool.count).map { pool[$0] } + Array(pool.prefix(offset))
+    for it in ordered {
       let url = CoverImage.absolute(it.pic, base: it.pic)
       if !url.isEmpty { return url }
     }
@@ -607,20 +631,45 @@ final class TVRepository: ObservableObject {
   // MARK: - 订阅配置解析
 
   private func resolveFirstValidConfig(from sources: [TVSource], done: @escaping () -> Void) {
-    // 串行 fallback：命中第一个能解析出站点/直播的源就停，避免并发把 sites 互相覆盖。
-    func attempt(_ index: Int) {
-      guard index < sources.count else { done(); return }
-      let source = sources[index]
-      resolveConfig(from: source.input, sourceName: source.name) { [weak self] ok in
-        guard let strongSelf = self else { done(); return }
-        if ok {
-          done()
-        } else {
-          attempt(index + 1)
-        }
-      }
+    // 并行探测所有源（性能关键）：串行 fallback 下每个失败源要等满 8s 超时，
+    // 多个失效源叠加会让首屏卡十几秒。并发同时发，取第一个返回有效配置的源。
+    // 解析结果只在第一个成功者写回 sites/lives，避免互相覆盖。
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var completed = false  // 保证 done 只回调一次（首个成功源 or 全失败兜底）
+
+    func finishOnce() -> Bool {
+      lock.lock(); defer { lock.unlock() }
+      if completed { return false }
+      completed = true
+      return true
     }
-    attempt(0)
+
+    for source in sources {
+      group.enter()
+      NetworkClient.shared.fetchData(source.input, done: { [weak self] data in
+        defer { group.leave() }
+        guard let strongSelf = self, let data, !data.isEmpty else { return }
+        let parsedSites = strongSelf.parseSites(data: data)
+        let parsedLives = strongSelf.parseLives(data: data)
+        let parsedLiveURLs = Self.parseLiveURLs(data: data)
+        let parsedParses = strongSelf.parseParses(data: data)
+        let ok = !parsedSites.isEmpty || !parsedLives.isEmpty || !parsedLiveURLs.isEmpty
+        guard ok, finishOnce() else { return }  // 只有第一个有效源写回
+        DispatchQueue.main.async {
+          if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
+          if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
+          if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
+          if !source.name.isEmpty { strongSelf.sourceName = source.name }
+          for u in parsedLiveURLs { strongSelf.addLiveURL(u) }
+          strongSelf.persistCache()
+          done()
+        }
+      })
+    }
+
+    // 全失败兜底：所有源都结束后才回调，抢不占用成功源（finishOnce 保序）。
+    group.notify(queue: .main) { if finishOnce() { done() } }
   }
 
   /// 解析一个订阅配置地址：site / lives / parses 一次拿全。
@@ -737,10 +786,14 @@ final class TVRepository: ObservableObject {
         continue
       }
       group.enter()
-      fetchData(url: url) { [weak self] data in
+      // 走 NetworkClient 缓存（3 分钟），双层缓存命中都跳过网络；注意 cacheKey 用 site.api。
+      NetworkClient.shared.fetchText(url.absoluteString, cacheKey: site.api + "|list", ttl: NetworkClient.TTL.list) { [weak self] text in
         defer { group.leave() }
-        guard let strongSelf = self, let data else { return }
-        let parsed = site.isXML ? strongSelf.parseItemsXML(data: data) : strongSelf.parseItemsJSON(data: data)
+        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        let parsed = site.isXML
+          ? strongSelf.parseItemsXML(data: data, base: site.api)
+          : strongSelf.parseItemsJSON(data: data, base: site.api)
         if !parsed.isEmpty {
           strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
           lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
@@ -775,18 +828,35 @@ final class TVRepository: ObservableObject {
     return comps.url
   }
 
-  private func parseItemsJSON(data: Data) -> [VodItem] {
+  private func parseItemsJSON(data: Data, base: String = "") -> [VodItem] {
     guard let obj = try? JSONSerialization.jsonObject(with: data),
           let dict = obj as? [String: Any],
           let list = dict["list"] as? [[String: Any]] else { return [] }
-    return list.compactMap { VodItem(json: $0) }
+    return list.compactMap { raw -> VodItem? in
+      guard var item = VodItem(json: raw) else { return nil }
+      // V2 absolutePic：相对封面必须按站点 api 补全，否则列表不显示封面。
+      if !base.isEmpty, !item.pic.hasPrefix("http") {
+        item = VodItem(id: item.id, name: item.name,
+                       pic: NetworkClient.absolutePic(item.pic, base: base),
+                       remarks: item.remarks, category: item.category,
+                       year: item.year, area: item.area, tag: item.tag)
+      }
+      return item
+    }
   }
 
   /// 解析 maccms XML（`at/xml`）：用 XMLParser 提取 <video> 节点字段。
-  private func parseItemsXML(data: Data) -> [VodItem] {
+  private func parseItemsXML(data: Data, base: String = "") -> [VodItem] {
     let parser = XMLItemsParser()
     guard parser.parse(data) else { return [] }
-    return parser.items
+    guard !base.isEmpty else { return parser.items }
+    return parser.items.map { item in
+      guard !item.pic.hasPrefix("http") else { return item }
+      return VodItem(id: item.id, name: item.name,
+                     pic: NetworkClient.absolutePic(item.pic, base: base),
+                     remarks: item.remarks, category: item.category,
+                     year: item.year, area: item.area, tag: item.tag)
+    }
   }
 
   // MARK: - 搜索
@@ -802,10 +872,17 @@ final class TVRepository: ObservableObject {
     for site in targets {
       guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
       group.enter()
-      fetchData(url: url) { [weak self] data in
+      NetworkClient.shared.fetchText(
+        url.absoluteString,
+        cacheKey: site.api + "|search|" + q,
+        ttl: NetworkClient.TTL.search
+      ) { [weak self] text in
         defer { group.leave() }
-        guard let strongSelf = self, let data else { return }
-        let parsed = site.isXML ? strongSelf.parseItemsXML(data: data) : strongSelf.parseItemsJSON(data: data)
+        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        let parsed = site.isXML
+          ? strongSelf.parseItemsXML(data: data, base: site.api)
+          : strongSelf.parseItemsJSON(data: data, base: site.api)
         lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
       }
     }
@@ -817,40 +894,60 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 详情 / 选集（cattv 交互：进详情 → 选线路 → 选集 → 系统播放器）
 
-  /// 跨站点取详情：同一 ids 并行请求，取第一个带播放线路的站点（等价「寻找片源」）。
+  /// 跨站点取详情：同一 ids 并行请求，首个带播放线路的站点立即回调（等价「寻找片源」）。
+  /// 性能关键：不等全部 8 个站点（最慢 8s），谁先返回可用线路就用谁，进详情更快。
   func detail(for id: String, done: @escaping (VodDetail?) -> Void) {
     let targets = Array(sites.prefix(8))
     guard !targets.isEmpty, !id.isEmpty else { done(nil); return }
     let group = DispatchGroup()
     let lock = NSLock()
-    var best: VodDetail?
+    var delivered = false
+
+    func deliver(_ detail: VodDetail?) {
+      lock.lock()
+      if delivered { lock.unlock(); return }
+      delivered = true
+      lock.unlock()
+      DispatchQueue.main.async { done(detail) }
+    }
+
     for site in targets {
       guard let url = endpoint(site: site, params: ["ac": "detail", "ids": id]) else { continue }
       group.enter()
-      fetchData(url: url) { [weak self] data in
+      NetworkClient.shared.fetchText(
+        url.absoluteString,
+        cacheKey: site.api + "|detail|" + id,
+        ttl: NetworkClient.TTL.detail
+      ) { [weak self] text in
         defer { group.leave() }
-        guard let strongSelf = self, let data = data else { return }
+        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        let data = Data(text.utf8)
         let parsed = site.isXML
-          ? strongSelf.parseDetailXML(data: data, fallbackID: id)
-          : strongSelf.parseDetailJSON(data: data, fallbackID: id)
+          ? strongSelf.parseDetailXML(data: data, fallbackID: id, base: site.api)
+          : strongSelf.parseDetailJSON(data: data, fallbackID: id, base: site.api)
         guard let detail = parsed, !detail.lines.isEmpty else { return }
-        lock.lock()
-        if best == nil { best = detail }
-        lock.unlock()
+        deliver(detail)
       }
     }
-    group.notify(queue: .main) { done(best) }
+    // 全部站点都无可用线路时才回调 nil（此时尚未成功过）。
+    group.notify(queue: .main) {
+      lock.lock()
+      let hasResult = delivered
+      lock.unlock()
+      if !hasResult { done(nil) }
+    }
   }
 
-  private func parseDetailJSON(data: Data, fallbackID: String) -> VodDetail? {
+  private func parseDetailJSON(data: Data, fallbackID: String, base: String = "") -> VodDetail? {
     guard let obj = try? JSONSerialization.jsonObject(with: data),
           let dict = obj as? [String: Any],
           let list = dict["list"] as? [[String: Any]],
           let row = list.first else { return nil }
+    let rawPic = Self.str(row["vod_pic"] ?? row["pic"])
     return VodDetail(
       id: Self.str(row["vod_id"] ?? fallbackID),
       name: Self.str(row["vod_name"] ?? row["name"] ?? "未命名"),
-      pic: Self.str(row["vod_pic"] ?? row["pic"]),
+      pic: base.isEmpty ? rawPic : NetworkClient.absolutePic(rawPic, base: base),
       content: Self.str(row["vod_content"] ?? row["content"]),
       remarks: Self.str(row["vod_remarks"] ?? row["remarks"]),
       lines: Self.parseLines(from: Self.str(row["vod_play_from"] ?? row["play_from"]),
@@ -858,10 +955,14 @@ final class TVRepository: ObservableObject {
     )
   }
 
-  private func parseDetailXML(data: Data, fallbackID: String) -> VodDetail? {
+  private func parseDetailXML(data: Data, fallbackID: String, base: String = "") -> VodDetail? {
     let parser = XMLDetailParser(fallbackID: fallbackID)
     guard parser.parse(data) else { return nil }
-    return parser.detail
+    guard var detail = parser.detail, !base.isEmpty, !detail.pic.hasPrefix("http") else { return parser.detail }
+    detail = VodDetail(id: detail.id, name: detail.name,
+                       pic: NetworkClient.absolutePic(detail.pic, base: base),
+                       content: detail.content, remarks: detail.remarks, lines: detail.lines)
+    return detail
   }
 
   /// maccms 线路格式：from = "线路A$$$线路B"；url = "第1集$http...#第2集$http...$$$..."。
@@ -899,19 +1000,9 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 网络
 
+  /// 统一走 NetworkClient：放行自签证书、GBK 解码、okhttp UA、失败重试。
   private func fetchData(url: URL, done: @escaping (Data?) -> Void) {
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 8
-    request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-    URLSession.shared.dataTask(with: request) { data, response, _ in
-      guard let data,
-            let http = response as? HTTPURLResponse,
-            (200..<400).contains(http.statusCode) else {
-        done(nil)
-        return
-      }
-      done(data)
-    }.resume()
+    NetworkClient.shared.fetchData(url.absoluteString, done: done)
   }
 
   private static func str(_ v: Any?) -> String {

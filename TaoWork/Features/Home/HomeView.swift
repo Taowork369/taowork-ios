@@ -1,24 +1,26 @@
 import SwiftUI
 
 /// 首页（万物）。Kumone 首页的完成度：大标题靠左 + 单「工作」tab + 多段横向 shelf。
-/// 四段 shelf：①报数/工时入口卡 ②TV 分类 ③热播/继续观看（接 TVRepository 真实数据）④Music 占位。
-/// 每段都可左右滑动；入口卡与卡片数量后期可扩展。
+/// 美化方向：原生骨架 + 极光内容层——标题用 SF Pro Rounded 做大字标，
+/// 顶部一抹极光氛围光作为签名元素（只在内容层，玻璃只属于悬浮 chrome）。
+/// 四段 shelf：①报数/工时入口卡 ②观看历史 ③TV 分类 ④Music ⑤壁纸。
 /// 导航用 iOS 15 兼容的 `NavigationLink(destination:)`，不用 NavigationPath（iOS 16+）。
 struct HomeView: View {
   @EnvironmentObject var theme: AppTheme
   @ObservedObject private var tv = TVRepository.shared
+  @ObservedObject private var history = WatchHistory.shared
 
   var body: some View {
     NavigationView {
       ScrollView(.vertical, showsIndicators: false) {
         VStack(alignment: .leading, spacing: 0) {
           scrollOffsetReader
-          header
-          entryShelf
-          tvCategoryShelf
-          hotVodShelf
-          musicShelf
-          wallpaperShelf
+          header.appearIn(delay: 0.02)
+          entryShelf.appearIn(delay: 0.07)
+          historyShelf.appearIn(delay: 0.11)
+          tvCategoryShelf.appearIn(delay: 0.15)
+          musicShelf.appearIn(delay: 0.19)
+          wallpaperShelf.appearIn(delay: 0.23)
         }
         .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
       }
@@ -30,23 +32,48 @@ struct HomeView: View {
     .onAppear { tv.loadIfNeeded() }
   }
 
-  // MARK: - 顶部：大标题靠左 + 单「工作」tab + 铃铛
+  // MARK: - 顶部：品牌字标 + 签名极光 + 单「工作」tab + 铃铛
 
   private var header: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .center) {
-        Text("Tao·万物")
-          .font(.system(size: DesignToken.Typography.largeTitle, weight: .semibold))
-          .foregroundStyle(theme.primaryText)
+        VStack(alignment: .leading, spacing: 3) {
+          // 签名大字标：Rounded semibold，中间「·」用品牌色点亮。
+          HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("Tao")
+              .font(AppFont.hero(.bold))
+              .foregroundStyle(theme.primaryText)
+            Text("·")
+              .font(AppFont.hero(.bold))
+              .foregroundStyle(theme.brandTint)
+            Text("万物")
+              .font(AppFont.hero(.bold))
+              .foregroundStyle(theme.primaryText)
+          }
+          // 副标：给大字标一个安静的注脚，克制不喧宾夺主。
+          Text("你的工作与生活，都在这里")
+            .font(AppFont.callout())
+            .foregroundStyle(theme.secondaryText)
+        }
+
         Spacer(minLength: 8)
+
         Button {
           // 占位：通知入口。
         } label: {
-          Image(systemName: "bell")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(theme.primaryText)
-            .frame(width: DesignToken.Layout.minTouchTarget, height: DesignToken.Layout.minTouchTarget)
-            .contentShape(Rectangle())
+          ZStack(alignment: .topTrailing) {
+            Image(systemName: "bell")
+              .font(.system(size: 19, weight: .semibold))
+              .foregroundStyle(theme.primaryText)
+              .frame(width: DesignToken.Layout.minTouchTarget,
+                     height: DesignToken.Layout.minTouchTarget)
+            // 未读提示点：状态用颜色 + 形状双通道（HIG accessibility.md）。
+            Circle()
+              .fill(Color.red)
+              .frame(width: 8, height: 8)
+              .offset(x: 12, y: 10)
+          }
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("通知")
@@ -55,32 +82,44 @@ struct HomeView: View {
       // 单 tab：Kumone 式选中态下划线（点击占位，不跳转）。
       HStack(spacing: 20) {
         Text("工作")
-          .font(.system(size: DesignToken.Typography.body, weight: .semibold))
+          .font(AppFont.body(.semibold))
           .foregroundStyle(theme.primaryText)
           .overlay(alignment: .bottom) {
-            Rectangle()
-              .fill(theme.accent)
-              .frame(height: 2)
-              .offset(y: 6)
+            Capsule()
+              .fill(theme.brandTint)
+              .frame(width: 22, height: 3)
+              .offset(y: 7)
           }
       }
       .frame(height: DesignToken.Layout.minTouchTarget)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 8)
+    .padding(.top, 10)
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
+    .background(
+      // 极光只在标题区域淡淡铺一层，随滚动被内容盖过，不侵入卡片层。
+      LinearGradient(
+        colors: theme.aurora.map { $0.opacity(theme.isDark ? 0.16 : 0.11) },
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+      .blur(radius: 34)
+      .offset(y: -40)
+      .allowsHitTesting(false)
+    )
   }
 
   // MARK: - ① 报数 / 工时入口卡（可横滑、可扩展）
 
   private var entryShelf: some View {
     Shelf(header: nil) {
-      EntryCard(kind: .report, isDark: theme.isDark) {
-        // 入口：报数功能（后续迁入对应功能页）。
+      NavigationLink(destination: ReportView()) {
+        EntryCard(kind: .report, isDark: theme.isDark)
       }
-      EntryCard(kind: .shift, isDark: theme.isDark) {
-        // 入口：班次工时功能。
+      .buttonStyle(PressableCard())
+      NavigationLink(destination: ScheduleView()) {
+        EntryCard(kind: .shift, isDark: theme.isDark)
       }
+      .buttonStyle(PressableCard())
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
@@ -117,54 +156,43 @@ struct HomeView: View {
             }
           }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCard())
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ 热播 / 继续观看（真实数据）
+  // MARK: - ③ 观看历史（播放后真实记录，置于 TV 板块上方）
 
-  private var hotVodShelf: some View {
-    Shelf(header: "热播 · 继续观看", actionTitle: "更多") {
-      if case .loaded = tv.state {
-        ForEach(Array(tv.items.prefix(30)), id: \.id) { item in
-          NavigationLink(destination: DetailView(item: item)) {
+  private var historyShelf: some View {
+    Shelf(header: "观看历史") {
+      if history.entries.isEmpty {
+        // 空态：给出明确引导，不留白（HIG feedback.md）。
+        HStack(spacing: 10) {
+          Image(systemName: "clock")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(theme.tertiaryText)
+          Text("观看过的影片会出现在这里")
+            .font(AppFont.callout())
+            .foregroundStyle(theme.secondaryText)
+        }
+        .frame(height: DesignToken.Layout.posterHeight(width: DesignToken.Layout.cardSize))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+      } else {
+        ForEach(history.entries, id: \.id) { entry in
+          NavigationLink(destination: DetailView(item: entry.toVodItem())) {
             ContentCard(
-              title: item.name,
-              subtitle: item.remarks.isEmpty ? item.category : item.remarks,
+              title: entry.name,
+              subtitle: entry.remarks.isEmpty ? entry.category : entry.remarks,
               symbol: "play.rectangle.fill",
               tint: theme.accent,
-              imageURL: CoverImage.absolute(item.pic, base: ""),
-              badge: item.year.isEmpty ? nil : item.year
+              imageURL: CoverImage.absolute(entry.pic, base: ""),
+              badge: nil
             )
           }
-          .buttonStyle(.plain)
+          .buttonStyle(PressableCard())
         }
-      } else if case .loading = tv.state {
-        ForEach(0..<4, id: \.self) { _ in
-          RoundedRectangle(cornerRadius: DesignToken.Radius.standard)
-            .fill(theme.secondaryFill)
-            .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize)
-            .overlay(ProgressView().tint(theme.secondaryText))
-        }
-      } else {
-        // 失败/空态：给出可点重试，不空着（HIG feedback.md）。
-        Button {
-          tv.reload()
-        } label: {
-          VStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-              .font(.system(size: 24, weight: .semibold))
-            Text("加载内容")
-              .font(.system(size: DesignToken.Typography.footnote))
-          }
-          .foregroundStyle(theme.secondaryText)
-          .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize)
-          .background(theme.secondaryFill)
-          .cornerRadius(DesignToken.Radius.standard)
-        }
-        .buttonStyle(.plain)
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
@@ -203,14 +231,15 @@ struct HomeView: View {
           VStack(alignment: .leading, spacing: 8) {
             WallpaperSwatch(item: item)
               .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize * 1.3)
+              .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous))
             Text(item.name)
-              .font(.system(size: DesignToken.Typography.body, weight: .medium))
+              .font(AppFont.body(.medium))
               .foregroundStyle(theme.primaryText)
               .lineLimit(1)
           }
           .frame(width: DesignToken.Layout.cardSize, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCard())
       }
     }
   }

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 首页 shelf 用到的卡片组件。尺寸全部来自 DesignToken，
 /// 对齐 Kumone `Theme.swift`（card 160 / coverShelf 206 / artistShelf 160）。
+/// 美化：continuous 大圆角 + 顶部高光 + 底部柔和投影，贴近原生卡片质感。
 
 // MARK: - 入口卡（报数 / 班次工时）
 
@@ -13,7 +14,6 @@ struct EntryCard: View {
 
   let kind: Kind
   let isDark: Bool
-  let action: () -> Void
 
   private var gradient: [Color] {
     kind == .report ? themeReport : themeShift
@@ -29,44 +29,51 @@ struct EntryCard: View {
       : [Color(red: 0.42, green: 0.84, blue: 0.62), Color(red: 0.16, green: 0.62, blue: 0.42)]
   }
 
-  var body: some View {
-    Button(action: action) {
-      ZStack(alignment: .topLeading) {
-        LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
+  private var glyph: String { kind == .report ? "chart.bar.fill" : "clock.fill" }
 
-        // 发光圆环 + 大数字/图标，克制处理：只用一层半透明描边。
-        VStack(spacing: 8) {
-          ZStack {
-            Circle()
-              .stroke(Color.white.opacity(0.75), lineWidth: 2)
-              .frame(width: 58, height: 58)
-            if kind == .report {
-              Text("报\n数")
-                .font(.system(size: DesignToken.Typography.body, weight: .semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineSpacing(2)
-            } else {
-              Image(systemName: "clock.fill")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.white)
-            }
-          }
-          Spacer(minLength: 0)
-          HStack {
-            Text(kind.rawValue)
-              .font(.system(size: DesignToken.Typography.body, weight: .semibold))
-              .foregroundStyle(.white)
-            Spacer(minLength: 0)
-          }
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
+
+      // 顶部高光 + 右下角大号水印符号，制造层次，避免「一块纯色」。
+      RadialGradient(
+        colors: [Color.white.opacity(0.28), Color.white.opacity(0)],
+        center: .topLeading, startRadius: 0, endRadius: 150
+      )
+      .blendMode(.screen)
+      Image(systemName: glyph)
+        .font(.system(size: 96, weight: .bold))
+        .foregroundStyle(.white.opacity(0.10))
+        .rotationEffect(.degrees(-12))
+        .offset(x: 92, y: 66)
+        .clipped()
+
+      VStack(alignment: .leading, spacing: 8) {
+        ZStack {
+          Circle()
+            .fill(Color.white.opacity(0.16))
+          Circle()
+            .stroke(Color.white.opacity(0.75), lineWidth: 1.5)
+          Image(systemName: glyph)
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(.white)
         }
-        .padding(14)
+        .frame(width: 52, height: 52)
+
+        Spacer(minLength: 0)
+
+        Text(kind.rawValue)
+          .font(AppFont.title(.bold))
+          .foregroundStyle(.white)
+        Text(kind == .report ? "录入 · 预览 · 复制" : "班次 · 休息 · 结算")
+          .font(AppFont.micro(.medium))
+          .foregroundStyle(.white.opacity(0.82))
       }
-      .frame(width: DesignToken.Layout.entryCardWidth, height: DesignToken.Layout.coverShelfHeight)
-      .cornerRadius(DesignToken.Radius.large)
-      .contentShape(Rectangle())
+      .padding(16)
     }
-    .buttonStyle(.plain)
+    .frame(width: DesignToken.Layout.entryCardWidth, height: DesignToken.Layout.coverShelfHeight)
+    .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous))
+    .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12), radius: 14, x: 0, y: 8)
     .accessibilityLabel(kind.rawValue)
   }
 }
@@ -83,51 +90,59 @@ struct ContentCard: View {
 
   @EnvironmentObject var theme: AppTheme
 
+  /// 影视海报统一 2:3 比例，与详情/网格/搜索页一致。
+  private var posterHeight: CGFloat {
+    DesignToken.Layout.posterHeight(width: DesignToken.Layout.cardSize)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       ZStack(alignment: .topTrailing) {
         CoverImage(
           urlString: imageURL,
-          cornerRadius: DesignToken.Radius.standard,
+          cornerRadius: DesignToken.Radius.large,
           placeholderSymbol: symbol
         )
-        .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize)
+        .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
 
         // 占位渐变色：无封面时用符号 + 低饱和色块，避免灰方块（反 slop）。
         if imageURL.isEmpty {
           ZStack {
             LinearGradient(
-              colors: [tint.opacity(0.85), tint.opacity(0.55)],
+              colors: [tint.opacity(0.9), tint.opacity(0.55)],
               startPoint: .topLeading, endPoint: .bottomTrailing
             )
+            RadialGradient(
+              colors: [Color.white.opacity(0.22), Color.white.opacity(0)],
+              center: .topLeading, startRadius: 0, endRadius: 120
+            )
             Image(systemName: symbol)
-              .font(.system(size: 34, weight: .semibold))
-              .foregroundStyle(.white.opacity(0.92))
+              .font(.system(size: 36, weight: .semibold))
+              .foregroundStyle(.white.opacity(0.95))
           }
-          .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize)
-          .cornerRadius(DesignToken.Radius.standard)
+          .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
+          .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
         }
 
         if let badge, !badge.isEmpty {
           Text(badge)
-            .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
+            .font(AppFont.micro(.semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(Color.black.opacity(0.55))
-            .cornerRadius(DesignToken.Radius.badge)
-            .padding(6)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.6), in: Capsule())
+            .padding(7)
         }
       }
 
       Text(title)
-        .font(.system(size: DesignToken.Typography.body, weight: .medium))
+        .font(AppFont.body(.semibold))
         .foregroundStyle(theme.primaryText)
         .lineLimit(1)
 
       if !subtitle.isEmpty {
         Text(subtitle)
-          .font(.system(size: DesignToken.Typography.footnote))
+          .font(AppFont.callout())
           .foregroundStyle(theme.tertiaryText)
           .lineLimit(1)
       }
@@ -146,9 +161,13 @@ struct ShelfHeader: View {
   @EnvironmentObject var theme: AppTheme
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline) {
+    HStack(alignment: .firstTextBaseline, spacing: 9) {
+      // 品牌色小竖条：分区的签名记号，克制且统一。
+      Capsule()
+        .fill(theme.brandTint)
+        .frame(width: 3, height: 15)
       Text(title)
-        .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
+        .font(AppFont.title(.semibold))
         .foregroundStyle(theme.primaryText)
       Spacer(minLength: 8)
       if let actionTitle, let action {
@@ -158,7 +177,7 @@ struct ShelfHeader: View {
             Image(systemName: "chevron.right")
               .font(.system(size: 11, weight: .semibold))
           }
-          .font(.system(size: DesignToken.Typography.footnote))
+          .font(AppFont.callout(.medium))
           .foregroundStyle(theme.secondaryText)
           .frame(height: DesignToken.Layout.minTouchTarget)
           .contentShape(Rectangle())
@@ -194,12 +213,13 @@ struct Shelf<Content: View>: View {
         ShelfHeader(title: header, actionTitle: actionTitle, action: action)
       }
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 14) {
           content
           // 尾部留白，保证最后一张卡能完整滑到左边界。
-          Color.clear.frame(width: DesignToken.Layout.contentInset - 12)
+          Color.clear.frame(width: DesignToken.Layout.contentInset - 14)
         }
         .padding(.leading, DesignToken.Layout.contentInset)
+        .padding(.vertical, 6) // 给卡片投影留出空间，避免被裁切。
       }
     }
   }

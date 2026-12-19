@@ -5,10 +5,11 @@ import AVKit
 /// 遵循 Apple HIG「Playing video / Going full screen」：系统原生控件、原生横屏、
 /// 画中画与隔空播放全部免费获得，无需自绘 HUD。
 ///
-/// V3 增强（对齐全屋要求）：
-/// - 横屏资源：视频 presentationSize 宽>高时自动请求 landscape；竖屏资源不触发。
-/// - 小窗播放：enablePiP 开关控制 PiP（设置页可关）。
-/// - 拖拽返回：从屏幕上半部向下拖动超过阈值则关闭播放器返回上级。
+/// 本轮修复（用户硬要求）：
+/// - 横屏资源退出后整个 App 停在横屏 → 由 OrientationManager 统一裁决，退出即恢复竖屏。
+/// - 拖拽退出不管用 → 下拉手势优先走 onClose 回调（SwiftUI 层清空播放状态），
+///   避免 UIKit dismiss 与 SwiftUI binding 状态不一致导致「关不掉 / 再点没反应」。
+/// - 横屏资源自动横屏、竖屏资源不转。
 struct SystemPlayer: UIViewControllerRepresentable {
   let url: URL
   let title: String?
@@ -18,7 +19,12 @@ struct SystemPlayer: UIViewControllerRepresentable {
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
-    let player = AVPlayer(url: url)
+    // 显式用 AVPlayerItem 创建：可配置预缓冲时长，起播更符合 HLS 分片节奏，
+    // 减少"点开先转圈"（缓冲优化）。AVPlayer(url:) 无法调整该参数。
+    let item = AVPlayerItem(url: url)
+    item.preferredForwardBufferDuration = 2
+    let player = AVPlayer(playerItem: item)
+    player.automaticallyWaitsToMinimizeStalling = true
     vc.player = player
     vc.title = title
     vc.showsPlaybackControls = true
@@ -35,6 +41,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     // 下拉返回手势：与系统播放器手势并存，不干扰播放控制。
     let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.onPan(_:)))
     pan.delegate = coordinator
+    pan.cancelsTouchesInView = false
     vc.view.addGestureRecognizer(pan)
     return vc
   }
@@ -44,6 +51,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
   static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Coordinator) {
     vc.player?.pause()
     coordinator.sizeObservation = nil
+    // 退出播放器必须恢复竖屏（关键修复）。
+    OrientationManager.shared.lockPortrait()
     coordinator.onClose?()
   }
 
@@ -60,6 +69,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var sizeObservation: NSKeyValueObservation?
     private var didRequestLandscape = false
     private var startY: CGFloat = 0
+    private var startX: CGFloat = 0
 
     init(onClose: (() -> Void)?, autoLandscape: Bool) {
       self.onClose = onClose
@@ -73,19 +83,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
         let size = item.presentationSize
         guard size.width > 0, size.width > size.height * 1.2 else { return }
         self.didRequestLandscape = true
-        self.forceLandscape()
-      }
-    }
-
-    private func forceLandscape() {
-      DispatchQueue.main.async {
-        if #available(iOS 16.0, *) {
-          guard let scene = self.owner?.view.window?.windowScene else { return }
-          scene.requestGeometryUpdate(.iOS(interfaceOrientations: UIInterfaceOrientationMask.landscapeRight))
-        } else {
-          // iOS 15：用 UIDevice 方向 KVC（app 已在 Info.plist 声明支持横屏）。
-          UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
-        }
+        OrientationManager.shared.requestLandscape()
       }
     }
 
@@ -93,12 +91,22 @@ struct SystemPlayer: UIViewControllerRepresentable {
       guard let view = gesture.view else { return }
       switch gesture.state {
       case .began:
-        startY = gesture.location(in: view).y
+        let p = gesture.location(in: view)
+        startY = p.y
+        startX = p.x
       case .ended:
-        let translation = gesture.translation(in: view)
-        // 从上半屏起手 + 向下拖动超过 120pt + 横向偏移小 → 关闭返回。
-        if translation.y > 120, abs(translation.x) < 80, startY < view.bounds.height * 0.4 {
-          owner?.dismiss(animated: true) { [weak self] in self?.onClose?() }
+        let t = gesture.translation(in: view)
+        // 向下拖动超过阈值 + 纵向位移占主导 → 关闭返回。
+        let downward = t.y > 90
+        let mostlyVertical = t.y > abs(t.x) * 1.2
+        let fromUpper = startY < view.bounds.height * 0.7
+        guard downward, mostlyVertical, fromUpper else { return }
+        // 优先走 SwiftUI 回调（清空 binding → 自动 dismiss），
+        // 保证状态一致；没有回调时才退回 UIKit 直接 dismiss。
+        if let onClose {
+          onClose()
+        } else {
+          owner?.dismiss(animated: true)
         }
       default:
         break

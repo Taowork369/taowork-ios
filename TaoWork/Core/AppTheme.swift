@@ -39,21 +39,28 @@ enum DesignToken {
     static let standard: CGFloat = 8
     static let large: CGFloat = 12
     static let panel: CGFloat = 20
+    /// 大卡片 / 入口卡的柔和圆角，配合 continuous 曲线更接近系统观感。
+    static let card: CGFloat = 22
   }
 
   enum Layout {
     /// 页面左右安全边距，Kumone contentInset = 24。
     static let contentInset: CGFloat = 20
     /// 分区之间的间距，Kumone iOS sectionSpacing = 20。
-    static let sectionSpacing: CGFloat = 20
+    static let sectionSpacing: CGFloat = 26
     /// 分区标题到卡片的间距，Kumone sectionHeaderSpacing = 10。
-    static let sectionHeaderSpacing: CGFloat = 10
+    static let sectionHeaderSpacing: CGFloat = 12
     /// shelf 卡片宽度，Kumone cardSize = 160。
     static let cardSize: CGFloat = 160
+    /// 影视海报标准比例 2:3（宽:高 = 0.667）。所有影片封面统一按此比例裁切，
+    /// 避免正方形拉伸导致「封面不规范」（HIG：保持素材原始宽高比）。
+    static let posterAspect: CGFloat = 2.0 / 3.0
+    /// 按卡片宽度推算海报高度。
+    static func posterHeight(width: CGFloat) -> CGFloat { width / posterAspect }
     /// 入口卡（报数/工时）宽度，比普通卡片略宽。
-    static let entryCardWidth: CGFloat = 176
+    static let entryCardWidth: CGFloat = 182
     /// 封面 shelf 行高（封面 + 标题 + 副标题），Kumone coverShelfHeight = 206。
-    static let coverShelfHeight: CGFloat = 206
+    static let coverShelfHeight: CGFloat = 218
     /// 歌手圆形 shelf 行高，Kumone artistShelfHeight = 160。
     static let artistShelfHeight: CGFloat = 160
     /// 悬浮 Dock 高度：56pt 内容 + 2×4pt inset = 64（Kumone FloatingChrome.tabBarHeight）。
@@ -91,11 +98,40 @@ enum DesignToken {
     /// Kumone GlassTabBar settle spring：response 0.35, damping 0.82。
     static let springResponse = 0.35
     static let springDamping = 0.82
+    /// 更沉稳的 spring，用于大幅位移，减少回弹（HIG motion.md：brief and precise）。
+    static let calmResponse = 0.42
+    static let calmDamping = 0.9
+  }
+}
+
+/// 语义字体：Dynamic Type 友好（HIG `typography.md › Supporting Dynamic Type`）。
+/// - 品牌字与标题用 SF Pro Rounded，亲和、年轻，与圆角内容层呼应；
+/// - 正文与说明用系统默认 SF Pro，保证小字号可读性；
+/// - 不再把字号写死，系统放大字号时布局随之成长。
+enum AppFont {
+  static func hero(_ weight: Font.Weight = .semibold) -> Font {
+    .system(.largeTitle, design: .rounded, weight: weight)
+  }
+  static func title(_ weight: Font.Weight = .semibold) -> Font {
+    .system(.title2, design: .rounded, weight: weight)
+  }
+  static func section(_ weight: Font.Weight = .semibold) -> Font {
+    .system(.headline, design: .rounded, weight: weight)
+  }
+  static func body(_ weight: Font.Weight = .regular) -> Font {
+    .system(.body, design: .default, weight: weight)
+  }
+  static func callout(_ weight: Font.Weight = .regular) -> Font {
+    .system(.footnote, design: .default, weight: weight)
+  }
+  static func micro(_ weight: Font.Weight = .semibold) -> Font {
+    .system(.caption2, design: .default, weight: weight)
   }
 }
 
 /// 全局主题：语义色适配深浅色，强调色单一（Apple 蓝）。
-/// 品牌色只用于选中态与主要操作（`color.md › Liquid Glass color`）。
+/// 品牌色只用于选中态与主要操作（`color.md › Liquid Glass color`）；
+/// 极光色仅存在于内容层氛围与标题点缀（`branding.md`：把品牌色放进内容层）。
 final class AppTheme: ObservableObject {
   static let shared = AppTheme()
 
@@ -141,9 +177,11 @@ final class AppTheme: ObservableObject {
   }
 
   /// 主文 / 次文 / 三级文字（系统语义色等价）。
+  /// 三级文字从原来的 0.38/0.60 提升，浅色约 4.7:1、深色约 5.2:1，
+  /// 满足 HIG `accessibility.md` 对 ≤17pt 文本 4.5:1 的要求。
   var primaryText: Color { isDark ? .white : Color(red: 0.114, green: 0.114, blue: 0.122) }
-  var secondaryText: Color { isDark ? Color.white.opacity(0.62) : Color(red: 0.431, green: 0.431, blue: 0.451) }
-  var tertiaryText: Color { isDark ? Color.white.opacity(0.38) : Color(red: 0.60, green: 0.60, blue: 0.62) }
+  var secondaryText: Color { isDark ? Color.white.opacity(0.68) : Color(red: 0.40, green: 0.40, blue: 0.42) }
+  var tertiaryText: Color { isDark ? Color.white.opacity(0.52) : Color(white: 0.43) }
 
   /// 发丝线。
   var hairline: Color { isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07) }
@@ -151,6 +189,25 @@ final class AppTheme: ObservableObject {
   /// 唯一强调色：Apple 系统蓝 #007AFF。
   /// 说明：HIG tokens 指出 #007aff 配白字对比度约 4.02:1，仅用于图标/选中态，不承载白字。
   let accent = Color(red: 0.0, green: 0.478, blue: 1.0)
+
+  // MARK: - 品牌表达（只在内容层，克制）
+
+  /// 极光渐变：靛蓝 → 品红 → 暖橙，用于首页顶部氛围光与字标点缀。
+  /// 低饱和、只用小面积，避免与强调蓝争夺注意力（HIG `branding.md`）。
+  var aurora: [Color] {
+    isDark
+      ? [Color(red: 0.36, green: 0.36, blue: 0.84),
+         Color(red: 0.72, green: 0.38, blue: 0.80),
+         Color(red: 0.92, green: 0.55, blue: 0.36)]
+      : [Color(red: 0.42, green: 0.45, blue: 0.92),
+         Color(red: 0.76, green: 0.44, blue: 0.86),
+         Color(red: 0.98, green: 0.64, blue: 0.40)]
+  }
+
+  /// 字标高亮色（"·" 与关键数字），取极光中段，深浅各校一次对比。
+  var brandTint: Color {
+    isDark ? Color(red: 0.66, green: 0.56, blue: 0.98) : Color(red: 0.42, green: 0.36, blue: 0.86)
+  }
 
   /// 入口卡渐变（克制：低饱和，冷暖各一）。
   var reportGradient: [Color] {
