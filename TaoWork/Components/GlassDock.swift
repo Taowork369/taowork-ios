@@ -255,7 +255,7 @@ final class DockView: UIView {
       iconView.contentMode = .center
 
       label.text = item.title
-      label.font = .systemFont(ofSize: DesignToken.Type.caption, weight: .semibold)
+      label.font = .systemFont(ofSize: DesignToken.Typography.caption, weight: .semibold)
       label.textAlignment = .center
 
       let stack = UIStackView(arrangedSubviews: [iconView, label])

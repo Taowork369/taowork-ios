@@ -52,7 +52,7 @@ struct SearchView: View {
           .font(.system(size: 18, weight: .semibold))
           .foregroundStyle(theme.tertiaryText)
         TextField("搜索影片 / 分类", text: $query)
-          .font(.system(size: DesignToken.Type.body))
+          .font(.system(size: DesignToken.Typography.body))
           .foregroundStyle(theme.primaryText)
           .onSubmit { commitSearch() }
         if !query.isEmpty {
@@ -76,7 +76,7 @@ struct SearchView: View {
         commitSearch()
       } label: {
         Text("搜索")
-          .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
           .foregroundStyle(theme.accent)
           .frame(height: 40)
       }
@@ -101,13 +101,13 @@ struct SearchView: View {
   private func chipSection(title: String, terms: [String], removable: Bool) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Text(title)
-        .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+        .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
         .foregroundStyle(theme.primaryText)
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], spacing: 8) {
         ForEach(terms, id: \.self) { term in
           HStack(spacing: 4) {
             Text(term)
-              .font(.system(size: DesignToken.Type.footnote))
+              .font(.system(size: DesignToken.Typography.footnote))
               .foregroundStyle(theme.secondaryText)
             if removable {
               Button {
@@ -139,7 +139,7 @@ struct SearchView: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         Text("结果 · \(results.count)")
-          .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
           .foregroundStyle(theme.tertiaryText)
         Spacer()
       }
@@ -153,14 +153,14 @@ struct SearchView: View {
             .font(.system(size: 32, weight: .regular))
             .foregroundStyle(theme.tertiaryText)
           Text("没有找到「\(query)」相关内容")
-            .font(.system(size: DesignToken.Type.footnote))
+            .font(.system(size: DesignToken.Typography.footnote))
             .foregroundStyle(theme.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 60)
       } else {
         LazyVGrid(columns: columns, spacing: 16) {
-          ForEach(results) { item in
+          ForEach(results, id: \.id) { item in
             VStack(alignment: .leading, spacing: 8) {
               CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
                 .aspectRatio(0.78, contentMode: .fill)
@@ -168,7 +168,7 @@ struct SearchView: View {
                 .clipped()
                 .cornerRadius(DesignToken.Radius.standard)
               Text(item.name)
-                .font(.system(size: DesignToken.Type.body, weight: .medium))
+                .font(.system(size: DesignToken.Typography.body, weight: .medium))
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(2)
             }

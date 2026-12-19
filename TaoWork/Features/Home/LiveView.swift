@@ -26,7 +26,7 @@ struct LiveView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         Text("直播")
-          .font(.system(size: DesignToken.Type.largeTitle, weight: .bold))
+          .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
           .foregroundStyle(theme.primaryText)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -61,7 +61,7 @@ struct LiveView: View {
   private var groupTabs: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
-        ForEach(groups) { group in
+        ForEach(groups, id: \.id) { group in
           Button {
             withAnimation(.easeInOut(duration: DesignToken.Motion.quick)) {
               selectedGroup = group.name
@@ -69,7 +69,7 @@ struct LiveView: View {
           }           label: {
             let isActive = selectedGroup == group.name || (selectedGroup.isEmpty && group.name == groups.first?.name)
             Text(group.name)
-              .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+              .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
               .foregroundStyle(isActive ? Color.white : theme.secondaryText)
               .padding(.horizontal, 14)
               .padding(.vertical, 8)
@@ -88,7 +88,7 @@ struct LiveView: View {
 
   private var channelGrid: some View {
     LazyVGrid(columns: columns, spacing: 12) {
-      ForEach(channels) { channel in
+      ForEach(channels, id: \.id) { channel in
         Button {
           playingChannel = channel
           if channel.urls.count == 1 {
@@ -104,13 +104,13 @@ struct LiveView: View {
               .foregroundStyle(theme.accent)
               .frame(width: 28)
             Text(channel.name)
-              .font(.system(size: DesignToken.Type.body, weight: .medium))
+              .font(.system(size: DesignToken.Typography.body, weight: .medium))
               .foregroundStyle(theme.primaryText)
               .lineLimit(1)
             Spacer(minLength: 0)
             if channel.urls.count > 1 {
               Text("\(channel.urls.count) 线路")
-                .font(.system(size: DesignToken.Type.caption))
+                .font(.system(size: DesignToken.Typography.caption))
                 .foregroundStyle(theme.tertiaryText)
             }
           }
@@ -130,14 +130,14 @@ struct LiveView: View {
   private func lineSheet(_ channel: LiveChannel) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(channel.name)
-        .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+        .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
         .foregroundStyle(theme.primaryText)
         .padding(.horizontal, DesignToken.Layout.contentInset)
         .padding(.top, 16)
         .padding(.bottom, 12)
 
       Text("选择线路")
-        .font(.system(size: DesignToken.Type.footnote))
+        .font(.system(size: DesignToken.Typography.footnote))
         .foregroundStyle(theme.tertiaryText)
         .padding(.horizontal, DesignToken.Layout.contentInset)
         .padding(.bottom, 8)
@@ -176,14 +176,14 @@ struct LiveView: View {
         .font(.system(size: 32, weight: .regular))
         .foregroundStyle(theme.tertiaryText)
       Text("未加载到直播源，请到「我的 · 订阅源」添加 cattv 配置")
-        .font(.system(size: DesignToken.Type.footnote))
+        .font(.system(size: DesignToken.Typography.footnote))
         .foregroundStyle(theme.secondaryText)
         .multilineTextAlignment(.center)
       Button {
         tv.reload()
       } label: {
         Text("重新加载")
-          .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
           .foregroundStyle(.white)
           .padding(.horizontal, 20)
           .padding(.vertical, 8)

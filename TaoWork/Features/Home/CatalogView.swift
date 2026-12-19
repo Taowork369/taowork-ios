@@ -47,7 +47,7 @@ struct CatalogView: View {
 
   private var bigTitle: some View {
     Text(title)
-      .font(.system(size: DesignToken.Type.largeTitle, weight: .bold))
+      .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
       .foregroundStyle(theme.primaryText)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -67,7 +67,7 @@ struct CatalogView: View {
             }
           } label: {
             Text(chip)
-              .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+              .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
               .foregroundStyle(selectedChip == chip ? Color.white : theme.secondaryText)
               .padding(.horizontal, 14)
               .padding(.vertical, 8)
@@ -95,7 +95,7 @@ struct CatalogView: View {
         emptyState(symbol: "tray", text: "「\(selectedChip)」下暂时没有内容")
       } else {
         LazyVGrid(columns: columns, spacing: 16) {
-          ForEach(filtered) { item in
+          ForEach(filtered, id: \.id) { item in
             gridCard(item)
           }
         }
@@ -112,14 +112,14 @@ struct CatalogView: View {
           .font(.system(size: 32, weight: .regular))
           .foregroundStyle(theme.tertiaryText)
         Text(message)
-          .font(.system(size: DesignToken.Type.footnote))
+          .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.secondaryText)
           .multilineTextAlignment(.center)
         Button {
           tv.reload()
         } label: {
           Text("重试")
-            .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+            .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
@@ -146,7 +146,7 @@ struct CatalogView: View {
 
         if !item.remarks.isEmpty {
           Text(item.remarks)
-            .font(.system(size: DesignToken.Type.caption, weight: .semibold))
+            .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -158,7 +158,7 @@ struct CatalogView: View {
       }
 
       Text(item.name)
-        .font(.system(size: DesignToken.Type.body, weight: .medium))
+        .font(.system(size: DesignToken.Typography.body, weight: .medium))
         .foregroundStyle(theme.primaryText)
         .lineLimit(2)
         .multilineTextAlignment(.leading)
@@ -182,7 +182,7 @@ struct CatalogView: View {
         .font(.system(size: 32, weight: .regular))
         .foregroundStyle(theme.tertiaryText)
       Text(text)
-        .font(.system(size: DesignToken.Type.footnote))
+        .font(.system(size: DesignToken.Typography.footnote))
         .foregroundStyle(theme.secondaryText)
     }
     .frame(maxWidth: .infinity)

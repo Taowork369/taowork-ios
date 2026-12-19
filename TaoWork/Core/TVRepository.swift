@@ -160,7 +160,7 @@ final class TVRepository: ObservableObject {
     let candidates = loadSavedSources()
     if candidates.isEmpty {
       let first = BuiltInSource.all[0]
-      resolveConfig(from: first.url, sourceName: first.name) { [weak self] in
+      resolveConfig(from: first.url, sourceName: first.name) { [weak self] _ in
         self?.fetchAllItems()
       }
     } else {
@@ -218,19 +218,20 @@ final class TVRepository: ObservableObject {
   }
 
   /// 解析一个订阅配置地址：site / lives / parses 一次拿全。
-  private func resolveConfig(from input: String, sourceName: String, done: @escaping () -> Void) {
-    guard let url = URL(string: input) else { done(); return }
+  private func resolveConfig(from input: String, sourceName: String, done: @escaping (Bool) -> Void) {
+    guard let url = URL(string: input) else { done(false); return }
     fetchData(url: url) { [weak self] data in
-      guard let strongSelf = self, let data else { done(); return }
+      guard let strongSelf = self, let data else { done(false); return }
       let parsedSites = strongSelf.parseSites(data: data)
       let parsedLives = strongSelf.parseLives(data: data)
       let parsedParses = strongSelf.parseParses(data: data)
+      let ok = !parsedSites.isEmpty || !parsedLives.isEmpty
       DispatchQueue.main.async {
         if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
         if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
         if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
         if !sourceName.isEmpty { strongSelf.sourceName = sourceName }
-        done()
+        done(ok)
       }
     }
   }

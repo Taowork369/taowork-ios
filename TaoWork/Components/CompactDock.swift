@@ -43,7 +43,7 @@ struct CompactDock: View {
           .cornerRadius(6)
 
           Text("暂未播放")
-            .font(.system(size: DesignToken.Type.footnote, weight: .medium))
+            .font(.system(size: DesignToken.Typography.footnote, weight: .medium))
             .foregroundStyle(theme.primaryText)
             .lineLimit(1)
 

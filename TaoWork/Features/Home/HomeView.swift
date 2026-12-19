@@ -36,7 +36,7 @@ struct HomeView: View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .center) {
         Text("Tao·万物")
-          .font(.system(size: DesignToken.Type.largeTitle, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.largeTitle, weight: .semibold))
           .foregroundStyle(theme.primaryText)
         Spacer(minLength: 8)
         Button {
@@ -55,7 +55,7 @@ struct HomeView: View {
       // 单 tab：Kumone 式选中态下划线（点击占位，不跳转）。
       HStack(spacing: 20) {
         Text("工作")
-          .font(.system(size: DesignToken.Type.body, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.body, weight: .semibold))
           .foregroundStyle(theme.primaryText)
           .overlay(alignment: .bottom) {
             Rectangle()
@@ -127,7 +127,7 @@ struct HomeView: View {
   private var hotVodShelf: some View {
     Shelf(header: "热播 · 继续观看", actionTitle: "更多") {
       if case .loaded = tv.state {
-        ForEach(tv.items.prefix(12)) { item in
+        ForEach(Array(tv.items.prefix(12)), id: \.id) { item in
           NavigationLink(destination: CatalogView(category: item.category.isEmpty ? "全部" : item.category,
                                                    title: item.name)) {
             ContentCard(
@@ -157,7 +157,7 @@ struct HomeView: View {
             Image(systemName: "arrow.triangle.2.circlepath")
               .font(.system(size: 24, weight: .semibold))
             Text("加载内容")
-              .font(.system(size: DesignToken.Type.footnote))
+              .font(.system(size: DesignToken.Typography.footnote))
           }
           .foregroundStyle(theme.secondaryText)
           .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize)
@@ -198,13 +198,13 @@ struct HomeView: View {
 
   private var wallpaperShelf: some View {
     Shelf(header: "壁纸", actionTitle: "更多") {
-      ForEach(WallpaperData.all) { item in
+      ForEach(WallpaperData.all, id: \.id) { item in
         NavigationLink(destination: WallpaperView()) {
           VStack(alignment: .leading, spacing: 8) {
             WallpaperSwatch(item: item)
               .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize * 1.3)
             Text(item.name)
-              .font(.system(size: DesignToken.Type.body, weight: .medium))
+              .font(.system(size: DesignToken.Typography.body, weight: .medium))
               .foregroundStyle(theme.primaryText)
               .lineLimit(1)
           }

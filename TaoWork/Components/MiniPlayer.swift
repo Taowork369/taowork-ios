@@ -26,11 +26,11 @@ struct MiniPlayer: View {
 
       VStack(alignment: .leading, spacing: 2) {
         Text("暂未播放")
-          .font(.system(size: DesignToken.Type.body, weight: .medium))
+          .font(.system(size: DesignToken.Typography.body, weight: .medium))
           .foregroundStyle(theme.primaryText)
           .lineLimit(1)
         Text("点击播放 · 占位")
-          .font(.system(size: DesignToken.Type.caption))
+          .font(.system(size: DesignToken.Typography.caption))
           .foregroundStyle(theme.tertiaryText)
           .lineLimit(1)
       }

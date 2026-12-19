@@ -70,7 +70,7 @@ enum DesignToken {
     static let minTouchTarget: CGFloat = 44
   }
 
-  enum Type {
+  enum Typography {
     /// 大标题：iOS Large Title 34pt regular，这里用 semibold 增强品牌感。
     static let largeTitle: CGFloat = 34
     /// 分区标题：iOS Title 2 22pt。

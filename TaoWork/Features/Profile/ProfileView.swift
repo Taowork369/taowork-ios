@@ -39,10 +39,10 @@ struct ProfileView: View {
 
       VStack(alignment: .leading, spacing: 4) {
         Text("Tao")
-          .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+          .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
           .foregroundStyle(theme.primaryText)
         Text("点击登录 / 设置")
-          .font(.system(size: DesignToken.Type.footnote))
+          .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.tertiaryText)
       }
       Spacer(minLength: 0)
@@ -62,7 +62,7 @@ struct ProfileView: View {
           .fill(server.running ? Color.green : Color.orange)
           .frame(width: 8, height: 8)
         Text(server.running ? "小豆控制已启动 · 端口 \(server.port)" : "小豆控制未启动")
-          .font(.system(size: DesignToken.Type.footnote))
+          .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.secondaryText)
       }
       .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -122,11 +122,11 @@ struct ProfileView: View {
           .foregroundStyle(theme.secondaryText)
           .frame(width: 26)
         Text("外观")
-          .font(.system(size: DesignToken.Type.body))
+          .font(.system(size: DesignToken.Typography.body))
           .foregroundStyle(theme.primaryText)
         Spacer(minLength: 8)
         Picker("", selection: $theme.mode) {
-          ForEach(AppearanceMode.allCases) { mode in
+          ForEach(AppearanceMode.allCases, id: \.rawValue) { mode in
             Text(mode.title).tag(mode)
           }
         }
@@ -147,7 +147,7 @@ struct ProfileView: View {
 
   private func sectionTitle(_ title: String) -> some View {
     Text(title)
-      .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+      .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
       .foregroundStyle(theme.tertiaryText)
       .textCase(.uppercase)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,7 +164,7 @@ struct ProfileView: View {
           .foregroundStyle(destructive ? Color.red : theme.secondaryText)
           .frame(width: 26)
         Text(title)
-          .font(.system(size: DesignToken.Type.body))
+          .font(.system(size: DesignToken.Typography.body))
           .foregroundStyle(destructive ? Color.red : theme.primaryText)
         Spacer(minLength: 8)
         Image(systemName: "chevron.right")

@@ -80,7 +80,7 @@ struct WallpaperView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         Text("壁纸")
-          .font(.system(size: DesignToken.Type.largeTitle, weight: .bold))
+          .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
           .foregroundStyle(theme.primaryText)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -96,7 +96,7 @@ struct WallpaperView: View {
                 }
               } label: {
                 Text(chip)
-                  .font(.system(size: DesignToken.Type.footnote, weight: .semibold))
+                  .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
                   .foregroundStyle(selectedChip == chip ? Color.white : theme.secondaryText)
                   .padding(.horizontal, 14)
                   .padding(.vertical, 8)
@@ -111,7 +111,7 @@ struct WallpaperView: View {
         .padding(.bottom, 16)
 
         LazyVGrid(columns: columns, spacing: 16) {
-          ForEach(filtered) { item in
+          ForEach(filtered, id: \.id) { item in
             VStack(alignment: .leading, spacing: 8) {
               WallpaperSwatch(item: item)
                 .aspectRatio(0.62, contentMode: .fill)
@@ -119,7 +119,7 @@ struct WallpaperView: View {
                 .clipped()
                 .cornerRadius(DesignToken.Radius.standard)
               Text(item.name)
-                .font(.system(size: DesignToken.Type.body, weight: .medium))
+                .font(.system(size: DesignToken.Typography.body, weight: .medium))
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(1)
             }

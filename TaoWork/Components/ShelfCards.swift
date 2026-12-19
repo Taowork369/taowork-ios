@@ -42,7 +42,7 @@ struct EntryCard: View {
               .frame(width: 58, height: 58)
             if kind == .report {
               Text("报\n数")
-                .font(.system(size: DesignToken.Type.body, weight: .semibold))
+                .font(.system(size: DesignToken.Typography.body, weight: .semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
@@ -55,7 +55,7 @@ struct EntryCard: View {
           Spacer(minLength: 0)
           HStack {
             Text(kind.rawValue)
-              .font(.system(size: DesignToken.Type.body, weight: .semibold))
+              .font(.system(size: DesignToken.Typography.body, weight: .semibold))
               .foregroundStyle(.white)
             Spacer(minLength: 0)
           }
@@ -110,7 +110,7 @@ struct ContentCard: View {
 
         if let badge, !badge.isEmpty {
           Text(badge)
-            .font(.system(size: DesignToken.Type.caption, weight: .semibold))
+            .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -121,13 +121,13 @@ struct ContentCard: View {
       }
 
       Text(title)
-        .font(.system(size: DesignToken.Type.body, weight: .medium))
+        .font(.system(size: DesignToken.Typography.body, weight: .medium))
         .foregroundStyle(theme.primaryText)
         .lineLimit(1)
 
       if !subtitle.isEmpty {
         Text(subtitle)
-          .font(.system(size: DesignToken.Type.footnote))
+          .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.tertiaryText)
           .lineLimit(1)
       }
@@ -148,7 +148,7 @@ struct ShelfHeader: View {
   var body: some View {
     HStack(alignment: .firstTextBaseline) {
       Text(title)
-        .font(.system(size: DesignToken.Type.sectionTitle, weight: .semibold))
+        .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
         .foregroundStyle(theme.primaryText)
       Spacer(minLength: 8)
       if let actionTitle, let action {
@@ -158,7 +158,7 @@ struct ShelfHeader: View {
             Image(systemName: "chevron.right")
               .font(.system(size: 11, weight: .semibold))
           }
-          .font(.system(size: DesignToken.Type.footnote))
+          .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.secondaryText)
           .frame(height: DesignToken.Layout.minTouchTarget)
           .contentShape(Rectangle())
