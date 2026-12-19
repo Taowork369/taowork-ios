@@ -1,0 +1,91 @@
+name: Build TaoWork v3 (SwiftUI)
+
+# v3 分支：纯 SwiftUI 工程，XcodeGen 生成 .xcodeproj，xcodebuild 构建。
+# 产出 ad-hoc 签名、无描述文件的可自签 IPA（与 v2 相同的交付方式）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - v3
+    tags:
+      - 'v3-*'
+
+env:
+  BUNDLE_ID: com.taowork.taowork
+  DISPLAY_NAME: Tao work
+
+jobs:
+  build-ios:
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27 (fallback 26)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app/Contents/Developer 2>/dev/null | sort | tail -1)
+          if [ -z "$XCODE" ]; then
+            XCODE=$(ls -d /Applications/Xcode_26*.app/Contents/Developer 2>/dev/null | sort | tail -1)
+          fi
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Apply custom app icon
+        run: |
+          ruby -rjson -e '
+            set = "TaoWork/Resources/Assets.xcassets/AppIcon.appiconset"
+            src = "assets/app_icon_1024.png"
+            if File.exist?(src)
+              JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
+                next unless img["filename"]
+                side = img["size"].split("x").first.to_f
+                scale = img["scale"].to_s[/\d+/].to_f
+                px = (side * scale).round
+                system("sips", "-z", px.to_s, px.to_s, src, "--out", "#{set}/#{img["filename"]}")
+              end
+            end
+          '
+
+      - name: Build iOS release without code signing
+        run: |
+          xcodebuild -project TaoWork.xcodeproj -scheme TaoWork \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee xcodebuild.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error::xcodebuild 失败"
+            grep -E "error:|warning:" xcodebuild.log | head -80
+            exit "$STATUS"
+          fi
+
+      - name: Locate built app
+        id: app
+        run: |
+          APP=$(find build -type d -name 'TaoWork.app' | head -1)
+          if [ -z "$APP" ]; then echo "::error::未找到 TaoWork.app"; exit 1; fi
+          echo "path=$APP" >> "$GITHUB_OUTPUT"
+
+      - name: Package ad-hoc signed IPA
+        run: |
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "${{ steps.app.outputs.path }}" Payload/
+          codesign --force --deep --sign - Payload/TaoWork.app
+          zip -qr taowork-v3-self-sign-ready.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: taowork-v3-self-sign-ready-ipa
+          path: taowork-v3-self-sign-ready.ipa
+          if-no-files-found: error
