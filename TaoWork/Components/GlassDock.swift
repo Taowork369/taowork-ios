@@ -10,8 +10,9 @@ struct GlassDock: UIViewRepresentable {
 
   func makeUIView(context: Context) -> DockView {
     let view = DockView(titles: titles)
-    view.onSelect = { [weak context.coordinator] index in
-      context.coordinator?.selected = index
+    let coordinator = context.coordinator
+    view.onSelect = { [weak coordinator] index in
+      coordinator?.selected = index
     }
     return view
   }
