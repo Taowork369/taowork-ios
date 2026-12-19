@@ -11,13 +11,11 @@ struct SourceManageView: View {
   @State private var testing: Bool = false
   @State private var testMessage: String = ""
   @State private var testOK: Bool = false
-  @State private var showAdd: Bool = false
 
   var body: some View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         header
-        currentSourceGroup
         savedGroup
         builtInGroup
         addGroup
