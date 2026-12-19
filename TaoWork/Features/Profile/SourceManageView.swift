@@ -47,16 +47,54 @@ struct SourceManageView: View {
   // MARK: - 已保存源
 
   private var savedGroup: some View {
-    group(title: "我添加的 (\(tv.savedSources().count))") {
-      let sources = tv.savedSources()
-      if sources.isEmpty {
-        emptyHint("还没有添加订阅源，可从下方内置源一键导入，或手动添加地址。")
+    let sources = tv.savedSources()
+    let liveURLs = tv.savedLiveURLs()
+    return group(title: "我添加的 (\(sources.count + liveURLs.count))") {
+      if sources.isEmpty && liveURLs.isEmpty {
+        emptyHint("还没有添加订阅源，可从下方内置源一键导入，或手动添加地址（支持 m3u 直播源）。")
       } else {
+        // 采集配置源
         ForEach(sources, id: \.id) { source in
           sourceRow(source: source, removable: true)
         }
+        // m3u / txt 直播源
+        ForEach(liveURLs, id: \.self) { url in
+          liveSourceRow(url: url)
+        }
       }
     }
+  }
+
+  private func liveSourceRow(url: String) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: "tv.and.hifispeaker.fill")
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(theme.accent)
+        .frame(width: 24)
+      VStack(alignment: .leading, spacing: 3) {
+        Text("直播源")
+          .font(.system(size: DesignToken.Typography.body, weight: .medium))
+          .foregroundStyle(theme.primaryText)
+        Text(url)
+          .font(.system(size: DesignToken.Typography.caption))
+          .foregroundStyle(theme.tertiaryText)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 8)
+      Button {
+        tv.removeLiveURL(url)
+      } label: {
+        Image(systemName: "trash")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(.red)
+          .frame(width: 44, height: DesignToken.Layout.minTouchTarget)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+    .frame(minHeight: DesignToken.Layout.minTouchTarget)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.vertical, 6)
   }
 
   // MARK: - 内置推荐源

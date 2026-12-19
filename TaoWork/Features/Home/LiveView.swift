@@ -55,6 +55,10 @@ struct LiveView: View {
       SystemPlayer(url: item.url, title: item.url.lastPathComponent, onClose: nil)
         .ignoresSafeArea()
     }
+    .onAppear {
+      // 进直播页即拉取已保存的 m3u/txt 直播源，解析出频道分组（对齐 V2 LivePage）。
+      tv.loadLiveChannels { }
+    }
     .hidesFloatingChrome()
   }
 
