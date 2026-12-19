@@ -89,7 +89,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _controller?.setPlaybackSpeed(_speed);
         _pokeHud();
       } else if (action == 'seek' && req['seconds'] is num) {
-        _seekBy(Duration(milliseconds: (req['seconds'] as num).toDouble() * 1000).round());
+        _seekBy(Duration(milliseconds: ((req['seconds'] as num).toDouble() * 1000).round()));
       } else if (action == 'playback') {
         final String command = (req['command'] ?? 'toggle').toString();
         final VideoPlayerController? c = _controller;
