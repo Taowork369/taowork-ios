@@ -133,6 +133,7 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
           // 未指定的 fontFamilyFallback 也会从这里继承，杜绝中文乱码/豆腐块。
           builder: (BuildContext context, Widget? child) => DefaultTextStyle(
             style: const TextStyle(
+              fontFamily: 'PingFang SC',
               fontFamilyFallback: <String>[
                 'PingFang SC',
                 'Hiragino Sans GB',

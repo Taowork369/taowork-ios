@@ -48,9 +48,6 @@ class ThemeController extends ChangeNotifier {
       onSurface: fg,
     );
     return base.copyWith(
-      // 固定中文字体族，避免系统字体回退到错误 cmap 时把「点播/订阅」等
-      // 常用中文显示成乱码。iOS 必带苹方，缺失时由系统自动回退。
-      fontFamily: 'PingFang SC',
       colorScheme: colorScheme,
       scaffoldBackgroundColor: pageBg,
       // 玻璃兜底：任何 Material/BottomSheet 的默认实色都不得垫在原生玻璃层下方，
