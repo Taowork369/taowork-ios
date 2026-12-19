@@ -16,11 +16,14 @@ struct CatalogView: View {
   ]
 
   private var chips: [String] {
-    ["全部"] + tv.categories
+    ["全部"] + tv.categories(forEntry: category)
   }
 
   private var filtered: [VodItem] {
-    tv.items(for: selectedChip)
+    // 先按入口大类收敛，再按选中的 chip 细分。
+    let pool = tv.items(forEntry: category)
+    if selectedChip == "全部" { return pool }
+    return pool.filter { $0.category.contains(selectedChip) || $0.tag.contains(selectedChip) }
   }
 
   @State private var selectedChip: String = "全部"
@@ -35,11 +38,14 @@ struct CatalogView: View {
       .padding(.bottom, 32)
     }
     .background(theme.canvas.ignoresSafeArea())
-    .navigationTitle(title)
+    // 大标题已由 bigTitle 自定义渲染，导航标题留空避免双重标题（返回按钮仍在）。
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
       tv.loadIfNeeded()
-      selectedChip = (category == "全部" || category.isEmpty) ? "全部" : category
+      // 入口名（剧集/电影/综艺）是大类，不是源里的真实分类名，
+      // 默认必须选「全部」，否则 chip 对不上会显示空页。
+      selectedChip = "全部"
     }
     .hidesFloatingChrome()
   }

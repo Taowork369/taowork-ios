@@ -43,7 +43,8 @@ struct LiveView: View {
       .padding(.bottom, 32)
     }
     .background(theme.canvas.ignoresSafeArea())
-    .navigationTitle("直播")
+    // 大标题已自定义渲染，导航标题留空避免重复（返回按钮仍在）。
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .sheet(isPresented: $showLines) {
       if let channel = playingChannel {

@@ -289,10 +289,59 @@ final class TVRepository: ObservableObject {
     reload()
   }
 
+  /// 入口大类名 → 源里真实分类的关键词。源的分类名五花八门（电视剧/欧美剧、电影/院线…），
+  /// 直接用入口名 contains 会匹配不到导致空页，所以这里做一层语义映射。
+  static func categoryKeywords(for entry: String) -> [String] {
+    switch entry {
+    case "剧集": return ["剧集", "电视剧", "连续剧", "美剧", "韩剧", "日剧", "泰剧", "港剧", "剧"]
+    case "电影": return ["电影", "院线", "影片", "影视"]
+    case "综艺": return ["综艺", "真人秀", "脱口秀"]
+    case "动漫": return ["动漫", "动画", "番剧"]
+    default: return []
+    }
+  }
+
+  /// 一个条目是否属于某个入口大类。
+  private static func item(_ item: VodItem, matchesEntry entry: String) -> Bool {
+    let kws = categoryKeywords(for: entry)
+    if kws.isEmpty { return false }
+    let hay = item.category + " " + item.tag + " " + item.name
+    return kws.contains { hay.localizedCaseInsensitiveContains($0) }
+  }
+
+  /// 某个入口下的条目（剧集/电影/综艺）。入口名匹配不到时返回全部，避免空页。
+  func items(forEntry entry: String) -> [VodItem] {
+    guard !entry.isEmpty, entry != "全部" else { return items }
+    let matched = items.filter { Self.item($0, matchesEntry: entry) }
+    return matched.isEmpty ? items : matched
+  }
+
+  /// 某个入口下实际出现的真实分类（用于 chips），基于该入口匹配到的条目。
+  func categories(forEntry entry: String) -> [String] {
+    let pool = items(forEntry: entry)
+    var seen: Set<String> = []
+    var result: [String] = []
+    for it in pool {
+      let c = it.category
+      if !c.isEmpty, !seen.contains(c) {
+        seen.insert(c)
+        result.append(c)
+        if result.count >= 12 { break }
+      }
+    }
+    // 没有细分分类时给个兜底，chips 不至于只剩「全部」。
+    return result.isEmpty ? ["全部"] : result
+  }
+
   /// 按分类筛选（二级页 chips）。
   func items(for category: String?) -> [VodItem] {
     guard let c = category, !c.isEmpty, c != "全部" else { return items }
-    return items.filter { $0.category.contains(c) || $0.tag.contains(c) }
+    var matched = items.filter { $0.category.contains(c) || $0.tag.contains(c) }
+    if matched.isEmpty {
+      // 传进来的是入口大类（剧集/电影/…）时，用语义映射兜底。
+      matched = items(forEntry: c)
+    }
+    return matched
   }
 
   var categories: [String] {

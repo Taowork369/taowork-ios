@@ -130,7 +130,8 @@ struct WallpaperView: View {
       .padding(.bottom, 32)
     }
     .background(theme.canvas.ignoresSafeArea())
-    .navigationTitle("壁纸")
+    // 大标题已自定义渲染，导航标题留空避免重复（返回按钮仍在）。
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .hidesFloatingChrome()
   }
