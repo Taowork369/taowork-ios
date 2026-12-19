@@ -38,6 +38,22 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
+      # 本地预检：用 swiftc 对每个 Swift 文件做语法解析，先把语法/括号/关键字错误
+      # 挡在完整构建之前。swiftc -parse 只做解析不链接，秒级完成，避免一遍过被低级错误打断。
+      - name: Preflight - Swift syntax parse
+        run: |
+          set -o pipefail
+          FAIL=0
+          while IFS= read -r f; do
+            if ! swiftc -parse "$f" 2>parse.err; then
+              echo "::error::Swift 语法错误: $f"
+              cat parse.err
+              FAIL=1
+            fi
+          done < <(find TaoWork -name '*.swift' -type f)
+          if [ "$FAIL" -ne 0 ]; then exit 1; fi
+          echo "预检通过：所有 Swift 文件语法解析成功"
+
       - name: Apply custom app icon
         run: |
           ruby -rjson -e '
@@ -59,6 +75,7 @@ jobs:
           xcodebuild -project TaoWork.xcodeproj -scheme TaoWork \
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath ./build \
             CODE_SIGNING_ALLOWED=NO \
             build | tee xcodebuild.log
           STATUS=${PIPESTATUS[0]}
@@ -71,9 +88,14 @@ jobs:
       - name: Locate built app
         id: app
         run: |
-          APP=$(find build -type d -name 'TaoWork.app' | head -1)
-          if [ -z "$APP" ]; then echo "::error::未找到 TaoWork.app"; exit 1; fi
+          APP=$(find . -type d -name 'TaoWork.app' -not -path './Payload/*' | head -1)
+          if [ -z "$APP" ]; then
+            echo "::error::未找到 TaoWork.app，当前目录树："
+            find build -maxdepth 5 -type d 2>/dev/null | head -40
+            exit 1
+          fi
           echo "path=$APP" >> "$GITHUB_OUTPUT"
+          echo "找到 app: $APP"
 
       - name: Package ad-hoc signed IPA
         run: |
