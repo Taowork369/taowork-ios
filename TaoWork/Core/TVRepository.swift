@@ -141,6 +141,33 @@ struct CachedConfig: Codable {
   let liveGroups: [LiveGroup]
   let parses: [VodParse]
   let sourceName: String
+  /// v3.1 新增：分开存两类直播来源，兼容旧缓存（缺字段则为空）。
+  let embeddedLiveGroups: [LiveGroup]?
+  let manualLiveGroups: [LiveGroup]?
+
+  enum CodingKeys: String, CodingKey {
+    case sites, liveGroups, parses, sourceName, embeddedLiveGroups, manualLiveGroups
+  }
+
+  init(sites: [MaccmsSite], liveGroups: [LiveGroup], parses: [VodParse],
+       sourceName: String, embeddedLiveGroups: [LiveGroup], manualLiveGroups: [LiveGroup]) {
+    self.sites = sites
+    self.liveGroups = liveGroups
+    self.parses = parses
+    self.sourceName = sourceName
+    self.embeddedLiveGroups = embeddedLiveGroups
+    self.manualLiveGroups = manualLiveGroups
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    sites = try c.decode([MaccmsSite].self, forKey: .sites)
+    liveGroups = try c.decode([LiveGroup].self, forKey: .liveGroups)
+    parses = try c.decode([VodParse].self, forKey: .parses)
+    sourceName = try c.decode(String.self, forKey: .sourceName)
+    embeddedLiveGroups = try c.decodeIfPresent([LiveGroup].self, forKey: .embeddedLiveGroups)
+    manualLiveGroups = try c.decodeIfPresent([LiveGroup].self, forKey: .manualLiveGroups)
+  }
 }
 
 /// 单集（maccms `vod_play_url` 中 `名称$地址` 的一段）。
@@ -191,7 +218,12 @@ final class TVRepository: ObservableObject {
   @Published private(set) var state: LoadState = .idle
   @Published private(set) var items: [VodItem] = []
   @Published private(set) var sites: [MaccmsSite] = []
+  /// 最终展示的直播分组 = 配置内嵌直播 + 手动 m3u 源解析，二者分开维护，互不覆盖。
   @Published private(set) var liveGroups: [LiveGroup] = []
+  /// 订阅配置 JSON 里 lives[] 内嵌的直播分组（刷新配置时更新，不影响手动源）。
+  private var embeddedLiveGroups: [LiveGroup] = []
+  /// 手动添加的 m3u/txt 直播源解析出的分组（loadLiveChannels 更新，不影响内嵌直播）。
+  private var manualLiveGroups: [LiveGroup] = []
   @Published private(set) var parses: [VodParse] = []
   @Published private(set) var sourceName: String = ""
 
@@ -225,6 +257,8 @@ final class TVRepository: ObservableObject {
   /// 强制刷新（下拉 / 用户主动）。不内置任何源：未导入时给出明确引导。
   func reload() {
     state = .loading
+    // 每次刷新都重新拉手动 m3u 直播源，避免刷新后频道消失 / 用上已删除的源。
+    loadLiveChannels { }
     let saved = savedSources()
     guard !saved.isEmpty else {
       // V2 产品原则：App 不内置任何资源，请自行导入你有权限访问的配置。
@@ -280,9 +314,19 @@ final class TVRepository: ObservableObject {
     if let data = defaults.data(forKey: configCacheKey),
        let dict = try? JSONDecoder().decode(CachedConfig.self, from: data) {
       sites = dict.sites
-      liveGroups = dict.liveGroups
       parses = dict.parses
       sourceName = dict.sourceName
+      if let embedded = dict.embeddedLiveGroups, let manual = dict.manualLiveGroups {
+        // 新缓存：分别恢复两类直播来源，秒显且刷新时互不覆盖。
+        embeddedLiveGroups = embedded
+        manualLiveGroups = manual
+        mergeLiveGroups()
+      } else {
+        // 旧缓存：只有合并后的 liveGroups，临时当作内嵌展示，下次刷新会重建。
+        liveGroups = dict.liveGroups
+        embeddedLiveGroups = dict.liveGroups
+        manualLiveGroups = []
+      }
       restored = true
     }
     if let data = defaults.data(forKey: itemsCacheKey),
@@ -295,7 +339,10 @@ final class TVRepository: ObservableObject {
 
   private func persistCache() {
     let defaults = UserDefaults.standard
-    let config = CachedConfig(sites: sites, liveGroups: liveGroups, parses: parses, sourceName: sourceName)
+    let config = CachedConfig(sites: sites, liveGroups: liveGroups, parses: parses,
+                              sourceName: sourceName,
+                              embeddedLiveGroups: embeddedLiveGroups,
+                              manualLiveGroups: manualLiveGroups)
     if let data = try? JSONEncoder().encode(config) { defaults.set(data, forKey: configCacheKey) }
     if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: itemsCacheKey) }
     defaults.set(Date().timeIntervalSince1970, forKey: cacheTimeKey)
@@ -309,6 +356,9 @@ final class TVRepository: ObservableObject {
     defaults.removeObject(forKey: cacheTimeKey)
     cache.removeAll()
     NetworkClient.shared.clearCache()
+    embeddedLiveGroups = []
+    manualLiveGroups = []
+    mergeLiveGroups()
   }
 
   // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
@@ -412,7 +462,8 @@ final class TVRepository: ObservableObject {
     var list = savedLiveSources()
     list.removeAll { $0.url == url }
     saveLiveSources(list)
-    if list.isEmpty { liveGroups = [] }
+    // 删除单个直播源后重新解析剩余手动源，保留配置内嵌直播。
+    loadLiveChannels { }
   }
 
   /// 批量删除点播源。
@@ -434,7 +485,6 @@ final class TVRepository: ObservableObject {
     var list = savedLiveSources()
     list.removeAll { urls.contains($0.url) }
     saveLiveSources(list)
-    if list.isEmpty { liveGroups = [] }
     loadLiveChannels { }
   }
 
@@ -500,10 +550,17 @@ final class TVRepository: ObservableObject {
     }
   }
 
-  /// 下载并解析所有已保存的 m3u 地址，合并进 liveGroups（保留配置内嵌的直播）。
+  /// 下载并解析所有已保存的 m3u 地址，只更新「手动源」部分，再统一合并展示。
+  /// 关键：不再读取/覆盖 liveGroups，避免刷新时把其他来源的直播抹掉。
   func loadLiveChannels(done: @escaping () -> Void) {
     let sources = savedLiveSources()
-    guard !sources.isEmpty else { done(); return }
+    guard !sources.isEmpty else {
+      // 没有手动源时也要清空旧的手动结果并合并，避免删除最后一个源后残留。
+      manualLiveGroups = []
+      mergeLiveGroups()
+      done()
+      return
+    }
     let group = DispatchGroup()
     let lock = NSLock()
     var merged: [LiveGroup] = []
@@ -514,28 +571,51 @@ final class TVRepository: ObservableObject {
         defer { group.leave() }
         guard let data,
               let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return }
-        let parsed = Self.parseM3UGroups(text, sourceName: source.name, sourceURL: source.url)
+        var parsed = Self.parseM3UGroups(text, sourceName: source.name, sourceURL: source.url)
+        // 单条 m3u8 直链：不是列表，解析不出频道时把该地址本身作为一个频道，避免"添加后消失"。
+        if parsed.isEmpty && Self.isSingleStreamURL(source.url) {
+          let ch = LiveChannel(name: source.name, urls: [source.url],
+                               sourceName: source.name, sourceURL: source.url)
+          parsed = [LiveGroup(name: source.name.isEmpty ? "直播" : source.name, channels: [ch])]
+        }
         lock.lock(); merged.append(contentsOf: parsed); lock.unlock()
       }
     }
     group.notify(queue: .main) { [weak self] in
-      guard let strongSelf = self, !merged.isEmpty else { done(); return }
-      // 合并同名分组：内嵌直播 + m3u 直播，频道去重。
-      var byName: [String: [LiveChannel]] = [:]
-      var order: [String] = []
-      for g in strongSelf.liveGroups + merged {
-        if byName[g.name] == nil { order.append(g.name); byName[g.name] = [] }
-        var seen = Set(byName[g.name]?.map { $0.id } ?? [])
-        for ch in g.channels where seen.insert(ch.id).inserted {
-          byName[g.name]?.append(ch)
-        }
-      }
-      strongSelf.liveGroups = order.compactMap { name in
-        guard let chs = byName[name], !chs.isEmpty else { return nil }
-        return LiveGroup(name: name, channels: chs)
-      }
+      guard let strongSelf = self else { done(); return }
+      strongSelf.manualLiveGroups = merged
+      strongSelf.mergeLiveGroups()
       strongSelf.persistCache()
       done()
+    }
+  }
+
+  /// 单条视频流直链（m3u8/mp4），不是 m3u 列表。
+  static func isSingleStreamURL(_ raw: String) -> Bool {
+    let e = extOf(raw).lowercased()
+    return e == "m3u8" || e == "mp4" || e == "m4v" || e == "mov"
+  }
+
+  private static func extOf(_ raw: String) -> String {
+    let path = raw.components(separatedBy: "?").first ?? raw
+    guard let dot = path.lastIndex(of: ".") else { return "" }
+    return String(path[path.index(after: dot)...])
+  }
+
+  /// 统一合并「配置内嵌直播 + 手动源直播」，同名分组归并、频道去重（对齐 V2 多线路）。
+  private func mergeLiveGroups() {
+    var byName: [String: [LiveChannel]] = [:]
+    var order: [String] = []
+    for g in embeddedLiveGroups + manualLiveGroups {
+      if byName[g.name] == nil { order.append(g.name); byName[g.name] = [] }
+      var seen = Set(byName[g.name]?.map { $0.id } ?? [])
+      for ch in g.channels where seen.insert(ch.id).inserted {
+        byName[g.name]?.append(ch)
+      }
+    }
+    liveGroups = order.compactMap { name in
+      guard let chs = byName[name], !chs.isEmpty else { return nil }
+      return LiveGroup(name: name, channels: chs)
     }
   }
 
@@ -561,7 +641,8 @@ final class TVRepository: ObservableObject {
       // 产品硬要求：不内置任何源。删空后清空内容与缓存，回到明确的引导态。
       items = []
       sites = []
-      liveGroups = []
+      embeddedLiveGroups = []
+      mergeLiveGroups()  // 保留手动 m3u 源直播
       parses = []
       sourceName = ""
       clearCache()
@@ -770,11 +851,13 @@ final class TVRepository: ObservableObject {
       var seenSite = Set<String>()
       strongSelf.sites = allSites.filter { seenSite.insert($0.api).inserted }
       var seenGroup = Set<String>()
-      strongSelf.liveGroups = allLives.filter { seenGroup.insert($0.name).inserted }
+      // 只更新配置内嵌直播，不覆盖手动 m3u 源；随后统一合并展示。
+      strongSelf.embeddedLiveGroups = allLives.filter { seenGroup.insert($0.name).inserted }
       var seenParse = Set<String>()
       strongSelf.parses = allParses.filter { seenParse.insert($0.id).inserted }
       for u in allLiveURLs { strongSelf.addLiveURL(u) }
       if !names.isEmpty { strongSelf.sourceName = names.joined(separator: " · ") }
+      strongSelf.mergeLiveGroups()
       strongSelf.persistCache()
       done()
     }
@@ -792,11 +875,13 @@ final class TVRepository: ObservableObject {
       let ok = !parsedSites.isEmpty || !parsedLives.isEmpty || !parsedLiveURLs.isEmpty
       DispatchQueue.main.async {
         if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
-        if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
+        // 只更新配置内嵌直播，不覆盖手动 m3u 源。
+        if !parsedLives.isEmpty { strongSelf.embeddedLiveGroups = parsedLives }
         if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
         if !sourceName.isEmpty { strongSelf.sourceName = sourceName }
         // V2 语义：配置里的 lives[].url 是 m3u 地址，存下来供直播页下载解析。
         for u in parsedLiveURLs { strongSelf.addLiveURL(u) }
+        strongSelf.mergeLiveGroups()
         if ok { strongSelf.persistCache() }
         done(ok)
       }

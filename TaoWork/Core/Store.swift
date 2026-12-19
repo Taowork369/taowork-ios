@@ -15,6 +15,9 @@ final class Store {
   }
   func setBool(_ value: Bool, _ key: String) { defaults.set(value, forKey: prefix + key) }
 
+  func double(_ key: String) -> Double? { defaults.object(forKey: prefix + key) as? Double }
+  func setDouble(_ value: Double, _ key: String) { defaults.set(value, forKey: prefix + key) }
+
   func json<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
     guard let data = defaults.data(forKey: prefix + key) else { return nil }
     return try? JSONDecoder().decode(type, from: data)

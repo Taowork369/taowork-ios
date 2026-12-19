@@ -80,7 +80,10 @@ enum ReportData {
     case "percent":
       return raw.isEmpty ? "" : (raw.hasSuffix("%") ? raw : raw + "%")
     default:
-      return raw
+      // v2 applySuffix：static 字段的 suffix（如 comps/fp/mopScan 的 %）必须自动补上。
+      // 之前遗漏导致这些字段复制出去没有 %，报数内容不对。
+      guard !raw.isEmpty, !field.suffix.isEmpty else { return raw }
+      return raw.hasSuffix(field.suffix) ? raw : raw + field.suffix
     }
   }
 
@@ -409,6 +412,143 @@ enum WorkLogic {
     return lines.joined(separator: "\n")
   }
 
+  /// 粘贴表格文本解析（对齐 v2 table_parser.parsePastedText 的核心能力）。
+  /// 每行：首列姓名，后续列含时间段（09:00-18:00 / 9点-18点 / 09:00~18:00）；
+  /// 首行若为日期表头（如 12/1 12/2）则按列取日期。
+  static func parsePastedTable(_ text: String, year: Int? = nil) -> [ShiftRecord] {
+    let normalized = normalizeTableText(text)
+    let lines = normalized.components(separatedBy: .newlines).filter {
+      !$0.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    guard !lines.isEmpty else { return [] }
+    let cal = Calendar.current
+    let y = year ?? cal.component(.year, from: Date())
+
+    // 时间段正则：H:MM - H:MM（支持 : . 、~ 至 到 和中文"点"）
+    var timeRegex: NSRegularExpression?
+    do {
+      timeRegex = try NSRegularExpression(
+        pattern: #"(\d{1,2})\s*[:.:点]\s*(\d{1,2})?\s*[-~至到—]\s*(\d{1,2})\s*[:.:点]\s*(\d{1,2})?"#)
+    } catch { return [] }
+    guard let regex = timeRegex else { return [] }
+
+    // 日期表头：从首行提取所有 月/日 或 月.日
+    var columnDates: [Date?] = []
+    if let first = lines.first, extractDates(first, year: y).count >= 1 {
+      columnDates = extractDates(first, year: y)
+    }
+
+    var result: [ShiftRecord] = []
+    for (li, line) in lines.enumerated() {
+      if li == 0 && !columnDates.isEmpty { continue }  // 跳过表头行
+      let cols = splitColumns(line)
+      guard let firstCol = cols.first else { continue }
+      let name = firstCol.trimmingCharacters(in: .whitespaces)
+      // 跳过噪声行（姓名/合计/出勤等）
+      if name.isEmpty || isNoiseName(name) { continue }
+      var colIdx = 0
+      for cell in cols.dropFirst() {
+        let range = NSRange(cell.startIndex..., in: cell)
+        let matches = regex.matches(in: cell, range: range)
+        for m in matches {
+          guard let g1 = Range(m.range(at: 1), in: cell),
+                let g3 = Range(m.range(at: 3), in: cell) else { continue }
+          let sh = Int(cell[g1]) ?? 0
+          let eh = Int(cell[g3]) ?? 0
+          let sm = m.range(at: 2).location != NSNotFound ? (Int(cell[Range(m.range(at: 2), in: cell)!]) ?? 0) : 0
+          let em = m.range(at: 4).location != NSNotFound ? (Int(cell[Range(m.range(at: 4), in: cell)!]) ?? 0) : 0
+          guard sh <= 24, eh <= 24, sm <= 59, em <= 59 else { continue }
+          let startMin = sh * 60 + sm
+          var endMin = eh * 60 + em
+          if endMin <= startMin { endMin += 1440 }
+          let date: Date
+          if colIdx < columnDates.count, let d = columnDates[colIdx] {
+            date = d
+          } else {
+            date = Date()
+          }
+          let recorded = max(0, endMin - startMin)
+          result.append(ShiftRecord(name: name, date: date,
+                                    startMinutes: startMin % 1440, endMinutes: endMin % 1440,
+                                    recordedMinutes: recorded))
+        }
+        colIdx += 1
+      }
+    }
+    return result
+  }
+
+  /// 全角转半角 + 统一分隔符。
+  private static func normalizeTableText(_ text: String) -> String {
+    var out = ""
+    for scalar in text.unicodeScalars {
+      let v = scalar.value
+      if v >= 0xFF01 && v <= 0xFF5E {
+        out.unicodeScalars.append(UnicodeScalar(v - 0xFEE0)!)
+      } else if v == 0x3000 {
+        out.append(" ")
+      } else {
+        out.unicodeScalars.append(scalar)
+      }
+    }
+    return out.replacingOccurrences(of: "：", with: ":")
+      .replacingOccurrences(of: "～", with: "~")
+      .replacingOccurrences(of: "—", with: "-")
+  }
+
+  /// 按 Tab 或连续 2+ 空格分列。
+  private static func splitColumns(_ line: String) -> [String] {
+    let trimmed = line.trimmingCharacters(in: .whitespaces)
+    if trimmed.contains("\t") {
+      return trimmed.components(separatedBy: "\t").map {
+        $0.trimmingCharacters(in: .whitespaces)
+      }.filter { !$0.isEmpty }
+    }
+    var parts: [String] = []
+    var current = ""
+    var spaceRun = 0
+    for ch in trimmed {
+      if ch == " " {
+        spaceRun += 1
+        if spaceRun >= 2 {
+          if !current.isEmpty { parts.append(current); current = "" }
+        } else {
+          current.append(ch)
+        }
+      } else {
+        spaceRun = 0
+        current.append(ch)
+      }
+    }
+    if !current.isEmpty { parts.append(current) }
+    return parts
+  }
+
+  /// 从一行提取日期（M/D 或 M.D），返回与列对齐的数组。
+  private static func extractDates(_ line: String, year: Int) -> [Date?] {
+    var regex: NSRegularExpression?
+    do { regex = try NSRegularExpression(pattern: #"(\d{1,2})\s*[/.\-]\s*(\d{1,2})"#) }
+    catch { return [] }
+    guard let r = regex else { return [] }
+    var out: [Date?] = []
+    let range = NSRange(line.startIndex..., in: line)
+    for m in r.matches(in: line, range: range) {
+      guard let g1 = Range(m.range(at: 1), in: line), let g2 = Range(m.range(at: 2), in: line),
+            let mo = Int(line[g1]), let d = Int(line[g2]),
+            mo >= 1, mo <= 12, d >= 1, d <= 31 else { continue }
+      var comps = DateComponents(); comps.year = year; comps.month = mo; comps.day = d
+      out.append(Calendar.current.date(from: comps))
+    }
+    return out
+  }
+
+  private static func isNoiseName(_ name: String) -> Bool {
+    let noise = ["姓名", "员工", "店员", "合计", "总计", "出勤", "备注", "岗位", "工号", "日期",
+                 "排班表", "人员", "序号", "班次", "时间", "小计", "店长", "主管", "星期",
+                 "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    return noise.contains(name) || name.count > 12
+  }
+
   /// CSV 导出（对齐 v2 exportCsv）。
   static func exportCSV(_ shifts: [ShiftRecord]) -> String {
     var lines = ["日期,姓名,角色,开始,结束,记录工时,有效工时,休息"]
@@ -453,6 +593,7 @@ final class WorkStore: ObservableObject {
     reportHistory = Store.shared.json([ReportEntry].self, historyKey) ?? []
     reportDrafts = Store.shared.json([ReportEntry].self, draftsKey) ?? []
     templates = Store.shared.json([WorkLogic.Template].self, templatesKey) ?? []
+    if let t = Store.shared.double(reportSaveTimeKey) { saveReportAt = Date(timeIntervalSince1970: t) }
   }
 
   func addShift(_ s: ShiftRecord) {
@@ -474,6 +615,18 @@ final class WorkStore: ObservableObject {
     storeName = store
     Store.shared.setJSON(values, reportKey)
     Store.shared.setString(store, storeKey)
+    saveReportAt = Date()
+  }
+
+  /// 自动暂存时间（对齐 v2 _lastSavedAt，概览卡显示"已自动保存 HH:mm"）。
+  @Published var saveReportAt: Date? {
+    didSet { if let d = saveReportAt { Store.shared.setDouble(d.timeIntervalSince1970, reportSaveTimeKey) } }
+  }
+  private let reportSaveTimeKey = "work_report_save_time"
+
+  /// 自动暂存：编辑后立即落盘，切后台/重启不丢（对齐 v2 _scheduleAutoSave）。
+  func autosave(values: [String: String], store: String) {
+    saveReport(values: values, store: store)
   }
 
   // MARK: - 报数历史 / 草稿 / 自定义类目
@@ -528,6 +681,57 @@ final class WorkStore: ObservableObject {
   func deleteTemplates(at offsets: IndexSet) {
     templates.remove(atOffsets: offsets)
     Store.shared.setJSON(templates, templatesKey)
+  }
+
+  /// 编辑班次（对齐 v2 _editShift）。
+  func updateShift(_ s: ShiftRecord) {
+    if let idx = shifts.firstIndex(where: { $0.id == s.id }) {
+      shifts[idx] = s
+      Store.shared.setJSON(shifts, shiftsKey)
+    }
+  }
+
+  /// 重命名员工：同步该人所有班次 + 时薪键（对齐 v2 _renamePerson）。
+  func renamePerson(from old: String, to new: String) {
+    let trimmed = new.trimmingCharacters(in: .whitespaces)
+    guard !trimmed.isEmpty, trimmed != old else { return }
+    var updated = shifts
+    for i in updated.indices where updated[i].name == old {
+      updated[i].name = trimmed
+    }
+    shifts = updated
+    Store.shared.setJSON(shifts, shiftsKey)
+    if let wage = wages[old] {
+      var w = wages
+      w.removeValue(forKey: old)
+      w[trimmed] = wage
+      wages = w
+      Store.shared.setJSON(w, wagesKey)
+    }
+  }
+
+  /// 合并导入班次：新记录分配唯一 id，同人同天同时间段去重（对齐 v2 _mergeImported）。
+  func importShifts(_ incoming: [ShiftRecord]) -> (added: Int, merged: Int) {
+    var list = shifts
+    var added = 0, merged = 0
+    for var s in incoming {
+      if let idx = list.firstIndex(where: { existing in
+        existing.name == s.name && WorkLogic.dateKey(existing.date) == WorkLogic.dateKey(s.date)
+          && existing.startMinutes == s.startMinutes && existing.endMinutes == s.endMinutes
+      }) {
+        // 已存在：合并（保留较完整的记录工时）。
+        if s.recordedMinutes == 0 { s.recordedMinutes = list[idx].recordedMinutes }
+        list[idx] = s
+        merged += 1
+      } else {
+        s.id = UUID().uuidString
+        list.append(s)
+        added += 1
+      }
+    }
+    shifts = list
+    Store.shared.setJSON(shifts, shiftsKey)
+    return (added, merged)
   }
 
   /// 按人汇总：有效工时、加权工资。

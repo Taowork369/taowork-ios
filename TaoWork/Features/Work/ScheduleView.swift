@@ -16,8 +16,17 @@ struct ScheduleView: View {
   @State private var showAdd = false
   @State private var showTemplates = false
   @State private var showExport = false
+  @State private var showPaste = false
+  @State private var showOCR = false
   @State private var periodOffset = 0  // 0 本期，-1 上期，1 下期
   @State private var conflictMessage: String?
+  @State private var editingShift: ShiftRecord?
+  @State private var renamingPerson: String?
+  @State private var renameText = ""
+  @State private var toast: String = ""
+
+  @State private var periodMode: PeriodMode = .halfMonth
+  enum PeriodMode: String { case halfMonth = "半月", month = "自然月" }
 
   private let roles = ["", "SM", "BA", "SS"]
 
@@ -36,9 +45,38 @@ struct ScheduleView: View {
     .navigationTitle("工时")
     .navigationBarTitleDisplayMode(.inline)
     .hidesFloatingChrome()
+    .overlay(alignment: .bottom) {
+      if !toast.isEmpty {
+        Text(toast)
+          .font(.system(size: DesignToken.Typography.footnote, weight: .medium))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 16).padding(.vertical, 10)
+          .background(Color.black.opacity(0.78))
+          .cornerRadius(20).padding(.bottom, 24)
+          .allowsHitTesting(false)
+      }
+    }
     .sheet(isPresented: $showAdd) { addSheet }
     .sheet(isPresented: $showTemplates) { templatesSheet }
     .sheet(isPresented: $showExport) { exportSheet }
+    .sheet(isPresented: $showPaste) { pasteSheet }
+    .sheet(isPresented: $showOCR) { OCRSheet { text in
+      importParsedText(text)
+    } }
+    .sheet(item: $editingShift) { shift in editSheet(shift) }
+    .alert("重命名员工", isPresented: Binding(
+      get: { renamingPerson != nil },
+      set: { if !$0 { renamingPerson = nil } }
+    )) {
+      TextField("新姓名", text: $renameText)
+      Button("取消", role: .cancel) { renamingPerson = nil }
+      Button("保存") {
+        if let old = renamingPerson { work.renamePerson(from: old, to: renameText) }
+        renamingPerson = nil
+      }
+    } message: {
+      Text("将同步更新该员工所有班次与时薪设置")
+    }
     .alert("班次冲突", isPresented: Binding(
       get: { conflictMessage != nil },
       set: { if !$0 { conflictMessage = nil } }
@@ -57,11 +95,27 @@ struct ScheduleView: View {
         .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
         .foregroundStyle(theme.primaryText)
       Spacer()
+      Button { showPaste = true } label: {
+        Image(systemName: "doc.text")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(theme.accent)
+          .frame(width: 34, height: DesignToken.Layout.minTouchTarget)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("粘贴表格导入")
+      Button { showOCR = true } label: {
+        Image(systemName: "camera.viewfinder")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(theme.accent)
+          .frame(width: 34, height: DesignToken.Layout.minTouchTarget)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("文档识别")
       Button { showExport = true } label: {
         Image(systemName: "square.and.arrow.up")
           .font(.system(size: 18, weight: .semibold))
           .foregroundStyle(theme.accent)
-          .frame(width: 40, height: DesignToken.Layout.minTouchTarget)
+          .frame(width: 34, height: DesignToken.Layout.minTouchTarget)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("导出")
@@ -105,18 +159,26 @@ struct ScheduleView: View {
   }
 
   private var periodBar: some View {
-    HStack {
+    HStack(spacing: 8) {
       Button { periodOffset -= 1 } label: {
         Image(systemName: "chevron.left").foregroundStyle(theme.secondaryText)
-      }.frame(width: 44, height: 40)
+      }.frame(width: 40, height: 40)
       Spacer()
-      Text(periodTitle)
-        .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
-        .foregroundStyle(theme.primaryText)
+      VStack(spacing: 2) {
+        Text(periodTitle)
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
+          .foregroundStyle(theme.primaryText)
+        Button { periodMode = (periodMode == .halfMonth) ? .month : .halfMonth } label: {
+          Text(periodMode == .halfMonth ? "半月视图 · 切换" : "自然月 · 切换")
+            .font(.system(size: 9))
+            .foregroundStyle(theme.accent)
+        }
+        .buttonStyle(.plain)
+      }
       Spacer()
       Button { periodOffset += 1 } label: {
         Image(systemName: "chevron.right").foregroundStyle(theme.secondaryText)
-      }.frame(width: 44, height: 40)
+      }.frame(width: 40, height: 40)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
     .appearIn(delay: 0.04)
@@ -125,8 +187,15 @@ struct ScheduleView: View {
   private func isInPeriod(_ shift: ShiftRecord) -> Bool {
     let cal = Calendar.current
     let base = currentPeriod
-    return cal.component(.year, from: shift.date) == cal.component(.year, from: base)
+    let sameMonth = cal.component(.year, from: shift.date) == cal.component(.year, from: base)
       && cal.component(.month, from: shift.date) == cal.component(.month, from: base)
+    guard sameMonth else { return false }
+    if periodMode == .month { return true }
+    // 半月：按 shift 的半月分段与当前基准（offset=0 取"今天所在半月"）比较。
+    let shiftHalf = cal.component(.day, from: shift.date) >= 16 ? 1 : 0
+    let anchor = periodOffset == 0 ? Date() : base
+    let anchorHalf = cal.component(.day, from: anchor) >= 16 ? 1 : 0
+    return shiftHalf == anchorHalf
   }
 
   private var periodShifts: [ShiftRecord] { work.shifts.filter { isInPeriod($0) } }
@@ -195,6 +264,15 @@ struct ScheduleView: View {
         Text(person)
           .font(.system(size: DesignToken.Typography.body, weight: .medium))
           .foregroundStyle(theme.primaryText)
+        Button {
+          renamingPerson = person
+          renameText = person
+        } label: {
+          Image(systemName: "pencil")
+            .font(.system(size: 11))
+            .foregroundStyle(theme.tertiaryText)
+        }
+        .buttonStyle(.plain)
         Spacer()
         Text("\(WorkMath.hoursText(s.minutes)) · 休 \(WorkMath.hoursText(s.rest))")
           .font(.system(size: DesignToken.Typography.footnote))
@@ -246,27 +324,36 @@ struct ScheduleView: View {
 
   private func shiftRow(_ shift: ShiftRecord) -> some View {
     HStack(spacing: 10) {
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 6) {
-          if !shift.role.isEmpty {
-            Text(shift.role)
-              .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 5).padding(.vertical, 2)
-              .background(Capsule().fill(roleColor(shift.role)))
+      Button { editingShift = shift } label: {
+        HStack(spacing: 10) {
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              if !shift.role.isEmpty {
+                Text(shift.role)
+                  .font(.system(size: 9, weight: .bold))
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 5).padding(.vertical, 2)
+                  .background(Capsule().fill(roleColor(shift.role)))
+              }
+              Text(shift.name)
+                .font(.system(size: DesignToken.Typography.body, weight: .medium))
+                .foregroundStyle(theme.primaryText)
+            }
+            Text("\(shortDate(shift.date)) \(WorkMath.timeText(shift.startMinutes))–\(WorkMath.timeText(shift.endMinutes)) · 记 \(shift.recordedMinutes)分 · 休 \(shift.restMinutes)分")
+              .font(.system(size: DesignToken.Typography.caption))
+              .foregroundStyle(theme.tertiaryText)
           }
-          Text(shift.name)
-            .font(.system(size: DesignToken.Typography.body, weight: .medium))
-            .foregroundStyle(theme.primaryText)
+          Spacer()
+          Text(WorkMath.hoursText(shift.effectiveMinutes))
+            .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
+            .foregroundStyle(theme.accent)
         }
-        Text("\(WorkMath.timeText(shift.startMinutes))–\(WorkMath.timeText(shift.endMinutes)) · 记 \(shift.recordedMinutes)分 · 休 \(shift.restMinutes)分")
-          .font(.system(size: DesignToken.Typography.caption))
-          .foregroundStyle(theme.tertiaryText)
       }
-      Spacer()
-      Text(WorkMath.hoursText(shift.effectiveMinutes))
-        .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
-        .foregroundStyle(theme.accent)
+      .buttonStyle(.plain)
+      .contextMenu {
+        Button("编辑班次") { editingShift = shift }
+        Button("重命名 \(shift.name)") { renamingPerson = shift.name; renameText = shift.name }
+      }
       Button { work.removeShift(shift.id) } label: {
         Image(systemName: "trash")
           .font(.system(size: 15, weight: .semibold))
@@ -278,6 +365,11 @@ struct ScheduleView: View {
       .accessibilityLabel("删除班次")
     }
     .frame(minHeight: DesignToken.Layout.minTouchTarget)
+  }
+
+  private func shortDate(_ d: Date) -> String {
+    let f = DateFormatter(); f.dateFormat = "MM-dd"
+    return f.string(from: d)
   }
 
   private func roleColor(_ role: String) -> Color {
@@ -403,18 +495,20 @@ struct ScheduleView: View {
           .font(.system(size: DesignToken.Typography.footnote))
           .foregroundStyle(theme.secondaryText)
         Button {
-          UIPasteboard.general.string = WorkLogic.exportText(work.shifts)
+          UIPasteboard.general.string = WorkLogic.exportText(periodShifts)
+          showToast("已复制本周排班文本")
         } label: {
-          Label("复制文本汇总", systemImage: "doc.on.doc")
+          Label("复制本周排班（可发店长群）", systemImage: "doc.on.doc")
             .frame(maxWidth: .infinity)
             .padding().background(theme.secondaryFill)
             .cornerRadius(DesignToken.Radius.standard)
             .foregroundStyle(theme.primaryText)
         }.buttonStyle(.plain)
         Button {
-          UIPasteboard.general.string = WorkLogic.exportCSV(work.shifts)
+          UIPasteboard.general.string = WorkLogic.exportCSV(periodShifts)
+          showToast("已复制 CSV 排班表")
         } label: {
-          Label("复制 CSV（可粘贴到表格）", systemImage: "tablecells")
+          Label("复制 CSV（可粘贴到表格软件）", systemImage: "tablecells")
             .frame(maxWidth: .infinity)
             .padding().background(theme.secondaryFill)
             .cornerRadius(DesignToken.Radius.standard)
@@ -430,5 +524,117 @@ struct ScheduleView: View {
       }
     }
     .navigationViewStyle(.stack)
+  }
+
+  // MARK: - 粘贴表格导入
+  @State private var pasteText = ""
+  private var pasteSheet: some View {
+    NavigationView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("从表格复制后粘贴，列之间用 Tab 或多个空格分隔；首行为日期表头（如 12/1 12/2）")
+          .font(.system(size: DesignToken.Typography.footnote))
+          .foregroundStyle(theme.secondaryText)
+        TextEditor(text: $pasteText)
+          .font(.system(size: 14))
+          .frame(minHeight: 220)
+          .padding(8)
+          .background(theme.secondaryFill)
+          .cornerRadius(DesignToken.Radius.standard)
+          .autocapitalization(.none)
+          .disableAutocorrection(true)
+        Spacer()
+      }
+      .padding(DesignToken.Layout.contentInset)
+      .navigationTitle("粘贴表格")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { showPaste = false } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("导入") {
+            importParsedText(pasteText)
+            showPaste = false
+          }
+          .disabled(pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+    }
+    .navigationViewStyle(.stack)
+  }
+
+  private func importParsedText(_ text: String) {
+    let year = Calendar.current.component(.year, from: Date())
+    let parsed = WorkLogic.parsePastedTable(text, year: year)
+    guard !parsed.isEmpty else {
+      showToast("未识别到班次，请检查格式")
+      return
+    }
+    let result = work.importShifts(parsed)
+    showToast("已导入 \(result.added) 条，合并重复 \(result.merged) 条")
+  }
+
+  private func showToast(_ msg: String) {
+    toast = msg
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) { toast = "" }
+  }
+
+  // MARK: - 编辑班次
+  private func editSheet(_ shift: ShiftRecord) -> some View {
+    EditShiftSheet(shift: shift, roles: roles, theme: theme) { updated in
+      // 编辑冲突检测（排除自身）
+      let conflicts = WorkLogic.conflicts(for: updated, in: work.shifts, excludeId: updated.id)
+      if !conflicts.isEmpty {
+        conflictMessage = conflicts.map { $0.message }.joined(separator: "\n")
+      } else {
+        work.updateShift(updated)
+        editingShift = nil
+        showToast("班次已更新")
+      }
+    } onCancel: { editingShift = nil }
+  }
+}
+
+/// 编辑班次弹层（自持输入状态，避免主视图状态污染）。
+private struct EditShiftSheet: View {
+  @State var shift: ShiftRecord
+  let roles: [String]
+  let theme: AppTheme
+  let onSave: (ShiftRecord) -> Void
+  let onCancel: () -> Void
+
+  var body: some View {
+    NavigationView {
+      Form {
+        Section("班次") {
+          TextField("姓名", text: $shift.name)
+          Picker("角色", selection: $shift.role) {
+            ForEach(roles, id: \.self) { r in Text(r.isEmpty ? "无" : r).tag(r) }
+          }
+          DatePicker("日期", selection: $shift.date, displayedComponents: .date)
+          TextField("开始 09:00", text: Binding(
+            get: { WorkMath.timeText(shift.startMinutes) },
+            set: { if let m = WorkMath.toMinutes($0) { shift.startMinutes = m } }
+          )).keyboardType(.numbersAndPunctuation)
+          TextField("结束 18:00", text: Binding(
+            get: { WorkMath.timeText(shift.endMinutes) },
+            set: { if let m = WorkMath.toMinutes($0) { shift.endMinutes = m } }
+          )).keyboardType(.numbersAndPunctuation)
+          TextField("记录工时（分钟）", text: Binding(
+            get: { String(shift.recordedMinutes) },
+            set: { shift.recordedMinutes = Int($0.trimmingCharacters(in: .whitespaces)) ?? 0 }
+          )).keyboardType(.numberPad)
+        }
+      }
+      .navigationTitle("编辑班次")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消", action: onCancel) }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") { onSave(shift) }
+            .disabled(shift.name.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+      }
+    }
+    .navigationViewStyle(.stack)
+    .environmentObject(theme)
   }
 }
