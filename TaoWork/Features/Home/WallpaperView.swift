@@ -132,5 +132,6 @@ struct WallpaperView: View {
     .background(theme.canvas.ignoresSafeArea())
     .navigationTitle("壁纸")
     .navigationBarTitleDisplayMode(.inline)
+    .hidesFloatingChrome()
   }
 }

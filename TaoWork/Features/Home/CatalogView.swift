@@ -41,6 +41,7 @@ struct CatalogView: View {
       tv.loadIfNeeded()
       selectedChip = (category == "全部" || category.isEmpty) ? "全部" : category
     }
+    .hidesFloatingChrome()
   }
 
   // MARK: - 大标题

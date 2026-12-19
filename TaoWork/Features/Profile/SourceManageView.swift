@@ -25,6 +25,7 @@ struct SourceManageView: View {
     .background(theme.canvas.ignoresSafeArea())
     .navigationTitle("订阅源")
     .navigationBarTitleDisplayMode(.inline)
+    .hidesFloatingChrome()
   }
 
   // MARK: - 顶部说明

@@ -54,6 +54,7 @@ struct LiveView: View {
       SystemPlayer(url: item.url, title: item.url.lastPathComponent, onClose: nil)
         .ignoresSafeArea()
     }
+    .hidesFloatingChrome()
   }
 
   // MARK: - 分组横向 tab

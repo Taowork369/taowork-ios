@@ -22,24 +22,28 @@ struct ContentView: View {
       }
       .tabViewStyle(.page(indexDisplayMode: .never))
 
-      // 紧凑态只在首页（selection==0）且滚动触发时出现。
-      if chrome.dockCompact && selection == 0 {
-        CompactDock(
-          onHome: { selection = 0 },
-          onSearch: { selection = 2 }
-        )
-        .padding(.horizontal, DesignToken.Layout.dockMargin)
-        .padding(.bottom, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else {
-        VStack(spacing: 8) {
-          MiniPlayer()
-          GlassDock(selection: $selection, titles: titles, symbols: symbols, isDark: theme.isDark)
-            .frame(height: DesignToken.Layout.dockHeight)
+      // 二级页 push 后隐藏全部悬浮 chrome：二级页有自己的返回按钮，
+      // mini player 是占位，浮在二级页只会遮挡底部按钮操作。
+      if !chrome.chromeHidden {
+        // 紧凑态只在首页（selection==0）且滚动触发时出现。
+        if chrome.dockCompact && selection == 0 {
+          CompactDock(
+            onHome: { selection = 0 },
+            onSearch: { selection = 2 }
+          )
+          .padding(.horizontal, DesignToken.Layout.dockMargin)
+          .padding(.bottom, 8)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+          VStack(spacing: 8) {
+            MiniPlayer()
+            GlassDock(selection: $selection, titles: titles, symbols: symbols, isDark: theme.isDark)
+              .frame(height: DesignToken.Layout.dockHeight)
+          }
+          .padding(.horizontal, DesignToken.Layout.dockMargin)
+          .padding(.bottom, 8)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .padding(.horizontal, DesignToken.Layout.dockMargin)
-        .padding(.bottom, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
     .background(theme.canvas.ignoresSafeArea())
@@ -48,6 +52,8 @@ struct ContentView: View {
       if selection != 0 && chrome.dockCompact {
         chrome.dockCompact = false
       }
+      // 切 tab 时清掉二级页计数，防止 pop 动画期间 chrome 状态残留。
+      chrome.resetDetail()
     }
   }
 }

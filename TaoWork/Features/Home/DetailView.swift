@@ -42,6 +42,7 @@ struct DetailView: View {
     .navigationTitle("详情")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear(perform: load)
+    .hidesFloatingChrome()
     .fullScreenCover(item: $playURL) { target in
       SystemPlayer(url: target.url, title: target.url.lastPathComponent, onClose: nil)
         .ignoresSafeArea()
