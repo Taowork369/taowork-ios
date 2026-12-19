@@ -52,11 +52,15 @@ class _TvPageState extends State<TvPage> {
             Expanded(
               child: IndexedStack(
                 index: const <String>['vod', 'live', 'source', 'sub'].indexOf(_section),
-                children: const <Widget>[
-                  VodPage(),
-                  LivePage(),
-                  _SourcePage(),
-                  SubscriptionPage(),
+                children: <Widget>[
+                  const VodPage(),
+                  const LivePage(),
+                  const _SourcePage(),
+                  SubscriptionPage(
+                    onImported: (bool hasVodSources) => setState(() {
+                      _section = hasVodSources ? 'vod' : 'live';
+                    }),
+                  ),
                 ],
               ),
             ),

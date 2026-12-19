@@ -30,14 +30,34 @@ class _VodPageState extends State<VodPage> {
   @override
   void initState() {
     super.initState();
+    Subscription.revision.addListener(_onSourcesChanged);
     _sites = Subscription.loadSites();
     if (_sites.isNotEmpty) _loadHome();
   }
 
   @override
   void dispose() {
+    Subscription.revision.removeListener(_onSourcesChanged);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  /// 订阅导入成功后立即重建站点列表并拉首屏，不再停留在「还没有点播源」。
+  void _onSourcesChanged() {
+    if (!mounted) return;
+    setState(() {
+      _sites = Subscription.loadSites();
+      _siteIndex = 0;
+      _home = null;
+      _items = <VodItem>[];
+      _error = null;
+      _searching = false;
+      _searchResults = <VodItem>[];
+      _searchCtrl.clear();
+      _page = 1;
+      _pageCount = 1;
+    });
+    if (_sites.isNotEmpty) _loadHome();
   }
 
   MaccmsSite? get _site => _sites.isEmpty ? null : _sites[_siteIndex.clamp(0, _sites.length - 1)];

@@ -413,7 +413,6 @@ class _ProfilePageState extends State<ProfilePage> {
                   style: TextStyle(
                     fontSize: 12,
                     height: 1.4,
-                    fontFamily: 'monospace',
                     color: AppTokens.primaryText(context),
                   ),
                 ),
@@ -465,8 +464,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.4,
-                      fontFamily: 'monospace',
-                      color: AppTokens.primaryText(context),
+                        color: AppTokens.primaryText(context),
                     ),
                   ),
                 ),
@@ -489,7 +487,6 @@ class _ProfilePageState extends State<ProfilePage> {
                   style: TextStyle(
                     fontSize: 11,
                     height: 1.5,
-                    fontFamily: 'monospace',
                     color: secondary,
                   ),
                 ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -59,6 +60,24 @@ class NativeService {
       return ok ?? false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  /// 用 iOS 原生 NSString 解码中文网页/采集接口字节（GBK/GB18030/Big5 等）。
+  /// Dart 的 dart:convert 不带 GBK 表，强行按 UTF-8 解会出现乱码。
+  static Future<String?> decodeText(
+    Uint8List bytes, {
+    String? charset,
+  }) async {
+    try {
+      return await _channel.invokeMethod<String>('decodeText', <String, Object?>{
+        'bytes': bytes,
+        'charset': charset,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

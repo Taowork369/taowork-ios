@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import '../../core/storage.dart';
 import 'maccms.dart';
 
@@ -46,29 +48,45 @@ class Subscription {
   static const String _keyChannels = 'tv_live_channels';
   static const String _keyName = 'tv_subscription_name';
 
-  /// 解析配置 JSON 文本。
+  /// 订阅内容版本号。导入成功后 +1，点播/直播页监听它重新读取，
+  /// 修复「在订阅页导入后切回点播仍显示未导入」的假死问题。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// 解析配置 JSON 文本：支持完整 tvbox 配置、站点数组、单个 maccms 接口。
   static SubscriptionResult parse(String raw) {
-    final dynamic decoded = jsonDecode(raw);
-    if (decoded is! Map) throw const FormatException('配置不是 JSON 对象');
+    final String text = raw.trim().startsWith('\uFEFF') ? raw.trim().substring(1) : raw.trim();
+    final dynamic decoded = jsonDecode(text);
 
     final List<MaccmsSite> sites = <MaccmsSite>[];
-    final List<dynamic> rawSites = decoded['sites'] is List ? decoded['sites'] as List : <dynamic>[];
+    List<dynamic> rawSites = <dynamic>[];
+    List<dynamic> lives = <dynamic>[];
+
+    if (decoded is List) {
+      rawSites = decoded;
+    } else if (decoded is Map) {
+      rawSites = decoded['sites'] is List ? decoded['sites'] as List : <dynamic>[];
+      lives = decoded['lives'] is List ? decoded['lives'] as List : <dynamic>[];
+    } else {
+      throw const FormatException('配置不是 JSON 对象或数组');
+    }
+
     for (final dynamic e in rawSites) {
       if (e is! Map) continue;
       final Map<String, dynamic> m = Map<String, dynamic>.from(e);
-      final int type = (m['type'] is num) ? (m['type'] as num).toInt() : -1;
+      final int type = _toInt(m['type']);
       if (type != 0 && type != 1) continue;
       final String api = (m['api'] ?? '').toString().trim();
-      if (!api.startsWith('http')) continue;
+      if (!api.toLowerCase().startsWith('http')) continue;
       sites.add(MaccmsSite.fromJson(m));
     }
 
     final List<String> liveUrls = <String>[];
-    final List<dynamic> lives = decoded['lives'] is List ? decoded['lives'] as List : <dynamic>[];
     for (final dynamic e in lives) {
       if (e is! Map) continue;
       final String url = (e['url'] ?? '').toString().trim();
-      if (url.startsWith('http') && (url.contains('.m3u') || url.contains('.txt'))) {
+      final String lower = url.toLowerCase();
+      if (lower.startsWith('http') &&
+          (lower.contains('.m3u') || lower.contains('.txt'))) {
         liveUrls.add(url);
       }
     }
@@ -77,6 +95,31 @@ class Subscription {
       sites: sites,
       liveUrls: liveUrls,
       siteCount: rawSites.length,
+    );
+  }
+
+  static int _toInt(Object? value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? -1;
+    return -1;
+  }
+
+  /// 把单个 maccms 接口地址包装成可用站点（用户常把「接口」而不是配置文件粘进来）。
+  static MaccmsSite? siteFromApiUrl(String input, {String? name}) {
+    final String url = input.trim();
+    final Uri? uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme || !url.toLowerCase().startsWith('http')) {
+      return null;
+    }
+    final String lower = url.toLowerCase();
+    final int type =
+        (lower.contains('/at/xml/') || lower.endsWith('.xml')) ? 0 : 1;
+    return MaccmsSite(
+      key: '${uri.host}${uri.path}',
+      name: (name ?? '').trim().isEmpty ? uri.host : name!.trim(),
+      api: url,
+      type: type,
+      searchable: true,
     );
   }
 
@@ -142,6 +185,8 @@ class Subscription {
     await saveLiveUrls(result.liveUrls);
     if (channels != null) await saveChannels(channels);
     if (name.isNotEmpty) await setName(name);
+    // 通知所有 TV 子页刷新，避免 IndexedStack 里已构建的页面仍是旧状态。
+    revision.value++;
   }
 
   /// 从 M3U 文本解析直播频道（复用通用规则，命名按 #EXTINF + group-title）。

@@ -129,6 +129,21 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
           themeMode: theme.materialThemeMode,
           theme: theme.buildTheme(),
           darkTheme: theme.buildTheme(),
+          // 全 App 统一中文 fallback：即使个别 Text 显式设了字号/字重，
+          // 未指定的 fontFamilyFallback 也会从这里继承，杜绝中文乱码/豆腐块。
+          builder: (BuildContext context, Widget? child) => DefaultTextStyle(
+            style: const TextStyle(
+              fontFamilyFallback: <String>[
+                'PingFang SC',
+                'Hiragino Sans GB',
+                'Heiti SC',
+                'Microsoft YaHei',
+                'Noto Sans CJK SC',
+                'Apple Color Emoji',
+              ],
+            ),
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: Builder(
             builder: (BuildContext context) {
               final keyboardVisible =

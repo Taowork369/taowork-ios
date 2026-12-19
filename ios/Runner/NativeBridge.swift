@@ -46,6 +46,8 @@ final class NativeBridge: NSObject, FlutterPlugin {
     case "isWeComInstalled":
       let ok = UIApplication.shared.canOpenURL(URL(string: "wxwork://")!)
       result(ok)
+    case "decodeText":
+      decodeText(call, result)
     case "dockTap":
       // 兼容旧调用：统一转发到 Dock 自己的事件流。
       if let num = call.arguments as? NSNumber {
@@ -127,6 +129,47 @@ final class NativeBridge: NSObject, FlutterPlugin {
     }) { success, _ in
       DispatchQueue.main.async { result(success) }
     }
+  }
+
+  // MARK: - 网络文本解码（GBK/GB18030 防乱码）
+
+  private func decodeText(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let typed = args["bytes"] as? FlutterStandardTypedData else {
+      result(nil)
+      return
+    }
+    result(NativeBridge.decodeBytes(typed.data, preferred: args["charset"] as? String))
+  }
+
+  private static func foundationEncoding(_ name: String) -> String.Encoding? {
+    let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+    guard cf != kCFStringEncodingInvalidId else { return nil }
+    return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+  }
+
+  private static func decodeBytes(_ data: Data, preferred: String?) -> String? {
+    if data.isEmpty { return "" }
+    // BOM 优先，避免把 UTF-16 误判成 GBK。
+    if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+      return String(data: Data(data.dropFirst(3)), encoding: .utf8)
+    }
+    if data.starts(with: [0xFF, 0xFE]) {
+      return String(data: Data(data.dropFirst(2)), encoding: .utf16LittleEndian)
+    }
+    if data.starts(with: [0xFE, 0xFF]) {
+      return String(data: Data(data.dropFirst(2)), encoding: .utf16BigEndian)
+    }
+    var names: [String] = []
+    if let preferred = preferred, !preferred.isEmpty { names.append(preferred) }
+    names.append(contentsOf: ["UTF-8", "GB18030", "GBK", "GB2312", "Big5", "UTF-16"])
+    for name in names {
+      guard let encoding = foundationEncoding(name),
+            let text = String(data: data, encoding: encoding),
+            !text.isEmpty else { continue }
+      return text
+    }
+    return nil
   }
 
   // MARK: - 企业微信 / 微信跳转

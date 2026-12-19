@@ -23,8 +23,26 @@ class _LivePageState extends State<LivePage> {
   @override
   void initState() {
     super.initState();
+    Subscription.revision.addListener(_onSourcesChanged);
     _channels = Subscription.loadChannels();
     _urls = Subscription.loadLiveUrls();
+    if (_channels.isEmpty && _urls.isNotEmpty) _refresh();
+  }
+
+  @override
+  void dispose() {
+    Subscription.revision.removeListener(_onSourcesChanged);
+    super.dispose();
+  }
+
+  /// 订阅导入后自动读取新的直播地址，并首次拉取频道。
+  void _onSourcesChanged() {
+    if (!mounted) return;
+    setState(() {
+      _urls = Subscription.loadLiveUrls();
+      _channels = Subscription.loadChannels();
+      _error = null;
+    });
     if (_channels.isEmpty && _urls.isNotEmpty) _refresh();
   }
 

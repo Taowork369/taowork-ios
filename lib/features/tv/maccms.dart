@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import '../../core/native_service.dart';
 
 /// maccms 标准采集协议引擎（V10 JSON / XML）。
 /// 只做通用协议解析，不内置、不预置任何站点地址；站点全部由用户导入。
@@ -105,8 +108,13 @@ class VodHome {
 }
 
 class Maccms {
-  /// 下载纯文本，带连接/读取超时。失败抛异常由调用方处理。
-  static Future<String> fetchText(String url) async {
+  /// 下载纯文本，带连接/读取超时。
+  /// 关键：先按字节读取，再按响应头 charset 解码；GBK/GB18030 交给 iOS
+  /// NSString 解码，彻底解决采集站中文乱码。失败抛异常由调用方处理。
+  static Future<String> fetchText(
+    String url, {
+    Map<String, String>? headers,
+  }) async {
     final Uri? uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme) throw const FormatException('无效地址');
     final HttpClient client = HttpClient()
@@ -117,21 +125,61 @@ class Maccms {
           .timeout(const Duration(seconds: 12));
       req.headers.set(HttpHeaders.userAgentHeader, 'okhttp/3.12.13');
       req.headers.set(HttpHeaders.acceptHeader, '*/*');
+      headers?.forEach((String k, String v) => req.headers.set(k, v));
       req.persistentConnection = false;
       final HttpClientResponse resp =
           await req.close().timeout(const Duration(seconds: 12));
-      final String raw = await utf8.decoder
-          .bind(resp)
-          .join()
-          .timeout(const Duration(seconds: 12));
+      final List<int> bytes = await resp
+          .fold<List<int>>(<int>[], (List<int> acc, List<int> chunk) {
+        acc.addAll(chunk);
+        return acc;
+      }).timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode}');
       }
-      return raw;
+      return await _decodeBytes(
+        bytes,
+        _charsetFrom(resp.headers.value(HttpHeaders.contentTypeHeader)),
+      );
     } finally {
       client.close(force: true);
     }
   }
+
+  static String? _charsetFrom(String? contentType) {
+    if (contentType == null || contentType.isEmpty) return null;
+    final RegExpMatch? m = RegExp(r'charset\s*=\s*"?([^;"\s]+)', caseSensitive: false)
+        .firstMatch(contentType);
+    return m?.group(1);
+  }
+
+  static bool _isUtf8(String charset) {
+    final String c = charset.toLowerCase().replaceAll('-', '').replaceAll('_', '');
+    return c == 'utf8' || c == 'unicode11utf8';
+  }
+
+  static Future<String> _decodeBytes(List<int> bytes, String? charset) async {
+    final Uint8List data = Uint8List.fromList(bytes);
+    final String? clean = charset?.trim().replaceAll('"', '').replaceAll("'", '');
+    if (clean == null || clean.isEmpty || _isUtf8(clean)) {
+      try {
+        return _stripBom(utf8.decode(data, allowMalformed: false));
+      } on FormatException {
+        // 响应头说 utf-8，但字节其实是 GBK：继续走原生解码。
+      }
+    }
+    final String? native =
+        await NativeService.decodeText(data, charset: clean);
+    if (native != null) return _stripBom(native);
+    try {
+      return _stripBom(utf8.decode(data, allowMalformed: true));
+    } catch (_) {
+      return String.fromCharCodes(data);
+    }
+  }
+
+  static String _stripBom(String text) =>
+      text.startsWith('\uFEFF') ? text.substring(1) : text;
 
   static Uri _endpoint(MaccmsSite site, Map<String, String> params) {
     final Uri base = Uri.tryParse(site.api) ?? Uri.parse('http://127.0.0.1/');
