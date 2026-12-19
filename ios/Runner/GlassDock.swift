@@ -118,8 +118,8 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
       return isDark ? UIColor(white: 0.11, alpha: 1) : UIColor.white
     }
     return isDark
-      ? UIColor(white: 0.10, alpha: 0.18)
-      : UIColor.white.withAlphaComponent(0.10)
+      ? UIColor(white: 0.10, alpha: 0.08)
+      : UIColor.white.withAlphaComponent(0.05)
   }
 
   private func buildDock() {
@@ -340,16 +340,19 @@ final class GlassDockPlatformView: NSObject, FlutterPlatformView, UIGestureRecog
 
   private func itemColor(on: Bool) -> UIColor {
     guard on else { return .clear }
+    // 选中态胶囊：对标 App Store 底部 Tab，浅灰白（日间）/ 深灰（夜间）清晰可见。
     return isDark
-      ? UIColor.white.withAlphaComponent(0.18)
-      : UIColor.white.withAlphaComponent(0.62)
+      ? UIColor(white: 0.28, alpha: 1)
+      : UIColor(white: 0.92, alpha: 1)
   }
 
   private func textContentColor(on: Bool) -> UIColor {
+    // 选中项用系统蓝强调色，与 App Store 一致；未选中维持次要灰。
+    let accent = UIColor(red: 0, green: 0.443, blue: 0.925, alpha: 1) // #0071EC
     if isDark {
-      return on ? UIColor(white: 0.98, alpha: 1) : UIColor(white: 0.72, alpha: 1)
+      return on ? accent : UIColor(white: 0.72, alpha: 1)
     }
-    return on ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.38, alpha: 1)
+    return on ? accent : UIColor(white: 0.38, alpha: 1)
   }
 
   private func applyTheme(animated: Bool) {

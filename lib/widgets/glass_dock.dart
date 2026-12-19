@@ -262,9 +262,9 @@ class _GlassDockState extends State<GlassDock>
                       end: Alignment.bottomCenter,
                       colors: <Color>[
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.18 : 0.10),
+                            .withOpacity(isDark ? 0.08 : 0.05),
                         (isDark ? const Color(0xFF1C1C1E) : Colors.white)
-                            .withOpacity(isDark ? 0.18 : 0.10),
+                            .withOpacity(isDark ? 0.08 : 0.05),
                       ],
                     ),
                     border: Border.all(
@@ -291,9 +291,10 @@ class _GlassDockState extends State<GlassDock>
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
+                              // 选中态胶囊对标 App Store：浅灰白/深灰清晰可见。
                               color: isDark
-                                  ? Colors.white.withOpacity(0.14)
-                                  : Colors.white.withOpacity(0.62),
+                                  ? const Color(0xFF474749)
+                                  : const Color(0xFFEBEBF0),
                               borderRadius: BorderRadius.circular(24),
                               border: Border.all(
                                 color: AppTokens.glassBorder(context),
