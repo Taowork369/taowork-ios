@@ -7,7 +7,7 @@ struct ProfileView: View {
   @State private var showSettings = false
 
   var body: some View {
-    NavigationStack {
+    NavigationView {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           Text("我的")
@@ -79,7 +79,6 @@ struct SettingsView: View {
     }
     .navigationTitle("设置")
     .navigationBarTitleDisplayMode(.inline)
-    .scrollContentBackground(.hidden)
     .background(theme.canvas)
   }
 }

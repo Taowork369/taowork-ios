@@ -5,7 +5,7 @@ struct WorkView: View {
   @EnvironmentObject var theme: AppTheme
 
   var body: some View {
-    NavigationStack {
+    NavigationView {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           Text("工作")

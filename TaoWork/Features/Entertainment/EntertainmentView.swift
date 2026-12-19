@@ -10,7 +10,7 @@ struct EntertainmentView: View {
   private let demoURL = URL(string: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")!
 
   var body: some View {
-    NavigationStack {
+    NavigationView {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           Text("娱乐")

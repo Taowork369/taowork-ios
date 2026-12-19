@@ -40,7 +40,7 @@ final class DockView: UIView {
   private let titles: [String]
   private var effectView: UIVisualEffectView?
   private var indicator: UIView?
-  private var itemViews: [UIView] = []
+  private var itemViews: [UILabel] = []
   private var current: Int = -1
   private var dark: Bool = false
   private let feedback = UISelectionFeedbackGenerator()
