@@ -132,6 +132,13 @@ struct VodDetail: Identifiable {
   let lines: [VodPlayLine]
 }
 
+/// 一条已保存的订阅源。id 用地址，避免同一地址重复添加。
+struct TVSource: Identifiable, Hashable {
+  let name: String
+  let input: String
+  var id: String { input }
+}
+
 /// 内置推荐订阅源（与 v2 `source_registry.dart` 一致）。
 enum BuiltInSource {
   static let all: [(name: String, url: String)] = [
@@ -142,6 +149,7 @@ enum BuiltInSource {
     ("兔年影视仓4K", "http://xhztv.top/4k.json"),
     ("猫TV cattv", "https://cdn.jsdelivr.net/gh/haha2313/cattv@main/conf.json"),
   ]
+  static var sources: [TVSource] { all.map { TVSource(name: $0.name, input: $0.url) } }
 }
 
 /// 加载状态：驱动骨架屏 / 空态 / 错误态（HIG `loading.md`、`feedback.md`）。
@@ -165,7 +173,9 @@ final class TVRepository: ObservableObject {
   @Published private(set) var parses: [VodParse] = []
   @Published private(set) var sourceName: String = ""
 
+  /// 新键：订阅源列表（JSON 数组 [{name,input}]）。保留 v2 的 tv_source_registry 读取兼容。
   private let registryKey = "tv_source_registry"
+  private let legacyKey = "tv_maccms_sites"
   private var cache: [String: (date: Date, items: [VodItem])] = [:]
   private let cacheTTL: TimeInterval = 90
 
@@ -178,20 +188,105 @@ final class TVRepository: ObservableObject {
     reload()
   }
 
-  /// 强制刷新（下拉 / 分类切换）。
+  /// 强制刷新（下拉 / 分类切换）。已保存源优先，逐个 fallback；没有则依次试内置源。
   func reload() {
     state = .loading
-    let candidates = loadSavedSources()
-    if candidates.isEmpty {
-      let first = BuiltInSource.all[0]
-      resolveConfig(from: first.url, sourceName: first.name) { [weak self] _ in
-        self?.fetchAllItems()
-      }
-    } else {
-      resolveFirstValidConfig(from: candidates) { [weak self] in
-        self?.fetchAllItems()
+    let saved = savedSources()
+    let candidates = saved.isEmpty ? BuiltInSource.sources : saved
+    resolveFirstValidConfig(from: candidates) { [weak self] in
+      guard let strongSelf = self else { return }
+      if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
+        strongSelf.state = .failed("订阅源不可用，请在「我的 · 订阅源」更换或添加")
+      } else {
+        strongSelf.fetchAllItems()
       }
     }
+  }
+
+  // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
+
+  /// 已保存的订阅源。兼容三种历史格式：新数组、v2 的 tv_source_registry、v2 的 tv_maccms_sites。
+  func savedSources() -> [TVSource] {
+    let defaults = UserDefaults.standard
+    // 1) 新格式：[{name,input}]
+    if let raw = defaults.string(forKey: registryKey),
+       let data = raw.data(using: .utf8),
+       let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      let list = arr.compactMap { d -> TVSource? in
+        guard let input = d["input"] as? String, !input.isEmpty else { return nil }
+        return TVSource(name: (d["name"] as? String) ?? "订阅源", input: input)
+      }
+      if !list.isEmpty { return list }
+    }
+    // 2) v2 旧格式：tv_source_registry 里 [{input}]，或 tv_maccms_sites 里的站点 api
+    if let raw = defaults.string(forKey: legacyKey),
+       let data = raw.data(using: .utf8),
+       let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+      let list = arr.compactMap { d -> TVSource? in
+        guard let api = d["api"] as? String, api.hasPrefix("http") else { return nil }
+        return TVSource(name: (d["name"] as? String) ?? "旧订阅源", input: api)
+      }
+      if !list.isEmpty { return list }
+    }
+    return []
+  }
+
+  /// 保存订阅源列表（覆盖）。
+  func saveSources(_ sources: [TVSource]) {
+    let arr: [[String: String]] = sources.map { ["name": $0.name, "input": $0.input] }
+    if let data = try? JSONSerialization.data(withJSONObject: arr),
+       let raw = String(data: data, encoding: .utf8) {
+      UserDefaults.standard.set(raw, forKey: registryKey)
+    }
+  }
+
+  func addSource(name: String, input: String) {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    var list = savedSources()
+    guard !list.contains(where: { $0.input == trimmed }) else { return }
+    list.append(TVSource(name: name.isEmpty ? "订阅源 \(list.count + 1)" : name, input: trimmed))
+    saveSources(list)
+  }
+
+  func removeSource(input: String) {
+    var list = savedSources()
+    list.removeAll { $0.input == input }
+    saveSources(list)
+    if list.isEmpty {
+      // 删空后回退到内置源。
+      reload()
+    }
+  }
+
+  /// 导入前测活：返回是否解析出站点/直播，附带统计。
+  func testSource(input: String, done: @escaping (Bool, String) -> Void) {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed) else {
+      done(false, "地址格式不正确")
+      return
+    }
+    fetchData(url: url) { [weak self] data in
+      guard let strongSelf = self, let data else {
+        done(false, "无法连接或源已失效")
+        return
+      }
+      let sites = strongSelf.parseSites(data: data)
+      let lives = strongSelf.parseLives(data: data)
+      if sites.isEmpty && lives.isEmpty {
+        done(false, "能连接，但未识别到有效站点或直播")
+      } else {
+        done(true, "可用 · \(sites.count) 个采集站 · \(lives.count) 个直播分组")
+      }
+    }
+  }
+
+  /// 应用某个源为当前源并立即刷新：先存为唯一源，再 reload。
+  func applySource(_ source: TVSource) {
+    saveSources([source])
+    state = .idle
+    cache.removeAll()
+    reload()
   }
 
   /// 按分类筛选（二级页 chips）。
@@ -216,29 +311,21 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 订阅配置解析
 
-  private func loadSavedSources() -> [String] {
-    guard let raw = UserDefaults.standard.string(forKey: registryKey),
-          let data = raw.data(using: .utf8),
-          let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-      return []
-    }
-    return arr.compactMap { $0["input"] as? String }.filter { !$0.isEmpty }
-  }
-
-  private func resolveFirstValidConfig(from inputs: [String], done: @escaping () -> Void) {
-    let group = DispatchGroup()
-    var found = false
-    for input in inputs {
-      group.enter()
-      resolveConfig(from: input, sourceName: "") { [weak self] ok in
-        if ok && !found {
-          found = true
-          if let strongSelf = self { strongSelf.sourceName = "已保存的订阅源" }
+  private func resolveFirstValidConfig(from sources: [TVSource], done: @escaping () -> Void) {
+    // 串行 fallback：命中第一个能解析出站点/直播的源就停，避免并发把 sites 互相覆盖。
+    func attempt(_ index: Int) {
+      guard index < sources.count else { done(); return }
+      let source = sources[index]
+      resolveConfig(from: source.input, sourceName: source.name) { [weak self] ok in
+        guard let strongSelf = self else { done(); return }
+        if ok {
+          done()
+        } else {
+          attempt(index + 1)
         }
-        group.leave()
       }
     }
-    group.notify(queue: .main) { done() }
+    attempt(0)
   }
 
   /// 解析一个订阅配置地址：site / lives / parses 一次拿全。

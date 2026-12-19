@@ -77,8 +77,8 @@ struct ProfileView: View {
   private var sourceGroup: some View {
     VStack(alignment: .leading, spacing: 0) {
       sectionTitle("内容与控制")
-      row(symbol: "antenna.radiowaves.left.and.right", title: "订阅源管理") {
-        // 占位：订阅源管理页（迁入）。
+      navigationRow(symbol: "antenna.radiowaves.left.and.right", title: "订阅源管理") {
+        SourceManageView()
       }
       row(symbol: "externaldrive.connected.to.line.below", title: "小豆连接设置") {
         // 占位：小豆配置页。
@@ -166,6 +166,31 @@ struct ProfileView: View {
         Text(title)
           .font(.system(size: DesignToken.Typography.body))
           .foregroundStyle(destructive ? Color.red : theme.primaryText)
+        Spacer(minLength: 8)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(theme.tertiaryText)
+      }
+      .frame(minHeight: DesignToken.Layout.minTouchTarget)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func navigationRow<Destination: View>(
+    symbol: String, title: String,
+    destination: @escaping () -> Destination
+  ) -> some View {
+    NavigationLink(destination: destination()) {
+      HStack(spacing: 12) {
+        Image(systemName: symbol)
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(theme.secondaryText)
+          .frame(width: 26)
+        Text(title)
+          .font(.system(size: DesignToken.Typography.body))
+          .foregroundStyle(theme.primaryText)
         Spacer(minLength: 8)
         Image(systemName: "chevron.right")
           .font(.system(size: 13, weight: .semibold))
