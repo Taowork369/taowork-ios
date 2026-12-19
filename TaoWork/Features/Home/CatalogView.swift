@@ -145,33 +145,40 @@ struct CatalogView: View {
   }
 
   /// 双列网格卡片：封面 + 标题（Kumone 精选页观感）。
+  /// 封面按 2:3 固定宽高比 + GeometryReader 读取实际列宽，
+  /// 且标题区固定高度，确保每行卡片等高、不重叠（修复旧版大小不一/错综重叠）。
   private func gridCard(_ item: VodItem) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      ZStack(alignment: .topTrailing) {
-        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
-          .aspectRatio(0.78, contentMode: .fill)
-          .frame(maxWidth: .infinity)
-          .clipped()
-          .cornerRadius(DesignToken.Radius.standard)
+      GeometryReader { geo in
+        ZStack(alignment: .topTrailing) {
+          CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
+            .frame(width: geo.size.width, height: geo.size.width / DesignToken.Layout.posterAspect)
+            .clipped()
+            .cornerRadius(DesignToken.Radius.standard)
 
-        if !item.remarks.isEmpty {
-          Text(item.remarks)
-            .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(Color.black.opacity(0.55))
-            .cornerRadius(DesignToken.Radius.badge)
-            .padding(6)
-            .lineLimit(1)
+          if !item.remarks.isEmpty {
+            Text(item.remarks)
+              .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 3)
+              .background(Color.black.opacity(0.55))
+              .cornerRadius(DesignToken.Radius.badge)
+              .padding(6)
+              .lineLimit(1)
+          }
         }
       }
+      // 封面高度 = 列宽 / 2:3 比例；列宽由父级网格给定。
+      .aspectRatio(DesignToken.Layout.posterAspect, contentMode: .fit)
 
+      // 标题固定两行高度，避免长短标题导致行高跳动。
       Text(item.name)
         .font(.system(size: DesignToken.Typography.body, weight: .medium))
         .foregroundStyle(theme.primaryText)
         .lineLimit(2)
         .multilineTextAlignment(.leading)
+        .frame(height: 40, alignment: .top)
     }
   }
 
@@ -179,7 +186,7 @@ struct CatalogView: View {
     VStack(alignment: .leading, spacing: 8) {
       RoundedRectangle(cornerRadius: DesignToken.Radius.standard)
         .fill(theme.secondaryFill)
-        .aspectRatio(0.78, contentMode: .fill)
+        .aspectRatio(DesignToken.Layout.posterAspect, contentMode: .fit)
       RoundedRectangle(cornerRadius: DesignToken.Radius.badge)
         .fill(theme.secondaryFill)
         .frame(height: 12)

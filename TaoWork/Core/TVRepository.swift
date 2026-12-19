@@ -76,16 +76,43 @@ struct VodItem: Identifiable, Hashable, Codable {
 }
 
 /// 直播频道（cattv lives[].channels[]，可多线路）。
+/// sourceName / sourceURL 记录该频道来自哪个直播源，便于发现失效频道时定位并删除该源。
 struct LiveChannel: Identifiable, Hashable, Codable {
   let id: String
   let name: String
   let urls: [String]
+  var sourceName: String
+  var sourceURL: String
 
-  init(name: String, urls: [String]) {
+  init(name: String, urls: [String], sourceName: String = "", sourceURL: String = "") {
     self.name = name
     self.urls = urls
+    // id 不含来源，保证同源同名频道仍合并去重。
     self.id = name + "|" + (urls.first ?? "")
+    self.sourceName = sourceName
+    self.sourceURL = sourceURL
   }
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, urls, sourceName, sourceURL
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    urls = try c.decode([String].self, forKey: .urls)
+    id = try c.decodeIfPresent(String.self, forKey: .id) ?? (name + "|" + (urls.first ?? ""))
+    // 兼容旧缓存（无来源字段）。
+    sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
+    sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL) ?? ""
+  }
+}
+
+/// 一条直播源（m3u / txt 列表地址 + 用户可见名称）。
+struct LiveSource: Identifiable, Hashable, Codable {
+  let name: String
+  let url: String
+  var id: String { url }
 }
 
 /// 直播分组（cattv lives[]）。
@@ -331,39 +358,103 @@ final class TVRepository: ObservableObject {
     return path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".txt")
   }
 
-  /// 已保存的 m3u 直播源地址。
-  func savedLiveURLs() -> [String] {
-    guard let raw = UserDefaults.standard.string(forKey: liveURLsKey),
+  /// 已保存的直播源（带名称）。兼容旧版纯 URL 数组格式。
+  func savedLiveSources() -> [LiveSource] {
+    let defaults = UserDefaults.standard
+    guard let raw = defaults.string(forKey: liveURLsKey),
           let data = raw.data(using: .utf8),
-          let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }
-    return arr
+          let obj = try? JSONSerialization.jsonObject(with: data) else { return [] }
+    // 新格式：[{name, url}]
+    if let arr = obj as? [[String: Any]] {
+      let list = arr.compactMap { d -> LiveSource? in
+        guard let url = d["url"] as? String, !url.isEmpty else { return nil }
+        return LiveSource(name: (d["name"] as? String) ?? "", url: url)
+      }
+      if !list.isEmpty { return list }
+    }
+    // 旧格式：[String] —— 名称回退为 URL 文件名/host。
+    if let arr = obj as? [String] {
+      return arr.compactMap { url in
+        guard !url.isEmpty else { return nil }
+        return LiveSource(name: Self.liveSourceFallbackName(url), url: url)
+      }
+    }
+    return []
   }
 
-  func addLiveURL(_ url: String) {
+  /// 旧格式读取（纯 URL），供兼容逻辑使用。
+  func savedLiveURLs() -> [String] { savedLiveSources().map { $0.url } }
+
+  static func liveSourceFallbackName(_ url: String) -> String {
+    guard let u = URL(string: url) else { return "直播源" }
+    let last = u.lastPathComponent
+    if !last.isEmpty, last != "/" {
+      return (last as NSString).deletingPathExtension
+    }
+    return u.host ?? "直播源"
+  }
+
+  func addLiveSource(name: String, url: String) {
     let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    var list = savedLiveURLs()
-    guard !list.contains(trimmed) else { return }
-    list.append(trimmed)
-    saveLiveURLs(list)
+    var list = savedLiveSources()
+    guard !list.contains(where: { $0.url == trimmed }) else { return }
+    let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? Self.liveSourceFallbackName(trimmed) : name
+    list.append(LiveSource(name: displayName, url: trimmed))
+    saveLiveSources(list)
   }
+
+  /// 兼容旧调用：仅 URL，无名称。
+  func addLiveURL(_ url: String) { addLiveSource(name: "", url: url) }
 
   func removeLiveURL(_ url: String) {
-    var list = savedLiveURLs()
-    list.removeAll { $0 == url }
-    saveLiveURLs(list)
+    var list = savedLiveSources()
+    list.removeAll { $0.url == url }
+    saveLiveSources(list)
+    if list.isEmpty { liveGroups = [] }
   }
 
-  func saveLiveURLs(_ urls: [String]) {
-    if let data = try? JSONSerialization.data(withJSONObject: urls),
+  /// 批量删除点播源。
+  func removeSources(inputs: [String]) {
+    var list = savedSources()
+    list.removeAll { inputs.contains($0.input) }
+    saveSources(list)
+    if list.isEmpty {
+      items = []; sites = []; parses = []; sourceName = ""
+      clearCache()
+      state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
+    } else {
+      reloadAll()
+    }
+  }
+
+  /// 批量删除直播源。
+  func removeLiveSources(urls: [String]) {
+    var list = savedLiveSources()
+    list.removeAll { urls.contains($0.url) }
+    saveLiveSources(list)
+    if list.isEmpty { liveGroups = [] }
+    loadLiveChannels { }
+  }
+
+  func saveLiveSources(_ sources: [LiveSource]) {
+    let arr: [[String: String]] = sources.map { ["name": $0.name, "url": $0.url] }
+    if let data = try? JSONSerialization.data(withJSONObject: arr),
        let raw = String(data: data, encoding: .utf8) {
       UserDefaults.standard.set(raw, forKey: liveURLsKey)
     }
   }
 
+  /// 兼容旧调用。
+  func saveLiveURLs(_ urls: [String]) {
+    saveLiveSources(urls.map { LiveSource(name: Self.liveSourceFallbackName($0), url: $0) })
+  }
+
   /// 解析 m3u 文本为直播分组（对齐 V2 Subscription.parseM3uChannels）。
   /// 支持 #EXTINF 的 group-title 分组，多线路 URL 合并到同一频道。
-  static func parseM3UGroups(_ text: String, fallback: String = "直播") -> [LiveGroup] {
+  static func parseM3UGroups(_ text: String, fallback: String = "直播",
+                             sourceName: String = "", sourceURL: String = "") -> [LiveGroup] {
     var groups: [String: [LiveChannel]] = [:]
     var order: [String] = []
     var pendingName = ""
@@ -389,13 +480,14 @@ final class TVRepository: ObservableObject {
         guard plausible else { continue }
         idx += 1
         let name = pendingName.isEmpty ? "\(fallback) \(idx)" : pendingName
-        let channel = LiveChannel(name: name, urls: [line])
+        let channel = LiveChannel(name: name, urls: [line], sourceName: sourceName, sourceURL: sourceURL)
         if groups[group] == nil { order.append(group); groups[group] = [] }
         // 同名频道合并线路（V2 多线路等价）。
         if let at = groups[group]?.firstIndex(where: { $0.name == name }) {
           var urls = groups[group]![at].urls
           if !urls.contains(line) { urls.append(line) }
-          groups[group]![at] = LiveChannel(name: name, urls: urls)
+          groups[group]![at] = LiveChannel(name: name, urls: urls,
+                                           sourceName: sourceName, sourceURL: sourceURL)
         } else {
           groups[group]?.append(channel)
         }
@@ -410,19 +502,19 @@ final class TVRepository: ObservableObject {
 
   /// 下载并解析所有已保存的 m3u 地址，合并进 liveGroups（保留配置内嵌的直播）。
   func loadLiveChannels(done: @escaping () -> Void) {
-    let urls = savedLiveURLs()
-    guard !urls.isEmpty else { done(); return }
+    let sources = savedLiveSources()
+    guard !sources.isEmpty else { done(); return }
     let group = DispatchGroup()
     let lock = NSLock()
     var merged: [LiveGroup] = []
-    for u in urls {
-      guard let url = URL(string: u) else { continue }
+    for source in sources {
+      guard let url = URL(string: source.url) else { continue }
       group.enter()
       fetchData(url: url) { data in
         defer { group.leave() }
         guard let data,
               let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return }
-        let parsed = Self.parseM3UGroups(text)
+        let parsed = Self.parseM3UGroups(text, sourceName: source.name, sourceURL: source.url)
         lock.lock(); merged.append(contentsOf: parsed); lock.unlock()
       }
     }
@@ -450,9 +542,9 @@ final class TVRepository: ObservableObject {
   func addSource(name: String, input: String) {
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    // m3u/txt 直播源单独存，不走采集配置。
+    // m3u/txt 直播源单独存，不走采集配置（保留用户输入的名称）。
     if Self.isLiveListURL(trimmed) {
-      addLiveURL(trimmed)
+      addLiveSource(name: name, url: trimmed)
       return
     }
     var list = savedSources()
@@ -513,24 +605,31 @@ final class TVRepository: ObservableObject {
     }
   }
 
-  /// 应用某个源为当前源并立即刷新：先存为唯一源，再 reload。
+  /// 追加一个源并立即刷新（不覆盖已有源）。保留兼容入口，新导入走 addSource + reloadAll。
   func applySource(_ source: TVSource) {
-    if Self.isLiveListURL(source.input) {
-      // m3u 直播源：加入直播列表并立即解析频道，不动点播配置。
-      addLiveURL(source.input)
-      loadLiveChannels { }
+    addSource(name: source.name, input: source.input)
+    reloadAll()
+  }
+
+  /// 合并加载所有已保存源：点播配置取并集、直播源取并集，任一源可用即展示。
+  func reloadAll() {
+    state = .loading
+    let saved = savedSources()
+    guard !saved.isEmpty || !savedLiveSources().isEmpty else {
+      state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
       return
     }
-    saveSources([source])
-    state = .idle
-    cache.removeAll()
-    items = []
-    sites = []
-    liveGroups = []
-    // V2 语义：导入新配置整体替换旧的直播源（新配置会重新提取 lives[].url）。
-    saveLiveURLs([])
-    clearCache()  // 换源后旧缓存必须清，否则失败时残留旧源内容。
-    reload()
+    // 直播源独立并行加载。
+    loadLiveChannels { }
+    guard !saved.isEmpty else {
+      // 只有直播源、没有点播配置：保留/清空点播，状态按直播结果给。
+      state = .loaded
+      return
+    }
+    resolveAllConfigs(from: saved) { [weak self] in
+      guard let strongSelf = self else { return }
+      strongSelf.fetchAllItems()
+    }
   }
 
   /// 入口大类名 → 源里真实分类的关键词。源的分类名五花八门（电视剧/欧美剧、电影/院线…），
@@ -630,20 +729,20 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 订阅配置解析
 
+  /// 兼容旧调用：合并加载所有源（不再只取第一个）。
   private func resolveFirstValidConfig(from sources: [TVSource], done: @escaping () -> Void) {
-    // 并行探测所有源（性能关键）：串行 fallback 下每个失败源要等满 8s 超时，
-    // 多个失效源叠加会让首屏卡十几秒。并发同时发，取第一个返回有效配置的源。
-    // 解析结果只在第一个成功者写回 sites/lives，避免互相覆盖。
+    resolveAllConfigs(from: sources, done: done)
+  }
+
+  /// 并行拉取所有订阅配置，取站点/直播/解析器的并集（多源共存，任一源失败不影响其他源）。
+  private func resolveAllConfigs(from sources: [TVSource], done: @escaping () -> Void) {
     let group = DispatchGroup()
     let lock = NSLock()
-    var completed = false  // 保证 done 只回调一次（首个成功源 or 全失败兜底）
-
-    func finishOnce() -> Bool {
-      lock.lock(); defer { lock.unlock() }
-      if completed { return false }
-      completed = true
-      return true
-    }
+    var allSites: [MaccmsSite] = []
+    var allLives: [LiveGroup] = []
+    var allParses: [VodParse] = []
+    var allLiveURLs: [String] = []
+    var names: [String] = []
 
     for source in sources {
       group.enter()
@@ -654,22 +753,31 @@ final class TVRepository: ObservableObject {
         let parsedLives = strongSelf.parseLives(data: data)
         let parsedLiveURLs = Self.parseLiveURLs(data: data)
         let parsedParses = strongSelf.parseParses(data: data)
-        let ok = !parsedSites.isEmpty || !parsedLives.isEmpty || !parsedLiveURLs.isEmpty
-        guard ok, finishOnce() else { return }  // 只有第一个有效源写回
-        DispatchQueue.main.async {
-          if !parsedSites.isEmpty { strongSelf.sites = parsedSites }
-          if !parsedLives.isEmpty { strongSelf.liveGroups = parsedLives }
-          if !parsedParses.isEmpty { strongSelf.parses = parsedParses }
-          if !source.name.isEmpty { strongSelf.sourceName = source.name }
-          for u in parsedLiveURLs { strongSelf.addLiveURL(u) }
-          strongSelf.persistCache()
-          done()
-        }
+        guard !parsedSites.isEmpty || !parsedLives.isEmpty || !parsedLiveURLs.isEmpty else { return }
+        lock.lock()
+        allSites.append(contentsOf: parsedSites)
+        allLives.append(contentsOf: parsedLives)
+        allParses.append(contentsOf: parsedParses)
+        allLiveURLs.append(contentsOf: parsedLiveURLs)
+        if !source.name.isEmpty { names.append(source.name) }
+        lock.unlock()
       })
     }
 
-    // 全失败兜底：所有源都结束后才回调，抢不占用成功源（finishOnce 保序）。
-    group.notify(queue: .main) { if finishOnce() { done() } }
+    group.notify(queue: .main) { [weak self] in
+      guard let strongSelf = self else { done(); return }
+      // 站点按 api 去重（保序），直播配置按组名去重，解析器按 name+url 去重。
+      var seenSite = Set<String>()
+      strongSelf.sites = allSites.filter { seenSite.insert($0.api).inserted }
+      var seenGroup = Set<String>()
+      strongSelf.liveGroups = allLives.filter { seenGroup.insert($0.name).inserted }
+      var seenParse = Set<String>()
+      strongSelf.parses = allParses.filter { seenParse.insert($0.id).inserted }
+      for u in allLiveURLs { strongSelf.addLiveURL(u) }
+      if !names.isEmpty { strongSelf.sourceName = names.joined(separator: " · ") }
+      strongSelf.persistCache()
+      done()
+    }
   }
 
   /// 解析一个订阅配置地址：site / lives / parses 一次拿全。
@@ -774,19 +882,36 @@ final class TVRepository: ObservableObject {
       return
     }
 
+    // 修复排序乱：按站点在配置中的固定索引位置归位，而不是按网络完成顺序 append。
+    // 修复加载慢：每个站点一返回就增量合并展示，首个成功即离开 loading，不等最慢站点。
     let group = DispatchGroup()
-    var collected: [VodItem] = []
     let lock = NSLock()
+    var slotResults = [[VodItem]](repeating: [], count: targets.count)
 
-    for site in targets {
+    // 按站点索引稳定归并 + 去重，生成展示顺序。
+    func merged() -> [VodItem] {
+      var seen: Set<String> = []
+      var out: [VodItem] = []
+      for slot in slotResults {
+        for item in slot where seen.insert(item.id).inserted {
+          out.append(item)
+        }
+      }
+      return out
+    }
+
+    for (index, site) in targets.enumerated() {
       guard let url = endpoint(site: site, params: ["ac": "list"]) else { continue }
       let cacheKey = site.api + "|home"
       if let hit = cache[cacheKey], Date().timeIntervalSince(hit.date) < cacheTTL {
-        lock.lock(); collected.append(contentsOf: hit.items); lock.unlock()
+        lock.lock()
+        slotResults[index] = hit.items
+        let snapshot = merged()
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.applyIncremental(snapshot, silent: silent) }
         continue
       }
       group.enter()
-      // 走 NetworkClient 缓存（3 分钟），双层缓存命中都跳过网络；注意 cacheKey 用 site.api。
       NetworkClient.shared.fetchText(url.absoluteString, cacheKey: site.api + "|list", ttl: NetworkClient.TTL.list) { [weak self] text in
         defer { group.leave() }
         guard let strongSelf = self, let text, !text.isEmpty else { return }
@@ -794,26 +919,34 @@ final class TVRepository: ObservableObject {
         let parsed = site.isXML
           ? strongSelf.parseItemsXML(data: data, base: site.api)
           : strongSelf.parseItemsJSON(data: data, base: site.api)
-        if !parsed.isEmpty {
-          strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
-          lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
-        }
+        guard !parsed.isEmpty else { return }
+        strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
+        lock.lock()
+        slotResults[index] = parsed
+        let snapshot = merged()
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.applyIncremental(snapshot, silent: silent) }
       }
     }
 
     group.notify(queue: .main) { [weak self] in
       guard let strongSelf = self else { return }
-      var seen: Set<String> = []
-      let unique = collected.filter { seen.insert($0.id).inserted }
-      // 只有拉到新内容才覆盖，否则保留缓存，避免刷新失败把页面清空。
-      if !unique.isEmpty {
-        strongSelf.items = unique
+      let final = merged()
+      if !final.isEmpty {
+        strongSelf.items = final
         strongSelf.persistCache()
       }
       if !silent {
         strongSelf.state = strongSelf.items.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
       }
     }
+  }
+
+  /// 增量应用：首个站点返回就把状态切到 loaded，后续站点继续追加内容。
+  private func applyIncremental(_ newItems: [VodItem], silent: Bool) {
+    guard !newItems.isEmpty else { return }
+    items = newItems
+    if !silent, case .loading = state { state = .loaded }
   }
 
   /// 拼接 maccms 采集参数。与 maccms.dart `_endpoint` 一致：保留原 query 再覆盖。

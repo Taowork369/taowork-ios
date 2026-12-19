@@ -110,24 +110,39 @@ struct LiveView: View {
             showLines = true
           }
         } label: {
-          HStack(spacing: 10) {
-            Image(systemName: "tv.fill")
-              .font(.system(size: 18, weight: .semibold))
-              .foregroundStyle(theme.accent)
-              .frame(width: 28)
-            Text(channel.name)
-              .font(.system(size: DesignToken.Typography.body, weight: .medium))
-              .foregroundStyle(theme.primaryText)
-              .lineLimit(1)
-            Spacer(minLength: 0)
-            if channel.urls.count > 1 {
-              Text("\(channel.urls.count) 线路")
-                .font(.system(size: DesignToken.Typography.caption))
-                .foregroundStyle(theme.tertiaryText)
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+              Image(systemName: "tv.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .frame(width: 28)
+              Text(channel.name)
+                .font(.system(size: DesignToken.Typography.body, weight: .medium))
+                .foregroundStyle(theme.primaryText)
+                .lineLimit(1)
+              Spacer(minLength: 0)
+              if channel.urls.count > 1 {
+                Text("\(channel.urls.count) 线路")
+                  .font(.system(size: DesignToken.Typography.caption))
+                  .foregroundStyle(theme.tertiaryText)
+              }
+            }
+            // 显示该频道来自哪个直播源，发现失效频道时可据此去「订阅源」删除对应源。
+            if !channel.sourceName.isEmpty {
+              HStack(spacing: 4) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                  .font(.system(size: 9, weight: .semibold))
+                Text("源：\(channel.sourceName)")
+                  .font(.system(size: DesignToken.Typography.caption))
+                  .lineLimit(1)
+              }
+              .foregroundStyle(theme.tertiaryText)
+              .padding(.leading, 38)
             }
           }
-          .frame(minHeight: DesignToken.Layout.minTouchTarget)
+          .frame(minHeight: DesignToken.Layout.minTouchTarget, alignment: .leading)
           .padding(.horizontal, 12)
+          .padding(.vertical, 8)
           .background(theme.panel)
           .cornerRadius(DesignToken.Radius.standard)
           .contentShape(Rectangle())
