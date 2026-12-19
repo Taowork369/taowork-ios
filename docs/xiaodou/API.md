@@ -100,11 +100,29 @@ curl -X POST "$RELAY/v1/call?sharecode=$SHARE&token=$TOKEN&wait=15" \
 | `tv.sources` | 读取娱乐页订阅源、点播站点、直播频道数（只读） | `{}` |
 | `tv.source.test` | **先检测不写入**：实际请求源地址，返回可用站点/失效原因 | `{"source":"https://.../jsm.json"}` |
 | `tv.source.add` | 检测通过后加入；多条用 sources 数组，失效源会被拒绝并逐条说明 | `{"source":"https://.../jsm.json"}` 或 `{"sources":["url1","url2"]}` |
+| `tv.source.add-many` | 多行地址 / 文本文件一键批量导入（逐条检测，失效不入库） | `{"sources":["url1","url2"]}` 或 `{"text":"url1\nurl2"}` |
 | `tv.source.delete` | 删除订阅源及其贡献的站点 | `{"id":"src_xxx"}` |
-| `tv.search` | 聚合搜索所有点播源，单源失败不影响其他结果 | `{"keyword":"三体"}` |
-| `tv.play` | 播放直播地址，或按站点+影片 ID 播放点播首集 | `{"url":"https://.../channel.m3u8"}` 或 `{"siteKey":"xxx","id":"123"}` |
+| `tv.source.delete-many` | 批量删除选中订阅源 | `{"ids":["src_1","src_2"]}` |
+| `tv.source.clear` | 清空全部订阅源、站点、直播频道 | `{}` |
+| `tv.source.delete-invalid` | 只清理检测失效的源 | `{}` |
+| `tv.source.retest` | 重新检测单条源并按结果重建站点 | `{"id":"src_xxx"}` |
+| `tv.search` | 影片搜索，支持精准/模糊（含本地历史与收藏） | `{"keyword":"三体","mode":"exact","siteKey":"","limit":60}` |
+| `tv.search.exact` | 精准搜索别名（自动 mode=exact） | `{"keyword":"三体"}` |
+| `tv.search.fuzzy` | 模糊搜索别名（自动 mode=fuzzy） | `{"keyword":"三体"}` |
+| `tv.find` | **寻找片源**：跨站点找详情、线路、集数，并标记当前 iPhone 是否支持 | `{"name":"三体","id":"","siteKey":"","limit":8}` |
+| `tv.episode` | **精准定位某影片第几集**；`play:true` 时直接调用系统播放器播放 | `{"name":"三体","episode":"第3集","play":true}` |
+| `tv.detail` | 打开影片详情页（与手动点封面一致） | `{"name":"三体","siteKey":"xxx","id":"123"}` |
+| `tv.favorite` | 收藏 / 取消收藏；不传 favorite 则切换 | `{"name":"三体","favorite":true}` |
+| `tv.history` | 读取继续观看；`?clear=1` 清空 | `{}` |
+| `tv.history.clear` | 清空继续观看 | `{}` |
+| `tv.favorites` | 读取收藏列表 | `{}` |
+| `tv.live.search` | 按频道名 / 分组搜索直播频道 | `{"keyword":"央视"}` |
+| `tv.ui` | 驱动界面：切站点、筛选、横屏、播放器全部手动控制 | `{"action":"site","key":"xxx"}` / `{"action":"filter","category":"电影","year":"2025"}` / `{"action":"orientation","landscape":true}` / `{"action":"speed","speed":1.5}` / `{"action":"seek","seconds":30}` / `{"action":"playback","command":"pause"}` / `{"action":"lock","locked":true}` / `{"action":"nextLine"}` / `{"action":"systemPlayer"}` |
+| `tv.play` | 播放直播地址，或按站点+影片 ID 播放指定集（默认首集） | `{"url":"https://.../channel.m3u8"}` 或 `{"siteKey":"xxx","id":"123","episode":"第3集"}` |
 | `tv.navigate` | 切换娱乐页板块 | `{"section":"vod"}` / `{"section":"live"}` |
 | `tv.refresh` | 刷新全部直播频道 | `{}` |
+| `cache.clear` | 清除缓存（图片、站点响应、源检测），不删用户数据 | `{}` |
+| `data.clear` | 一键清空全部软件数据（保留小豆控制令牌，清空后仍可远程控制） | `{}` |
 | `settings.update` | 修改设置（含主题/表情/头像/时薪/动作） | `{"nickname":"某某店","theme":"dark","emojiOn":true,"avatar":"😀"}` |
 | `theme.set` | 日夜切换 | `{"mode":"light"/"dark"/"toggle"}` |
 | `emoji.set` | 随机表情开关 | `{"on":true}` |

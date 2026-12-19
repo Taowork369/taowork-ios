@@ -11,6 +11,7 @@ import 'core/relay_client.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
 import 'features/profile/profile_page.dart';
+import 'features/tv/playback_support.dart';
 import 'features/tv/tv_page.dart';
 import 'features/work/work_page.dart';
 import 'widgets/glass_dock.dart';
@@ -24,7 +25,11 @@ Future<void> main() async {
 
   final theme = ThemeController();
   final appState = AppState();
-  await Future.wait<void>(<Future<void>>[theme.load(), appState.load()]);
+  await Future.wait<void>(<Future<void>>[
+    theme.load(),
+    appState.load(),
+    PlaybackSupport.load(),
+  ]);
 
   // 本地 HTTP 服务保留为同 Wi-Fi 调试入口；跨网络已改走固定公网中继（RelayClient）。
   final control = ControlServer.instance

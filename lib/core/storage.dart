@@ -22,6 +22,11 @@ class StorageKeys {
 
 class Storage {
   static SharedPreferences? _prefs;
+  static final Map<String, List<Map<String, dynamic>>> _jsonListCache =
+      <String, List<Map<String, dynamic>>>{};
+
+  static List<Map<String, dynamic>> _copyRows(List<Map<String, dynamic>> rows) =>
+      rows.map((Map<String, dynamic> m) => Map<String, dynamic>.from(m)).toList();
 
   static Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
@@ -37,8 +42,10 @@ class Storage {
 
   static String? getString(String key) => _instance.getString(key);
 
-  static Future<bool> setString(String key, String value) =>
-      _instance.setString(key, value);
+  static Future<bool> setString(String key, String value) async {
+    _jsonListCache.remove(key);
+    return _instance.setString(key, value);
+  }
 
   static bool getBool(String key, {bool fallback = false}) =>
       _instance.getBool(key) ?? fallback;
@@ -77,25 +84,51 @@ class Storage {
   /// 注意不能返回 const 空列表：调用方通常会 insert(0, ...)，对 const 列表会抛
   /// UnsupportedError，导致首次写入草稿/历史时崩溃。
   static List<Map<String, dynamic>> getJsonList(String key) {
+    final List<Map<String, dynamic>>? cached = _jsonListCache[key];
+    if (cached != null) return _copyRows(cached);
     final raw = _instance.getString(key);
-    if (raw == null) return <Map<String, dynamic>>[];
+    if (raw == null) {
+      _jsonListCache[key] = <Map<String, dynamic>>[];
+      return <Map<String, dynamic>>[];
+    }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is List) {
-        return decoded
+        final List<Map<String, dynamic>> rows = decoded
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        _jsonListCache[key] = rows;
+        return _copyRows(rows);
       }
     } catch (_) {
-      return <Map<String, dynamic>>[];
+      // 落到下面的空列表缓存，避免每次进入页面都重复解码坏数据。
     }
+    _jsonListCache[key] = <Map<String, dynamic>>[];
     return <Map<String, dynamic>>[];
   }
 
   static Future<bool> setJsonList(
     String key,
     List<Map<String, dynamic>> value,
-  ) =>
-      _instance.setString(key, jsonEncode(value));
+  ) async {
+    _jsonListCache[key] = _copyRows(value);
+    return _instance.setString(key, jsonEncode(value));
+  }
+
+  /// 只清内存索引，不碰持久化的用户数据。
+  static void clearMemoryCache() => _jsonListCache.clear();
+
+  /// 清空全部本机数据。默认保留控制令牌，确保清空后小豆仍能继续控制 App。
+  static Future<int> clearAll({
+    Set<String> keep = const <String>{StorageKeys.controlToken},
+  }) async {
+    final SharedPreferences prefs = _instance;
+    final List<String> keys = prefs.getKeys().where((String k) => !keep.contains(k)).toList();
+    for (final String key in keys) {
+      await prefs.remove(key);
+    }
+    _jsonListCache.clear();
+    return keys.length;
+  }
 }

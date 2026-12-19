@@ -7,7 +7,9 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 
 import '../features/report/report_logic.dart';
+import 'app_cache.dart';
 import '../features/tv/tv_actions.dart';
+import '../features/tv/tv_remote.dart';
 import 'app_state.dart';
 import 'safe_store.dart';
 import 'shift_actions.dart';
@@ -95,12 +97,28 @@ class ControlServer {
       ..post('/api/navigate', _navigate)
       ..get('/api/tv/sources', _tvSources)
       ..post('/api/tv/source/add', _tvSourceAdd)
+      ..post('/api/tv/source/add-many', _tvSourceAddMany)
       ..post('/api/tv/source/delete', _tvSourceDelete)
+      ..post('/api/tv/source/delete-many', _tvSourceDeleteMany)
+      ..post('/api/tv/source/clear', _tvSourceClear)
+      ..post('/api/tv/source/delete-invalid', _tvSourceDeleteInvalid)
+      ..post('/api/tv/source/retest', _tvSourceRetest)
       ..post('/api/tv/source/test', _tvSourceTest)
       ..post('/api/tv/search', _tvSearch)
+      ..post('/api/tv/find', _tvFind)
+      ..post('/api/tv/episode', _tvEpisode)
+      ..post('/api/tv/detail', _tvDetail)
+      ..post('/api/tv/favorite', _tvFavorite)
+      ..get('/api/tv/history', _tvHistory)
+      ..post('/api/tv/history/clear', _tvHistoryClear)
+      ..get('/api/tv/favorites', _tvFavorites)
+      ..post('/api/tv/live/search', _tvLiveSearch)
+      ..post('/api/tv/ui', _tvUi)
       ..post('/api/tv/play', _tvPlay)
       ..post('/api/tv/navigate', _tvNavigate)
       ..post('/api/tv/refresh', _tvRefresh)
+      ..post('/api/cache/clear', _cacheClear)
+      ..post('/api/data/clear', _dataClear)
       ..post('/api/settings/update', _updateSettings)
       ..get('/api/diagnostics', _diagnostics)
       ..post('/api/storage/restore', _restoreStorage)
@@ -297,6 +315,30 @@ class ControlServer {
         'POST /api/shift/swap/update',
         'POST /api/shift/swap/delete',
         'POST /api/navigate',
+        'GET /api/tv/sources',
+        'POST /api/tv/source/add',
+        'POST /api/tv/source/add-many',
+        'POST /api/tv/source/delete',
+        'POST /api/tv/source/delete-many',
+        'POST /api/tv/source/clear',
+        'POST /api/tv/source/delete-invalid',
+        'POST /api/tv/source/retest',
+        'POST /api/tv/source/test',
+        'POST /api/tv/search',
+        'POST /api/tv/find',
+        'POST /api/tv/episode',
+        'POST /api/tv/detail',
+        'POST /api/tv/favorite',
+        'GET /api/tv/history',
+        'POST /api/tv/history/clear',
+        'GET /api/tv/favorites',
+        'POST /api/tv/live/search',
+        'POST /api/tv/ui',
+        'POST /api/tv/play',
+        'POST /api/tv/navigate',
+        'POST /api/tv/refresh',
+        'POST /api/cache/clear',
+        'POST /api/data/clear',
         'POST /api/settings/update',
         'GET /api/diagnostics',
         'POST /api/storage/restore',
@@ -758,7 +800,146 @@ class ControlServer {
   Future<Response> _tvSearch(Request request) async {
     final body = await _readJson(request);
     final keyword = (body?['keyword'] ?? body?['wd'] ?? body?['q'] ?? '').toString();
-    return _actionsResponse(await TvActions.search(keyword));
+    final String mode = (body?['mode'] ?? 'fuzzy').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    final int limit = body?['limit'] is num
+        ? (body!['limit'] as num).toInt()
+        : 60;
+    return _actionsResponse(await TvRemote.search(
+      keyword,
+      mode: mode,
+      siteKey: siteKey,
+      limit: limit,
+    ));
+  }
+
+  Future<Response> _tvFind(Request request) async {
+    final body = await _readJson(request);
+    final String name = (body?['name'] ?? body?['keyword'] ?? '').toString();
+    final String id = (body?['id'] ?? '').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    final int limit = body?['limit'] is num ? (body!['limit'] as num).toInt() : 8;
+    return _actionsResponse(await TvRemote.findSources(
+      name: name,
+      id: id,
+      siteKey: siteKey,
+      limit: limit,
+    ));
+  }
+
+  Future<Response> _tvEpisode(Request request) async {
+    final body = await _readJson(request);
+    final String name = (body?['name'] ?? '').toString();
+    final String episode = (body?['episode'] ?? body?['ep'] ?? '').toString();
+    final String id = (body?['id'] ?? '').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    final bool play = body?['play'] is bool
+        ? body!['play'] as bool
+        : body?['autoPlay'] == true;
+    if (name.isEmpty || episode.isEmpty) {
+      return _json(200, 1, 'name 与 episode 必填', <String, dynamic>{
+        'hint': '例如 {"name":"三体","episode":"第3集","play":true}'
+      });
+    }
+    return _actionsResponse(await TvRemote.findEpisode(
+      name: name,
+      episode: episode,
+      id: id,
+      siteKey: siteKey,
+      autoPlay: play,
+    ));
+  }
+
+  Future<Response> _tvDetail(Request request) async {
+    final body = await _readJson(request);
+    final String name = (body?['name'] ?? '').toString();
+    final String id = (body?['id'] ?? '').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    return _actionsResponse(await TvRemote.detail(
+      name: name,
+      id: id,
+      siteKey: siteKey,
+    ));
+  }
+
+  Future<Response> _tvFavorite(Request request) async {
+    final body = await _readJson(request);
+    final String name = (body?['name'] ?? '').toString();
+    final String id = (body?['id'] ?? '').toString();
+    final String siteKey = (body?['siteKey'] ?? '').toString();
+    final String pic = (body?['pic'] ?? '').toString();
+    final Object? raw = body?['favorite'] ?? body?['on'];
+    final bool? target = raw is bool
+        ? raw
+        : (raw == null ? null : ['true', '1', 'on', 'yes'].contains(raw.toString().toLowerCase()));
+    return _actionsResponse(await TvRemote.favorite(
+      name: name,
+      id: id,
+      siteKey: siteKey,
+      pic: pic,
+      favorite: target,
+    ));
+  }
+
+  Future<Response> _tvHistory(Request request) async {
+    final bool clear = request.url.queryParameters['clear'] == '1';
+    return _actionsResponse(await TvRemote.history(clear: clear));
+  }
+
+  Future<Response> _tvHistoryClear(Request request) async =>
+      _actionsResponse(await TvRemote.history(clear: true));
+
+  Future<Response> _tvFavorites(Request request) async =>
+      _actionsResponse(TvRemote.favorites());
+
+  Future<Response> _tvLiveSearch(Request request) async {
+    final body = await _readJson(request);
+    final String keyword = (body?['keyword'] ?? body?['name'] ?? '').toString();
+    return _actionsResponse(TvRemote.liveSearch(keyword));
+  }
+
+  Future<Response> _tvUi(Request request) async {
+    final body = await _readJson(request);
+    final String action = (body?['action'] ?? '').toString();
+    if (action.isEmpty) return _json(200, 1, 'action 必填', <String, dynamic>{});
+    final Map<String, dynamic> params = Map<String, dynamic>.from(body ?? <String, dynamic>{})
+      ..remove('action');
+    return _actionsResponse(TvRemote.ui(action: action, params: params));
+  }
+
+  Future<Response> _tvSourceAddMany(Request request) async {
+    final body = await _readJson(request);
+    final Object? list = body?['sources'] ?? body?['urls'] ?? body?['text'];
+    if (list == null) {
+      return _json(200, 1, 'sources 必填', <String, dynamic>{});
+    }
+    final List<String> inputs = list is List
+        ? list.map((Object? e) => e.toString()).toList()
+        : list.toString().split(RegExp(r'\r?\n'));
+    return _actionsResponse(await TvActions.addMany(inputs));
+  }
+
+  Future<Response> _tvSourceDeleteMany(Request request) async {
+    final body = await _readJson(request);
+    final Object? ids = body?['ids'];
+    if (ids is! List || ids.isEmpty) {
+      return _json(200, 1, 'ids 必须是非空数组', <String, dynamic>{});
+    }
+    return _actionsResponse(await TvActions.deleteMany(
+        ids.map((Object? e) => e.toString()).toList()));
+  }
+
+  Future<Response> _tvSourceClear(Request request) async =>
+      _actionsResponse(await TvActions.clearAll());
+
+  Future<Response> _tvSourceDeleteInvalid(Request request) async =>
+      _actionsResponse(await TvActions.deleteInvalid());
+
+  Future<Response> _tvSourceRetest(Request request) async {
+    final body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (id.isEmpty) return _json(200, 1, 'id 必填', <String, dynamic>{});
+    return _actionsResponse(await TvActions.retest(id));
   }
 
   Future<Response> _tvPlay(Request request) async {
@@ -766,11 +947,12 @@ class ControlServer {
     final String url = (body?['url'] ?? '').toString();
     final String siteKey = (body?['siteKey'] ?? '').toString();
     final String id = (body?['id'] ?? '').toString();
+    final String episode = (body?['episode'] ?? body?['ep'] ?? '').toString();
     late final Map<String, dynamic> result;
     if (url.isNotEmpty) {
       result = TvActions.playLive(url);
     } else if (siteKey.isNotEmpty && id.isNotEmpty) {
-      result = await TvActions.playVod(siteKey, id);
+      result = await TvActions.playVod(siteKey, id, episode: episode);
     } else {
       result = <String, dynamic>{'ok': false, 'message': 'url 或 siteKey+id 必填'};
     }
@@ -786,6 +968,13 @@ class ControlServer {
 
   Future<Response> _tvRefresh(Request request) async =>
       _actionsResponse(await TvActions.refreshLive());
+
+  Future<Response> _cacheClear(Request request) async =>
+      _actionsResponse(AppCache.clearCache());
+
+  Future<Response> _dataClear(Request request) async => _actionsResponse(
+        await AppCache.clearAll(appState: _appStateRef, theme: _themeRef),
+      );
 
   Future<Response> _updateSettings(Request request) async {
     final body = await _readJson(request);

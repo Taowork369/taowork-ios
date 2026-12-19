@@ -1,5 +1,7 @@
 import Foundation
+import Darwin
 import UIKit
+import AVKit
 import Vision
 import Flutter
 import Photos
@@ -11,9 +13,11 @@ final class NativeBridge: NSObject, FlutterPlugin {
 
   static let channelName = "com.taowork/native"
   static let dockChannelName = "com.taowork/glass_dock"
+  static let systemPlayerEventsName = "com.taowork/system_player/events"
 
   private var dockView: GlassDockPlatformView?
   private var textPickerDelegate: TextFilePickerDelegate?
+  private var systemPlayer: SystemPlayerViewController?
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let instance = NativeBridge()
@@ -35,6 +39,10 @@ final class NativeBridge: NSObject, FlutterPlugin {
     registrar.register(
       GlassNavigationBarFactory(messenger: registrar.messenger()),
       withId: GlassNavConstants.channelName)
+
+    let playerEvents = FlutterEventChannel(
+      name: systemPlayerEventsName, binaryMessenger: registrar.messenger())
+    playerEvents.setStreamHandler(SystemPlayerEventRelay.shared)
   }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -50,6 +58,12 @@ final class NativeBridge: NSObject, FlutterPlugin {
       result(ok)
     case "decodeText":
       decodeText(call, result)
+    case "deviceCapabilities":
+      deviceCapabilities(result)
+    case "openSystemPlayer":
+      openSystemPlayer(call, result)
+    case "closeSystemPlayer":
+      closeSystemPlayer(result)
     case "pickTextFile":
       pickTextFile(result)
     case "dockTap":
@@ -95,6 +109,89 @@ final class NativeBridge: NSObject, FlutterPlugin {
       vc = presented
     }
     return vc
+  }
+
+  // MARK: - 设备能力（用于屏蔽当前机型不支持的播放格式）
+
+  private func deviceCapabilities(_ result: @escaping FlutterResult) {
+    let system = UIDevice.current.systemVersion
+    let major = Int(system.split(separator: ".").first ?? "0") ?? 0
+    var size: Int = 0
+    sysctlbyname("hw.machine", nil, &size, nil, 0)
+    var buffer = [CChar](repeating: 0, count: max(size, 1))
+    sysctlbyname("hw.machine", &buffer, &size, nil, 0)
+    let machine = String(cString: buffer)
+    #if targetEnvironment(simulator)
+    let physical = false
+    #else
+    let physical = true
+    #endif
+    result([
+      "systemVersion": system,
+      "systemMajor": major,
+      "machine": machine,
+      "model": UIDevice.current.model,
+      "physical": physical,
+    ])
+  }
+
+  // MARK: - 系统播放器（AVPlayerViewController）
+
+  private func openSystemPlayer(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let urlString = args["url"] as? String,
+          let url = URL(string: urlString) else {
+      result(false)
+      return
+    }
+    // 若上一次调用尚未关闭，先静默释放，避免多个播放器叠加。
+    if systemPlayer != nil {
+      systemPlayer?.onDismiss = nil
+      systemPlayer?.dismiss(animated: false)
+      systemPlayer = nil
+    }
+    let item = AVPlayerItem(url: url)
+    let player = AVPlayer(playerItem: item)
+    let controller = SystemPlayerViewController()
+    controller.player = player
+    controller.modalPresentationStyle = .fullScreen
+    controller.showsPlaybackControls = true
+
+    if let ms = (args["positionMs"] as? NSNumber)?.int64Value, ms > 0 {
+      let time = CMTime(value: ms, timescale: 1000)
+      item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+        DispatchQueue.main.async { player.play() }
+      }
+    } else {
+      player.play()
+    }
+
+    controller.onDismiss = { [weak self] positionMs in
+      SystemPlayerEventRelay.shared.send([
+        "closed": true,
+        "positionMs": positionMs,
+      ])
+      self?.systemPlayer = nil
+    }
+    systemPlayer = controller
+
+    guard let presenter = Self.topViewController() else {
+      result(false)
+      return
+    }
+    presenter.present(controller, animated: true) {
+      result(true)
+    }
+  }
+
+  private func closeSystemPlayer(_ result: @escaping FlutterResult) {
+    guard let controller = systemPlayer else {
+      result(false)
+      return
+    }
+    controller.dismiss(animated: true) {
+      result(true)
+    }
   }
 
   // MARK: - Vision 文字识别
@@ -243,5 +340,41 @@ private final class TextFilePickerDelegate: NSObject, UIDocumentPickerDelegate {
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     result(nil)
+  }
+}
+
+/// 系统播放器关闭时回传进度，Flutter 侧据此更新「继续观看」。
+private final class SystemPlayerViewController: AVPlayerViewController {
+  var onDismiss: ((Int64) -> Void)?
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    guard isBeingDismissed || isMovingFromParent else { return }
+    let handler = onDismiss
+    onDismiss = nil
+    let seconds = player?.currentItem?.currentTime().seconds ?? 0
+    let ms = seconds.isFinite ? Int64(max(0, seconds) * 1000) : 0
+    handler?(ms)
+  }
+}
+
+private final class SystemPlayerEventRelay: NSObject, FlutterStreamHandler {
+  static let shared = SystemPlayerEventRelay()
+  private var sink: FlutterEventSink?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    sink = events
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    return nil
+  }
+
+  func send(_ event: [String: Any]) {
+    DispatchQueue.main.async { [weak self] in
+      self?.sink?(event)
+    }
   }
 }

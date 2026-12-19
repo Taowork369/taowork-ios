@@ -249,6 +249,7 @@ class Subscription {
     await saveLiveUrls(result.liveUrls);
     if (channels != null) await saveChannels(channels);
     if (name.isNotEmpty) await setName(name);
+    Maccms.clearCache();
     // 通知所有 TV 子页刷新，避免 IndexedStack 里已构建的页面仍是旧状态。
     revision.value++;
   }

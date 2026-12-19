@@ -127,6 +127,11 @@ const List<RecommendedSource> recommendedSources = <RecommendedSource>[
     url: 'http://xhztv.top/4k.json',
     note: '4K 专用 · 含标准采集接口',
   ),
+  RecommendedSource(
+    name: '猫TV cattv',
+    url: 'https://cdn.jsdelivr.net/gh/haha2313/cattv@main/conf.json',
+    note: '学习源 · 200+ 标准采集站与直播分组',
+  ),
 ];
 
 /// 订阅源注册表：支持多条源、删除、单条重测。

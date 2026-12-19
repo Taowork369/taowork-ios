@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/app_cache.dart';
 import '../../core/app_state.dart';
 import '../../core/control_server.dart';
 import '../../core/relay_client.dart';
@@ -46,6 +47,38 @@ class _ProfilePageState extends State<ProfilePage> {
       ..showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
       );
+  }
+
+  Future<void> _clearCache() async {
+    final bool? ok = await showAppConfirmDialog(
+      context,
+      title: '清除缓存数据',
+      message: '只清理图片、站点响应与检测缓存，报数草稿、排班、订阅源等本机记录都会保留。',
+      confirmText: '清除',
+    );
+    if (ok != true) return;
+    final Map<String, dynamic> result = AppCache.clearCache();
+    _snack(result['message']?.toString() ?? '已清除缓存');
+  }
+
+  Future<void> _clearAll() async {
+    final bool? ok = await showAppConfirmDialog(
+      context,
+      title: '一键清空软件数据',
+      message: '将删除报数草稿与历史、排班、设置、订阅源、收藏和播放进度，且不可恢复。'
+          '建议先导出备份。小豆控制令牌会保留。',
+      confirmText: '全部清空',
+      destructive: true,
+    );
+    if (ok != true) return;
+    final Map<String, dynamic> result = await AppCache.clearAll(
+      appState: context.read<AppState>(),
+      theme: context.read<ThemeController>(),
+    );
+    if (!mounted) return;
+    _nicknameController.text = context.read<AppState>().nickname;
+    setState(() {});
+    _snack(result['message']?.toString() ?? '已清空全部数据');
   }
 
   Future<void> _pickAvatar() async {
@@ -321,6 +354,18 @@ class _ProfilePageState extends State<ProfilePage> {
                   title: '从剪贴板导入备份',
                   subtitle: '粘贴之前导出的备份 JSON 即可恢复',
                   onTap: _importBackup,
+                ),
+                SettingsRow(
+                  icon: Icons.cleaning_services_outlined,
+                  title: '清除缓存数据',
+                  subtitle: '只清图片与网络缓存，不动本机记录',
+                  onTap: _clearCache,
+                ),
+                SettingsRow(
+                  icon: Icons.delete_forever_outlined,
+                  title: '一键清空软件数据',
+                  subtitle: '删除全部本机数据，操作不可恢复',
+                  onTap: _clearAll,
                   showDivider: false,
                 ),
               ],

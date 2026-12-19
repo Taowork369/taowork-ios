@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'maccms.dart';
+import 'playback_support.dart';
 import 'source_registry.dart';
 import 'subscription.dart';
 import 'tv_source.dart';
@@ -27,13 +28,115 @@ class _ParsedInput {
 
 /// 娱乐页统一动作层：界面与小豆远程指令共用同一套逻辑。
 /// 关键原则：任何源在加入前必须实际请求检测，失效源直接拒绝并给出原因。
+class _CheckCache {
+  const _CheckCache(this.result, this.at);
+
+  final Map<String, dynamic> result;
+  final DateTime at;
+}
+
 class TvActions {
   static final ValueNotifier<Map<String, dynamic>?> playRequest =
       ValueNotifier<Map<String, dynamic>?>(null);
   static final ValueNotifier<String?> sectionRequest =
       ValueNotifier<String?>(null);
 
-  static const Duration _checkTimeout = Duration(seconds: 10);
+  static const Duration _checkTimeout = Duration(seconds: 6);
+  static const int _maxCheckSites = 10;
+  static const int _maxCheckLive = 4;
+  static const int _maxConcurrent = 5;
+  static final Map<String, _CheckCache> _checkCache = <String, _CheckCache>{};
+
+  /// 并发受限地跑检测：避免一次配置里几百个源同时发请求把网络打满。
+  static Future<List<R>> _mapLimited<T, R>(
+    List<T> items,
+    Future<R> Function(T item) worker, {
+    int concurrency = _maxConcurrent,
+  }) async {
+    if (items.isEmpty) return <R>[];
+    final List<R> results = <R>[];
+    int next = 0;
+    Future<void> runner() async {
+      while (true) {
+        final int i = next++;
+        if (i >= items.length) return;
+        results.add(await worker(items[i]));
+      }
+    }
+
+    final int lanes = concurrency.clamp(1, items.length);
+    await Future.wait<List<void>>(
+      List<int>.generate(lanes, (int i) => i).map((_) async {
+        await runner();
+        return <void>[];
+      }),
+    );
+    return results;
+  }
+
+  /// 首页快速起播：最多试 8 个源，5 并发，首个成功立即返回。
+  static Future<Map<String, dynamic>> loadHomeFast(
+    List<MaccmsSite> sites, {
+    int start = 0,
+  }) async {
+    if (sites.isEmpty) {
+      return <String, dynamic>{'ok': false, 'message': '没有可用点播源'};
+    }
+    final List<MaccmsSite> candidates = <MaccmsSite>[];
+    final Set<String> seen = <String>{};
+    for (int k = 0; k < sites.length && candidates.length < 8; k++) {
+      final MaccmsSite s = sites[(start + k) % sites.length];
+      if (seen.add(s.api)) candidates.add(s);
+    }
+    final List<Map<String, dynamic>> results = await _mapLimited<MaccmsSite, Map<String, dynamic>>(
+      candidates,
+      (MaccmsSite site) async {
+        final Stopwatch sw = Stopwatch()..start();
+        try {
+          final VodHome home = await Maccms.home(site).timeout(_checkTimeout);
+          sw.stop();
+          return <String, dynamic>{
+            'ok': true,
+            'site': site,
+            'home': home,
+            'ms': sw.elapsedMilliseconds,
+          };
+        } catch (e) {
+          sw.stop();
+          return <String, dynamic>{
+            'ok': false,
+            'site': site,
+            'message': _short(e),
+          };
+        }
+      },
+    );
+    Map<String, dynamic>? hit;
+    for (final Map<String, dynamic> r in results) {
+      if (r['ok'] == true) {
+        hit = r;
+        break;
+      }
+    }
+    if (hit != null) {
+      return <String, dynamic>{
+        'ok': true,
+        'site': hit['site'],
+        'home': hit['home'],
+        'ms': hit['ms'],
+      };
+    }
+    return <String, dynamic>{
+      'ok': false,
+      'message': '前 ${candidates.length} 个源均不可用，请到订阅源重新检测',
+    };
+  }
+
+  /// 清缓存：站点响应缓存、源检测缓存、订阅变更通知计数不重置。
+  static void clearRuntimeCache() {
+    _checkCache.clear();
+    Maccms.clearCache();
+  }
 
   static void navigate(String section) {
     final value = section.trim().toLowerCase();
@@ -210,14 +313,43 @@ class TvActions {
     }
   }
 
-  /// 检测一个源：只有真实请求成功的站点/直播地址才会出现在结果里。
-  static Future<Map<String, dynamic>> check(String input) async {
+  /// 检测一个源：只做快速抽样，真实请求通过的站点/直播地址才会加入。
+  /// 重试时传 force:true 跳过缓存；普通添加复用 5 分钟内结果。
+  static Future<Map<String, dynamic>> check(
+    String input, {
+    bool force = false,
+  }) async {
+    final String key = input.trim();
+    if (!force) {
+      final _CheckCache? cached = _checkCache[key];
+      if (cached != null &&
+          DateTime.now().difference(cached.at) < const Duration(minutes: 5)) {
+        return cached.result;
+      }
+    }
     try {
       final _ParsedInput parsed = await _parse(input);
+      final Set<String> seenApi = <String>{};
+      final List<MaccmsSite> candidates = <MaccmsSite>[];
+      for (final MaccmsSite site in parsed.sites) {
+        if (candidates.length >= _maxCheckSites) break;
+        if (seenApi.add(site.api)) candidates.add(site);
+      }
+      final List<String> liveCandidates = parsed.liveUrls
+          .toSet()
+          .take(_maxCheckLive)
+          .toList();
+
       final List<Map<String, dynamic>> siteResults =
-          await Future.wait(parsed.sites.map(_checkSite));
+          await _mapLimited<MaccmsSite, Map<String, dynamic>>(
+        candidates,
+        _checkSite,
+      );
       final List<Map<String, dynamic>> liveResults =
-          await Future.wait(parsed.liveUrls.map(_checkLive));
+          await _mapLimited<String, Map<String, dynamic>>(
+        liveCandidates,
+        _checkLive,
+      );
 
       final List<MaccmsSite> sites = <MaccmsSite>[];
       final List<String> liveUrls = <String>[];
@@ -247,14 +379,17 @@ class TvActions {
       final String skippedText = parsed.skippedCount > 0
           ? '；已跳过 ${parsed.skippedCount} 个脚本源（iOS 不支持 jar/js）'
           : '';
+      final String sampled = parsed.sites.length > candidates.length
+          ? '（快速抽样 ${candidates.length}/${parsed.sites.length}）'
+          : '';
       final String message = ok
-          ? '检测通过：${sites.length} 个点播源 · ${liveUrls.length + (parsed.channels.isNotEmpty ? 1 : 0)} 个直播源'
+          ? '检测通过$sampled：${sites.length} 个点播源 · ${liveUrls.length + (parsed.channels.isNotEmpty ? 1 : 0)} 个直播源'
               '$failureText$skippedText'
-          : '检测失败：没有可用源'
+          : '检测失败$sampled：没有可用源'
               '${failures.isEmpty ? '' : '\n' + failures.take(5).join('\n')}'
               '$skippedText';
 
-      return <String, dynamic>{
+      final Map<String, dynamic> result = <String, dynamic>{
         'ok': ok,
         'message': message,
         'name': parsed.name,
@@ -265,6 +400,8 @@ class TvActions {
         'failures': failures,
         'siteKeys': sites.map((MaccmsSite s) => s.key).toList(),
       };
+      _checkCache[key] = _CheckCache(result, DateTime.now());
+      return result;
     } catch (e) {
       return <String, dynamic>{
         'ok': false,
@@ -373,40 +510,103 @@ class TvActions {
     };
   }
 
-  static Future<Map<String, dynamic>> delete(String id) async {
-    final SubscriptionSource? source = SourceRegistry.load()
-        .where((SubscriptionSource s) => s.id == id)
-        .isEmpty
-        ? null
-        : SourceRegistry.load().firstWhere((SubscriptionSource s) => s.id == id);
-    if (source == null) {
-      return <String, dynamic>{'ok': false, 'message': '未找到该订阅源'};
+  /// 按「剩余仍可用订阅源」重建有效站点，避免多个源共用同一站点时误删。
+  static Future<Map<String, dynamic>> _rebuildFromSources(
+    List<SubscriptionSource> sources,
+  ) async {
+    final Set<String> keys = <String>{};
+    final Set<String> urls = <String>{};
+    for (final SubscriptionSource s in sources) {
+      if (!s.lastOk) continue;
+      keys.addAll(s.siteKeys);
+      urls.addAll(s.liveUrls);
     }
     final List<MaccmsSite> sites = Subscription.loadSites()
-        .where((MaccmsSite s) => !source.siteKeys.contains(s.key))
+        .where((MaccmsSite s) => keys.contains(s.key))
         .toList();
     final List<String> liveUrls = Subscription.loadLiveUrls()
-        .where((String u) => !source.liveUrls.contains(u))
+        .where((String u) => urls.contains(u))
         .toList();
     final List<LiveChannel> channels = Subscription.loadChannels()
-        .where((LiveChannel c) => !source.liveUrls.contains(c.url))
+        .where((LiveChannel c) => urls.contains(c.url))
         .toList();
     await Subscription.saveSites(sites);
     await Subscription.saveLiveUrls(liveUrls);
     await Subscription.saveChannels(channels);
-    await SourceRegistry.remove(id);
+    await SourceRegistry.save(sources);
+    Maccms.clearCache();
     Subscription.revision.value++;
     return <String, dynamic>{
-      'ok': true,
-      'message': '已删除订阅源：${source.name}',
-      'data': <String, dynamic>{
-        'sites': sites.length,
-        'liveChannels': channels.length,
-      },
+      'sites': sites.length,
+      'liveChannels': channels.length,
     };
   }
 
-  /// 重新检测：失效时移除该源贡献的站点，但保留条目显示失败原因。
+  static Future<Map<String, dynamic>> delete(String id) async {
+    final List<SubscriptionSource> all = SourceRegistry.load();
+    final int idx = all.indexWhere((SubscriptionSource s) => s.id == id);
+    if (idx < 0) {
+      return <String, dynamic>{'ok': false, 'message': '未找到该订阅源'};
+    }
+    final String name = all[idx].name;
+    all.removeAt(idx);
+    final Map<String, dynamic> counts = await _rebuildFromSources(all);
+    return <String, dynamic>{
+      'ok': true,
+      'message': '已删除订阅源：$name',
+      'data': counts,
+    };
+  }
+
+  static Future<Map<String, dynamic>> deleteMany(List<String> ids) async {
+    final Set<String> target = ids.toSet();
+    final List<SubscriptionSource> all = SourceRegistry.load();
+    final int before = all.length;
+    all.removeWhere((SubscriptionSource s) => target.contains(s.id));
+    final int removed = before - all.length;
+    if (removed == 0) {
+      return <String, dynamic>{'ok': false, 'message': '没有选中任何订阅源'};
+    }
+    final Map<String, dynamic> counts = await _rebuildFromSources(all);
+    return <String, dynamic>{
+      'ok': true,
+      'message': '已删除 $removed 条订阅源',
+      'data': counts,
+    };
+  }
+
+  static Future<Map<String, dynamic>> clearAll() async {
+    await SourceRegistry.save(<SubscriptionSource>[]);
+    await Subscription.saveSites(<MaccmsSite>[]);
+    await Subscription.saveLiveUrls(<String>[]);
+    await Subscription.saveChannels(<LiveChannel>[]);
+    await Subscription.setName('');
+    Maccms.clearCache();
+    Subscription.revision.value++;
+    return <String, dynamic>{
+      'ok': true,
+      'message': '已清空全部订阅源',
+      'data': <String, dynamic>{'sites': 0, 'liveChannels': 0},
+    };
+  }
+
+  static Future<Map<String, dynamic>> deleteInvalid() async {
+    final List<SubscriptionSource> all = SourceRegistry.load();
+    final List<SubscriptionSource> kept =
+        all.where((SubscriptionSource s) => s.lastOk).toList();
+    final int removed = all.length - kept.length;
+    if (removed == 0) {
+      return <String, dynamic>{'ok': false, 'message': '没有失效源'};
+    }
+    final Map<String, dynamic> counts = await _rebuildFromSources(kept);
+    return <String, dynamic>{
+      'ok': true,
+      'message': '已清理 $removed 条失效源',
+      'data': counts,
+    };
+  }
+
+  /// 重新检测：跳过缓存，按最新结果重建该源贡献的站点/直播。
   static Future<Map<String, dynamic>> retest(String id) async {
     final List<SubscriptionSource> all = SourceRegistry.load();
     final int idx = all.indexWhere((SubscriptionSource s) => s.id == id);
@@ -414,77 +614,43 @@ class TvActions {
       return <String, dynamic>{'ok': false, 'message': '未找到该订阅源'};
     }
     final SubscriptionSource old = all[idx];
-    final Map<String, dynamic> checked = await check(old.input);
-    if (checked['ok'] != true) {
-      final List<MaccmsSite> sites = Subscription.loadSites()
-          .where((MaccmsSite s) => !old.siteKeys.contains(s.key))
-          .toList();
-      final List<String> liveUrls = Subscription.loadLiveUrls()
-          .where((String u) => !old.liveUrls.contains(u))
-          .toList();
-      final List<LiveChannel> channels = Subscription.loadChannels()
-          .where((LiveChannel c) => !old.liveUrls.contains(c.url))
-          .toList();
-      await Subscription.saveSites(sites);
-      await Subscription.saveLiveUrls(liveUrls);
-      await Subscription.saveChannels(channels);
-      await SourceRegistry.upsert(old.copyWith(
-        lastOk: false,
-        lastMessage: checked['message'] as String,
-        siteCount: 0,
-        liveCount: 0,
-        siteKeys: <String>[],
-        liveUrls: <String>[],
-      ));
-      Subscription.revision.value++;
-      return <String, dynamic>{
-        'ok': false,
-        'message': checked['message'],
-        'data': <String, dynamic>{'failures': checked['failures']},
-      };
-    }
-
-    final List<MaccmsSite> sites = Subscription.loadSites();
-    final Set<String> keys = sites.map((MaccmsSite s) => s.key).toSet();
-    for (final MaccmsSite s in (checked['sites'] as List<MaccmsSite>)) {
-      if (keys.add(s.key)) sites.add(s);
-    }
-    final List<String> liveUrls = Subscription.loadLiveUrls();
-    final Set<String> urls = liveUrls.toSet();
-    for (final String u in (checked['liveUrls'] as List<String>)) {
-      if (urls.add(u)) liveUrls.add(u);
-    }
-    final List<LiveChannel> channels = Subscription.loadChannels();
-    final Set<String> channelUrls = channels.map((LiveChannel c) => c.url).toSet();
-    for (final LiveChannel c in (checked['channels'] as List<LiveChannel>)) {
-      if (channelUrls.add(c.url)) channels.add(c);
-    }
-    await Subscription.saveSites(sites);
-    await Subscription.saveLiveUrls(liveUrls);
-    await Subscription.saveChannels(channels);
-    final List<String> finalKeys = (checked['siteKeys'] as List<String>);
-    final List<String> finalUrls = <String>[
-      ...(checked['liveUrls'] as List<String>),
-      ...(checked['channels'] as List<LiveChannel>).map((LiveChannel c) => c.url),
-    ];
-    await SourceRegistry.upsert(old.copyWith(
-      lastOk: true,
+    final Map<String, dynamic> checked =
+        await check(old.input, force: true);
+    final bool ok = checked['ok'] == true;
+    final List<String> finalKeys = ok
+        ? (checked['siteKeys'] as List<String>)
+        : <String>[];
+    final List<String> finalUrls = ok
+        ? <String>[
+            ...(checked['liveUrls'] as List<String>),
+            ...(checked['channels'] as List<LiveChannel>)
+                .map((LiveChannel c) => c.url),
+          ]
+        : <String>[];
+    all[idx] = old.copyWith(
+      lastOk: ok,
       lastMessage: checked['message'] as String,
       siteCount: finalKeys.length,
       liveCount: finalUrls.length,
       siteKeys: finalKeys,
       liveUrls: finalUrls,
-    ));
-    Subscription.revision.value++;
+    );
+    final Map<String, dynamic> counts = await _rebuildFromSources(all);
     return <String, dynamic>{
-      'ok': true,
+      'ok': ok,
       'message': checked['message'] as String,
-      'data': <String, dynamic>{'sites': sites.length, 'liveChannels': channels.length},
+      'data': <String, dynamic>{
+        ...counts,
+        'failures': checked['failures'],
+      },
     };
   }
 
-  /// 聚合搜索：遍历所有已检测通过的站点，单站失败不影响其他结果。
-  static Future<Map<String, dynamic>> search(String keyword) async {
+  /// 聚合搜索：并发受限、边搜边出结果，单站失败不影响其他源。
+  static Future<Map<String, dynamic>> search(
+    String keyword, {
+    void Function(int count, int total)? onProgress,
+  }) async {
     final String kw = keyword.trim();
     if (kw.isEmpty) {
       return <String, dynamic>{
@@ -493,29 +659,40 @@ class TvActions {
         'data': <String, dynamic>{'hits': <Map<String, dynamic>>[]},
       };
     }
+    final Set<String> seen = <String>{};
     final List<MaccmsSite> sites = Subscription.loadSites()
-        .where((MaccmsSite s) => s.searchable)
+        .where((MaccmsSite s) => s.searchable && seen.add(s.api))
+        .take(12)
         .toList();
     final List<Map<String, dynamic>> hits = <Map<String, dynamic>>[];
     final List<String> errors = <String>[];
-    await Future.wait(sites.map((MaccmsSite site) async {
-      try {
-        final List<VodItem> rows =
-            await Maccms.search(site, kw).timeout(_checkTimeout);
-        for (final VodItem item in rows.take(30)) {
-          hits.add(<String, dynamic>{
-            'siteKey': site.key,
-            'siteName': site.name,
-            'id': item.id,
-            'name': item.name,
-            'pic': item.pic,
-            'remarks': item.remarks,
-          });
+    await _mapLimited<MaccmsSite, void>(
+      sites,
+      (MaccmsSite site) async {
+        try {
+          final List<VodItem> rows =
+              await Maccms.search(site, kw).timeout(_checkTimeout);
+          for (final VodItem item in rows.take(30)) {
+            hits.add(<String, dynamic>{
+              'siteKey': site.key,
+              'siteName': site.name,
+              'id': item.id,
+              'name': item.name,
+              'pic': item.pic,
+              'remarks': item.remarks,
+              'category': item.category,
+              'year': item.year,
+              'area': item.area,
+              'tag': item.tag,
+            });
+          }
+          onProgress?.call(hits.length, sites.length);
+        } catch (e) {
+          errors.add('${site.name}：${_short(e)}');
+          onProgress?.call(hits.length, sites.length);
         }
-      } catch (e) {
-        errors.add('${site.name}：${_short(e)}');
-      }
-    }));
+      },
+    );
     return <String, dynamic>{
       'ok': hits.isNotEmpty,
       'message': hits.isEmpty
@@ -525,11 +702,16 @@ class TvActions {
         'hits': hits,
         'errors': errors,
         'keyword': kw,
+        'searched': sites.length,
       },
     };
   }
 
-  static Future<Map<String, dynamic>> playVod(String siteKey, String id) async {
+  static Future<Map<String, dynamic>> playVod(
+    String siteKey,
+    String id, {
+    String episode = '',
+  }) async {
     final MaccmsSite? site = Subscription.loadSites()
         .where((MaccmsSite s) => s.key == siteKey)
         .isEmpty
@@ -543,21 +725,82 @@ class TvActions {
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         return <String, dynamic>{'ok': false, 'message': '该影片没有可播放线路'};
       }
-      final VodEpisode ep = detail.lines.first.episodes.first;
+      final List<VodPlayLine> lines = detail.lines
+          .map((VodPlayLine line) => VodPlayLine(
+                name: line.name,
+                episodes: line.episodes
+                    .where((VodEpisode ep) => _episodeSupported(ep.url))
+                    .toList(),
+              ))
+          .where((VodPlayLine line) => line.episodes.isNotEmpty)
+          .toList();
+      if (lines.isEmpty) {
+        return <String, dynamic>{
+          'ok': false,
+          'message': '该影片线路均为当前 iPhone 不支持的格式'
+        };
+      }
+      final int lineIndex = episode.isEmpty
+          ? 0
+          : lines.indexWhere((VodPlayLine line) => line.episodes.any(
+                (VodEpisode ep) => _episodeNameMatches(ep.name, episode),
+              ));
+      final int safeLine = lineIndex < 0 ? 0 : lineIndex;
+      final List<VodEpisode> episodes = lines[safeLine].episodes;
+      final int epIndex = episode.isEmpty
+          ? 0
+          : episodes.indexWhere(
+              (VodEpisode ep) => _episodeNameMatches(ep.name, episode));
+      final int safeEp = epIndex < 0 ? 0 : epIndex;
+      final VodEpisode ep = episodes[safeEp];
+      final List<TvSource> alternates = <TvSource>[];
+      for (final VodPlayLine line in lines) {
+        for (final VodEpisode alt in line.episodes) {
+          if (alt.url == ep.url) continue;
+          if (alternates.length >= 8) break;
+          alternates.add(TvSource(
+            id: '${site.key}_${id}_${alt.name}',
+            name: '${detail.name} · ${alt.name}',
+            url: alt.url,
+            kind: 'network',
+            group: line.name,
+          ));
+        }
+      }
       playRequest.value = <String, dynamic>{
         'source': TvSource(
           id: '${site.key}_${id}_${ep.name}',
           name: '${detail.name} · ${ep.name}',
           url: ep.url,
           kind: 'network',
-          group: detail.lines.first.name,
+          group: lines[safeLine].name,
         ),
+        'alternates': alternates,
         'at': DateTime.now().microsecondsSinceEpoch,
       };
-      return <String, dynamic>{'ok': true, 'message': '已开始播放 ${detail.name}'};
+      return <String, dynamic>{
+        'ok': true,
+        'message': '已开始播放 ${detail.name} ${ep.name}',
+        'data': <String, dynamic>{
+          'episode': ep.name,
+          'line': lines[safeLine].name,
+          'alternates': alternates.length,
+        },
+      };
     } catch (e) {
       return <String, dynamic>{'ok': false, 'message': '播放失败：${_short(e)}'};
     }
+  }
+
+  static bool _episodeSupported(String url) => PlaybackSupport.supports(url);
+
+  static bool _episodeNameMatches(String name, String query) {
+    final String n = name.toLowerCase().replaceAll(RegExp(r'\s'), '');
+    final String q = query.toLowerCase().replaceAll(RegExp(r'\s'), '');
+    if (n == q || n.contains(q)) return true;
+    final String digits = query.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return false;
+    return n.contains(digits) || n.contains(digits.padLeft(2, '0'));
   }
 
   static Map<String, dynamic> playLive(String url) {

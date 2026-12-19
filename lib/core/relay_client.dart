@@ -42,7 +42,12 @@ class RelayConfig {
         'shift.template.list / shift.template.save / shift.template.apply / shift.template.delete / '
         'shift.swap.list / shift.swap.add / shift.swap.update / shift.swap.delete / '
         'navigate / settings.update（含 theme.set / emoji.set / avatar.set / report.copy / report.clear / report.stamp）/ '
-        'diagnostics / storage.restore / logs / ping',
+        'tv.sources / tv.source.add / tv.source.add-many / tv.source.delete / tv.source.delete-many / '
+        'tv.source.clear / tv.source.delete-invalid / tv.source.retest / tv.source.test / '
+        'tv.search / tv.search.exact / tv.search.fuzzy / tv.find / tv.episode / tv.detail / '
+        'tv.favorite / tv.history / tv.history.clear / tv.favorites / tv.live.search / '
+        'tv.ui / tv.play / tv.navigate / tv.refresh / '
+        'cache.clear / data.clear / diagnostics / storage.restore / logs / ping',
       ].join('\n');
 }
 
@@ -481,17 +486,83 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         method = 'POST';
         path = '/api/tv/source/add';
         break;
+      case 'tv.source.add-many':
+        method = 'POST';
+        path = '/api/tv/source/add-many';
+        break;
       case 'tv.source.delete':
         method = 'POST';
         path = '/api/tv/source/delete';
+        break;
+      case 'tv.source.delete-many':
+        method = 'POST';
+        path = '/api/tv/source/delete-many';
+        break;
+      case 'tv.source.clear':
+        method = 'POST';
+        path = '/api/tv/source/clear';
+        break;
+      case 'tv.source.delete-invalid':
+        method = 'POST';
+        path = '/api/tv/source/delete-invalid';
+        break;
+      case 'tv.source.retest':
+        method = 'POST';
+        path = '/api/tv/source/retest';
         break;
       case 'tv.source.test':
         method = 'POST';
         path = '/api/tv/source/test';
         break;
+      case 'tv.search.exact':
+        method = 'POST';
+        path = '/api/tv/search';
+        params = <String, dynamic>{...params, 'mode': 'exact'};
+        break;
+      case 'tv.search.fuzzy':
+        method = 'POST';
+        path = '/api/tv/search';
+        params = <String, dynamic>{...params, 'mode': 'fuzzy'};
+        break;
       case 'tv.search':
         method = 'POST';
         path = '/api/tv/search';
+        break;
+      case 'tv.find':
+        method = 'POST';
+        path = '/api/tv/find';
+        break;
+      case 'tv.episode':
+        method = 'POST';
+        path = '/api/tv/episode';
+        break;
+      case 'tv.detail':
+        method = 'POST';
+        path = '/api/tv/detail';
+        break;
+      case 'tv.favorite':
+        method = 'POST';
+        path = '/api/tv/favorite';
+        break;
+      case 'tv.history':
+        method = 'GET';
+        path = '/api/tv/history';
+        break;
+      case 'tv.history.clear':
+        method = 'POST';
+        path = '/api/tv/history/clear';
+        break;
+      case 'tv.favorites':
+        method = 'GET';
+        path = '/api/tv/favorites';
+        break;
+      case 'tv.live.search':
+        method = 'POST';
+        path = '/api/tv/live/search';
+        break;
+      case 'tv.ui':
+        method = 'POST';
+        path = '/api/tv/ui';
         break;
       case 'tv.play':
         method = 'POST';
@@ -504,6 +575,14 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
       case 'tv.refresh':
         method = 'POST';
         path = '/api/tv/refresh';
+        break;
+      case 'cache.clear':
+        method = 'POST';
+        path = '/api/cache/clear';
+        break;
+      case 'data.clear':
+        method = 'POST';
+        path = '/api/data/clear';
         break;
       case 'settings.update':
         method = 'POST';

@@ -5,16 +5,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/native_service.dart';
 import '../../widgets/ui.dart';
+import 'playback_support.dart';
+import 'tv_remote.dart';
 import 'tv_source.dart';
 
 /// 影院播放器：全屏、可隐藏 HUD、拖拽进度、倍速、双击暂停、左右滑快进快退。
-/// 借用 Marco Movie 的「低遮挡通透影院 HUD」思路，但用官方 video_player 实现，
-/// 无原生代码、无额外依赖。
+/// 支持多线路自动切换：首帧超时或线路失败时自动尝试下一条，减少缓冲等待。
 class PlayerPage extends StatefulWidget {
-  const PlayerPage({super.key, required this.source});
+  const PlayerPage({
+    super.key,
+    required this.source,
+    this.alternates = const <TvSource>[],
+  });
 
   final TvSource source;
+  final List<TvSource> alternates;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -27,49 +34,261 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _hudVisible = true;
   bool _locked = false;
   Timer? _hudTimer;
+  Timer? _stallTimer;
+  Timer? _tickTimer;
   double _speed = 1.0;
   int _lastSavedMs = 0;
   int _resumeMs = 0;
+  bool _firstFrameReady = false;
+  bool _lastBuffering = false;
+  bool _switching = false;
+  int _candidateIndex = 0;
+  late final List<TvSource> _candidates;
+
+  // 默认直接调用 iOS 系统播放器；内置播放器作为可用性兜底。
+  StreamSubscription<Map<String, dynamic>>? _playerEvents;
+  bool _systemOpened = false;
+  bool _useEmbedded = false;
+  bool _landscape = false;
+
+  TvSource get _currentSource => _candidates[_candidateIndex];
 
   @override
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _setup();
+    _candidates = <TvSource>[widget.source, ...widget.alternates]
+        .where((TvSource s) => PlaybackSupport.supports(s.url))
+        .toList();
+    if (_candidates.isEmpty) _candidates.add(widget.source);
+    _resumeMs = widget.source.positionMs;
+    _playerEvents =
+        NativeService.systemPlayerEvents.listen(_onSystemPlayerClosed);
+    TvRemote.uiRequest.addListener(_onRemoteUi);
+    unawaited(_openSystemPlayer());
+  }
+
+  void _onRemoteUi() {
+    final Map<String, dynamic>? req = TvRemote.uiRequest.value;
+    if (req == null || !mounted) return;
+    final String action = req['action']?.toString() ?? '';
+    if (action == 'orientation') {
+      final bool landscape = req['landscape'] == true;
+      _landscape = landscape;
+      unawaited(NativeService.setLandscape(landscape));
+      setState(() {});
+      return;
+    }
+    if (action == 'systemPlayer' && _useEmbedded) {
+      unawaited(_openSystemPlayer());
+      return;
+    }
+    if (_useEmbedded) {
+      if (action == 'speed' && req['speed'] is num) {
+        _speed = (req['speed'] as num).toDouble();
+        _controller?.setPlaybackSpeed(_speed);
+        _pokeHud();
+      } else if (action == 'seek' && req['seconds'] is num) {
+        _seekBy(Duration(milliseconds: (req['seconds'] as num).toDouble() * 1000).round());
+      } else if (action == 'playback') {
+        final String command = (req['command'] ?? 'toggle').toString();
+        final VideoPlayerController? c = _controller;
+        if (c != null && c.value.isInitialized) {
+          if (command == 'pause') {
+            c.pause();
+            _persistPosition();
+          } else if (command == 'play') {
+            c.play();
+          } else {
+            _togglePlay();
+          }
+          _pokeHud();
+        }
+      } else if (action == 'lock') {
+        setState(() => _locked = req['locked'] == true);
+        _pokeHud();
+      } else if (action == 'nextLine' && _candidates.length > 1) {
+        unawaited(_openCandidate((_candidateIndex + 1) % _candidates.length));
+      }
+    }
+  }
+
+  Future<void> _openSystemPlayer() async {
+    final bool ok = await NativeService.openSystemPlayer(
+      _currentSource.url,
+      positionMs: _resumeMs,
+    );
+    if (!mounted) return;
+    if (ok) {
+      setState(() {
+        _systemOpened = true;
+        _useEmbedded = false;
+      });
+      return;
+    }
+    // 非 iOS / 系统播放器不可用时无感降级，不让用户卡住。
+    setState(() => _useEmbedded = true);
+    _snack('系统播放器不可用，已切换内置播放器');
+    await _setup();
+  }
+
+  void _onSystemPlayerClosed(Map<String, dynamic> event) {
+    if (!mounted || !_systemOpened) return;
+    final Object? ms = event['positionMs'];
+    if (ms is int) _resumeMs = ms;
+    _systemOpened = false;
+    _finish();
+  }
+
+  Future<void> _switchToEmbedded() async {
+    await NativeService.closeSystemPlayer();
+    if (!mounted) return;
+    setState(() {
+      _systemOpened = false;
+      _useEmbedded = true;
+    });
+    await _setup();
+  }
+
+  Future<void> _toggleLandscape() async {
+    _landscape = !_landscape;
+    await NativeService.setLandscape(_landscape);
+    if (mounted) setState(() {});
   }
 
   Future<void> _setup() async {
-    final TvSource source = widget.source;
+    await _openCandidate(0);
+  }
+
+  Future<void> _openCandidate(int index) async {
+    if (index >= _candidates.length) {
+      if (!mounted) return;
+      setState(() {
+        _switching = false;
+        _error = '所有线路均无法播放，请返回换一个片源';
+      });
+      return;
+    }
+    _stallTimer?.cancel();
+    _tickTimer?.cancel();
+    _controller?.removeListener(_onControllerUpdate);
+    _controller?.dispose();
+
+    setState(() {
+      _switching = true;
+      _candidateIndex = index;
+      _initialized = false;
+      _error = null;
+      _firstFrameReady = false;
+      _lastBuffering = false;
+    });
+
+    final TvSource source = _candidates[index];
     VideoPlayerController controller;
     try {
-      if (source.isNetwork) {
-        controller = VideoPlayerController.networkUrl(Uri.parse(source.url));
-      } else {
-        controller = VideoPlayerController.file(File(source.url));
-      }
+      controller = source.isNetwork
+          ? VideoPlayerController.networkUrl(Uri.parse(source.url))
+          : VideoPlayerController.file(File(source.url));
       _controller = controller;
+      controller.addListener(_onControllerUpdate);
       await controller.initialize();
       if (!mounted) return;
-      // 续播：从本地记录的位置恢复，但不能超过总时长。
-      final int resumeMs = source.positionMs;
-      _resumeMs = resumeMs;
-      final int totalMs = controller.value.duration.inMilliseconds;
-      if (resumeMs > 0 && resumeMs < totalMs - 1000) {
-        await controller.seekTo(Duration(milliseconds: resumeMs));
+      if (index == 0 && _resumeMs > 0) {
+        final int totalMs = controller.value.duration.inMilliseconds;
+        if (_resumeMs < totalMs - 1000) {
+          await controller.seekTo(Duration(milliseconds: _resumeMs));
+        }
       }
-      setState(() => _initialized = true);
+      await controller.setPlaybackSpeed(_speed);
       await controller.play();
+      if (!mounted) return;
+      setState(() {
+        _initialized = true;
+        _switching = false;
+      });
+      _startStallWatch();
+      _startTick();
       _scheduleHideHud();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '视频加载失败：${e.toString()}');
+      if (index + 1 < _candidates.length) {
+        await _openCandidate(index + 1);
+      } else {
+        setState(() {
+          _switching = false;
+          _error = '视频加载失败：${_short(e)}';
+        });
+      }
     }
+  }
+
+  String _short(Object e) {
+    final String text = e.toString().replaceAll(RegExp(r'\s+'), ' ');
+    return text.length > 120 ? '${text.substring(0, 120)}…' : text;
+  }
+
+  void _startStallWatch() {
+    _stallTimer?.cancel();
+    _stallTimer = Timer(const Duration(seconds: 7), () {
+      if (!mounted || _firstFrameReady || _switching) return;
+      final VideoPlayerController? c = _controller;
+      if (c == null || !c.value.isInitialized) return;
+      if (c.value.isPlaying || c.value.position.inMilliseconds > 0) {
+        _firstFrameReady = true;
+        return;
+      }
+      if (_candidateIndex + 1 < _candidates.length) {
+        _snack('线路较慢，正在自动切换…');
+        unawaited(_openCandidate(_candidateIndex + 1));
+      }
+    });
+  }
+
+  void _startTick() {
+    _tickTimer?.cancel();
+    _tickTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted || !_hudVisible) return;
+      setState(() {});
+    });
+  }
+
+  void _onControllerUpdate() {
+    final VideoPlayerController? c = _controller;
+    if (c == null || !mounted) return;
+    final VideoPlayerValue v = c.value;
+    if (v.hasError && !_switching) {
+      unawaited(_openCandidate(_candidateIndex + 1));
+      return;
+    }
+    if (!_firstFrameReady &&
+        (v.isPlaying || v.position.inMilliseconds > 0)) {
+      _firstFrameReady = true;
+      _stallTimer?.cancel();
+    }
+    if (v.isBuffering != _lastBuffering) {
+      _lastBuffering = v.isBuffering;
+      setState(() {});
+    }
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
   void dispose() {
     _hudTimer?.cancel();
+    _stallTimer?.cancel();
+    _tickTimer?.cancel();
+    TvRemote.uiRequest.removeListener(_onRemoteUi);
+    unawaited(_playerEvents?.cancel() ?? Future<void>.value());
+    if (_systemOpened) unawaited(NativeService.closeSystemPlayer());
+    if (_landscape) unawaited(NativeService.setLandscape(false));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _controller?.removeListener(_onControllerUpdate);
     _controller?.dispose();
     super.dispose();
   }
@@ -77,20 +296,26 @@ class _PlayerPageState extends State<PlayerPage> {
   void _persistPosition() {
     final VideoPlayerController? c = _controller;
     if (c == null || !c.value.isInitialized) return;
-      final int ms = c.value.position.inMilliseconds;
-      // 每 3 秒才写一次，避免频繁 IO。
-      if ((ms - _lastSavedMs).abs() < 3000) return;
-      _lastSavedMs = ms;
-      _resumeMs = ms;
-      // 退出时通过 Navigator.pop 把最新位置返回，由调用方统一持久化。
-    }
+    final int ms = c.value.position.inMilliseconds;
+    if ((ms - _lastSavedMs).abs() < 3000) return;
+    _lastSavedMs = ms;
+    _resumeMs = ms;
+  }
 
-    TvSource _resultSource() => widget.source.copyWithPosition(_resumeMs);
+  TvSource _resultSource() => TvSource(
+        id: _currentSource.id,
+        name: _currentSource.name,
+        url: _currentSource.url,
+        kind: _currentSource.kind,
+        group: _currentSource.group,
+        positionMs: _resumeMs,
+      );
 
-    void _finish() {
-      _persistPosition();
-      Navigator.of(context).pop(_resultSource());
-    }
+  void _finish() {
+    if (_useEmbedded) _persistPosition();
+    if (_landscape) unawaited(NativeService.setLandscape(false));
+    Navigator.of(context).pop(_resultSource());
+  }
 
   void _scheduleHideHud() {
     _hudTimer?.cancel();
@@ -159,6 +384,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _body(BuildContext context) {
+    if (_systemOpened) return _systemScreen(context);
     if (_error != null) {
       return Center(
         child: Padding(
@@ -174,17 +400,42 @@ class _PlayerPageState extends State<PlayerPage> {
                 style: TextStyle(fontSize: 15, color: AppTokens.primaryText(context)),
               ),
               const SizedBox(height: 18),
-              AppSecondaryButton(
-                text: '返回',
-                onPressed: _finish,
-              ),
+              if (_candidateIndex + 1 < _candidates.length)
+                AppSecondaryButton(
+                  text: '切换下一条线路',
+                  onPressed: () => unawaited(_openCandidate(_candidateIndex + 1)),
+                )
+              else
+                AppSecondaryButton(text: '返回', onPressed: _finish),
             ],
           ),
         ),
       );
     }
     if (!_initialized || _controller == null) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const CircularProgressIndicator(),
+            const SizedBox(height: 14),
+            Text(
+              _switching
+                  ? '正在连接线路 ${_candidateIndex + 1}/${_candidates.length}…'
+                  : '正在准备播放器…',
+              style: const TextStyle(fontSize: 13, color: Colors.white70),
+            ),
+            if (_candidateIndex + 1 < _candidates.length)
+              TextButton(
+                onPressed: () => unawaited(_openCandidate(_candidateIndex + 1)),
+                child: const Text(
+                  '太慢？切换线路',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ),
+          ],
+        ),
+      );
     }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -213,8 +464,83 @@ class _PlayerPageState extends State<PlayerPage> {
           if (_hudVisible && !_locked) _bottomBar(context),
           if (_locked) _lockBadge(context),
           if (_controller!.value.isBuffering)
-            const Center(child: CircularProgressIndicator()),
+            const IgnorePointer(
+              child: Center(child: CircularProgressIndicator()),
+            ),
         ],
+      ),
+    );
+  }
+
+  /// 系统播放器已全屏展示时的过渡页：只保留必要的操作与返回路径。
+  Widget _systemScreen(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const CircularProgressIndicator(color: Colors.white70),
+            const SizedBox(height: 18),
+            Text(
+              '正在使用系统播放器',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _currentSource.name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, color: Colors.white70),
+            ),
+            const SizedBox(height: 28),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SizedBox(
+                  height: 44,
+                  child: TextButton(
+                    onPressed: () => unawaited(_toggleLandscape()),
+                    child: Text(
+                      _landscape ? '切回竖屏' : '横屏播放',
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SizedBox(
+                  height: 44,
+                  child: TextButton(
+                    onPressed: () => unawaited(_switchToEmbedded()),
+                    child: const Text(
+                      '用内置播放器',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(
+              height: 44,
+              child: TextButton(
+                onPressed: () {
+                  unawaited(NativeService.closeSystemPlayer());
+                  _finish();
+                },
+                child: const Text(
+                  '返回详情页',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -249,17 +575,14 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
         child: Row(
           children: <Widget>[
-            _circleButton(Icons.arrow_back_ios_new, () {
-              _persistPosition();
-              _finish();
-            }),
+            _circleButton(Icons.arrow_back_ios_new, _finish, '返回'),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    widget.source.name,
+                    _currentSource.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -270,18 +593,43 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    widget.source.group,
+                    '${_currentSource.group} · 线路 ${_candidateIndex + 1}/${_candidates.length}',
                     style: const TextStyle(fontSize: 12, color: Color(0xB3FFFFFF)),
                   ),
                 ],
               ),
             ),
+            if (_candidates.length > 1)
+              TextButton(
+                onPressed: () => unawaited(
+                  _openCandidate(
+                    (_candidateIndex + 1) % _candidates.length,
+                  ),
+                ),
+                child: const Text(
+                  '换线',
+                  style: TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            _circleButton(
+              _landscape ? Icons.stay_current_portrait : Icons.screen_rotation,
+              () => unawaited(_toggleLandscape()),
+              _landscape ? '切回竖屏' : '横屏播放',
+            ),
+            const SizedBox(width: 8),
+            _circleButton(
+              Icons.open_in_new,
+              () => unawaited(_openSystemPlayer()),
+              '使用系统播放器',
+            ),
+            const SizedBox(width: 8),
             _circleButton(
               _locked ? Icons.lock : Icons.lock_open,
               () {
                 setState(() => _locked = !_locked);
                 if (!_locked) _pokeHud();
               },
+              _locked ? '解除锁定' : '锁定播放控制',
             ),
           ],
         ),
@@ -321,11 +669,20 @@ class _PlayerPageState extends State<PlayerPage> {
                 _circleButton(
                   value.isPlaying ? Icons.pause : Icons.play_arrow,
                   _togglePlay,
+                  value.isPlaying ? '暂停' : '播放',
                 ),
                 const SizedBox(width: 8),
-                _circleButton(Icons.replay_10, () => _seekBy(const Duration(seconds: -10))),
+                _circleButton(
+                  Icons.replay_10,
+                  () => _seekBy(const Duration(seconds: -10)),
+                  '后退 10 秒',
+                ),
                 const SizedBox(width: 8),
-                _circleButton(Icons.forward_10, () => _seekBy(const Duration(seconds: 10))),
+                _circleButton(
+                  Icons.forward_10,
+                  () => _seekBy(const Duration(seconds: 10)),
+                  '前进 10 秒',
+                ),
                 const Spacer(),
                 Text(
                   '${_fmt(value.position)} / ${_fmt(value.duration)}',
@@ -367,6 +724,7 @@ class _PlayerPageState extends State<PlayerPage> {
     return GestureDetector(
       onTap: _cycleSpeed,
       child: Container(
+        constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: Colors.white.withOpacity(0.16),
@@ -384,17 +742,21 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _circleButton(IconData icon, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.14),
-          shape: BoxShape.circle,
+  Widget _circleButton(IconData icon, VoidCallback onTap, String label) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.14),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 20, color: Colors.white),
         ),
-        child: Icon(icon, size: 20, color: Colors.white),
       ),
     );
   }
@@ -409,6 +771,7 @@ class _PlayerPageState extends State<PlayerPage> {
           _pokeHud();
         },
         child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(0.5),
@@ -433,8 +796,6 @@ class _PlayerPageState extends State<PlayerPage> {
     final int m = (total % 3600) ~/ 60;
     final int s = total % 60;
     String two(int v) => v.toString().padLeft(2, '0');
-    return h > 0
-        ? '${two(h)}:${two(m)}:${two(s)}'
-        : '${two(m)}:${two(s)}';
+    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 }

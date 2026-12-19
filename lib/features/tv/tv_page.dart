@@ -1,10 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../core/native_service.dart';
 import '../../widgets/ui.dart';
 import 'live_page.dart';
+import 'maccms.dart';
 import 'player_page.dart';
+import 'subscription.dart';
 import 'tv_actions.dart';
+import 'tv_remote.dart';
 import 'tv_source.dart';
+import 'vod_detail_page.dart';
 import 'vod_page.dart';
 
 /// 娱乐页：点播 / 直播。订阅源统一放到「我的 → 订阅源」里管理。
@@ -23,12 +30,14 @@ class _TvPageState extends State<TvPage> {
     super.initState();
     TvActions.sectionRequest.addListener(_onRemoteSection);
     TvActions.playRequest.addListener(_onRemotePlay);
+    TvRemote.uiRequest.addListener(_onRemoteUi);
   }
 
   @override
   void dispose() {
     TvActions.sectionRequest.removeListener(_onRemoteSection);
     TvActions.playRequest.removeListener(_onRemotePlay);
+    TvRemote.uiRequest.removeListener(_onRemoteUi);
     super.dispose();
   }
 
@@ -43,12 +52,66 @@ class _TvPageState extends State<TvPage> {
     if (req == null || !mounted) return;
     final Object? raw = req['source'];
     if (raw is! TvSource) return;
+    final Object? alternates = req['alternates'];
+    final List<TvSource> lines = alternates is List
+        ? alternates.whereType<TvSource>().toList()
+        : const <TvSource>[];
     // 小豆下发播放指令后，同一套播放器打开，手动/远程完全一致。
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) => PlayerPage(source: raw),
+        builder: (BuildContext context) => PlayerPage(
+          source: raw,
+          alternates: lines,
+        ),
       ),
     );
+  }
+
+  void _onRemoteUi() {
+    final Map<String, dynamic>? req = TvRemote.uiRequest.value;
+    if (req == null || !mounted) return;
+    final String action = req['action']?.toString() ?? '';
+    if (action == 'detail') {
+      unawaited(_openRemoteDetail(req));
+    } else if (action == 'orientation') {
+      unawaited(NativeService.setLandscape(req['landscape'] == true));
+    }
+  }
+
+  Future<void> _openRemoteDetail(Map<String, dynamic> req) async {
+    final String siteKey = (req['siteKey'] ?? '').toString();
+    final String id = (req['id'] ?? '').toString();
+    if (siteKey.isEmpty || id.isEmpty) return;
+    final List<MaccmsSite> sites = Subscription.loadSites()
+        .where((MaccmsSite s) => s.key == siteKey)
+        .toList();
+    if (sites.isEmpty || !mounted) return;
+    try {
+      final VodDetail detail = await Maccms.detail(sites.first, id);
+      if (!mounted) return;
+      final VodItem item = VodItem(
+        id: id,
+        name: detail.name,
+        pic: detail.pic,
+        remarks: detail.remarks,
+        category: detail.category,
+        year: detail.year,
+        area: detail.area,
+        tag: detail.tag,
+        actor: detail.actor,
+        director: detail.director,
+      );
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (BuildContext context) => VodDetailPage(
+            site: sites.first,
+            item: item,
+          ),
+        ),
+      );
+    } catch (_) {
+      // 远程打开失败不打断当前页，详情页接口本身已有超时与错误提示。
+    }
   }
 
   @override

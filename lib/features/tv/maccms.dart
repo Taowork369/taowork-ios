@@ -61,11 +61,23 @@ class VodItem {
     required this.name,
     this.pic = '',
     this.remarks = '',
+    this.category = '',
+    this.year = '',
+    this.area = '',
+    this.tag = '',
+    this.actor = '',
+    this.director = '',
   });
   final String id;
   final String name;
   final String pic;
   final String remarks;
+  final String category;
+  final String year;
+  final String area;
+  final String tag;
+  final String actor;
+  final String director;
 }
 
 /// 单集。
@@ -89,12 +101,24 @@ class VodDetail {
     this.pic = '',
     this.content = '',
     this.remarks = '',
+    this.category = '',
+    this.year = '',
+    this.area = '',
+    this.tag = '',
+    this.actor = '',
+    this.director = '',
     required this.lines,
   });
   final String name;
   final String pic;
   final String content;
   final String remarks;
+  final String category;
+  final String year;
+  final String area;
+  final String tag;
+  final String actor;
+  final String director;
   final List<VodPlayLine> lines;
 }
 
@@ -110,7 +134,40 @@ class VodHome {
   final int pageCount;
 }
 
+class _CacheEntry {
+  const _CacheEntry(this.value, this.at);
+
+  final Object value;
+  final DateTime at;
+}
+
 class Maccms {
+  /// 短 TTL 内存缓存：同一站点首页/分类/搜索连续切换时直接复用，
+  /// 避免重复 JSON 解码与网络等待。导入新源时统一 clearCache。
+  static final Map<String, _CacheEntry> _cache = <String, _CacheEntry>{};
+  static const Duration _listTtl = Duration(minutes: 3);
+  static const Duration _searchTtl = Duration(seconds: 30);
+  static const Duration _detailTtl = Duration(minutes: 5);
+
+  static void clearCache() => _cache.clear();
+
+  static String _cacheKey(MaccmsSite site, String action,
+      [String extra = '']) =>
+      '${site.type}|${site.api}|$action|$extra';
+
+  static T? _cached<T>(String key, Duration ttl) {
+    final _CacheEntry? e = _cache[key];
+    if (e == null) return null;
+    if (DateTime.now().difference(e.at) > ttl) {
+      _cache.remove(key);
+      return null;
+    }
+    return e.value is T ? e.value as T : null;
+  }
+
+  static void _remember(String key, Object value) =>
+      _cache[key] = _CacheEntry(value, DateTime.now());
+
   /// 下载纯文本，带连接/读取超时。
   /// 关键：先按字节读取，再按响应头 charset 解码；GBK/GB18030 交给 iOS
   /// NSString 解码，彻底解决采集站中文乱码。失败抛异常由调用方处理。
@@ -121,7 +178,7 @@ class Maccms {
     final Uri? uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme) throw const FormatException('无效地址');
     final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+      ..connectionTimeout = const Duration(seconds: 5);
     // 用户自导入的影视源大量使用自签证书；仅 TV 网络层放宽证书校验，
     // 避免 iPhone 上明明地址可访问却被证书拦截。
     client.badCertificateCallback =
@@ -129,18 +186,18 @@ class Maccms {
     try {
       final HttpClientRequest req = await client
           .getUrl(uri)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 8));
       req.headers.set(HttpHeaders.userAgentHeader, 'okhttp/3.12.13');
       req.headers.set(HttpHeaders.acceptHeader, '*/*');
       headers?.forEach((String k, String v) => req.headers.set(k, v));
       req.persistentConnection = false;
       final HttpClientResponse resp =
-          await req.close().timeout(const Duration(seconds: 12));
+          await req.close().timeout(const Duration(seconds: 8));
       final List<int> bytes = await resp
           .fold<List<int>>(<int>[], (List<int> acc, List<int> chunk) {
         acc.addAll(chunk);
         return acc;
-      }).timeout(const Duration(seconds: 12));
+      }).timeout(const Duration(seconds: 8));
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode}');
       }
@@ -197,36 +254,56 @@ class Maccms {
 
   /// 首页：ac=list，返回分类 + 首屏列表。
   static Future<VodHome> home(MaccmsSite site) async {
+    final String key = _cacheKey(site, 'home');
+    final VodHome? hit = _cached<VodHome>(key, _listTtl);
+    if (hit != null) return hit;
     final String raw = await fetchText(_endpoint(site, <String, String>{'ac': 'list'}).toString());
-    return site.isXml ? _homeXml(raw) : _homeJson(raw);
+    final VodHome result = site.isXml ? _homeXml(raw) : _homeJson(raw);
+    _remember(key, result);
+    return result;
   }
 
   /// 分类分页列表：ac=list&tid=&pg=。
   static Future<List<VodItem>> list(MaccmsSite site, String tid, int pg) async {
+    final String key = _cacheKey(site, 'list', '$tid|$pg');
+    final List<VodItem>? hit = _cached<List<VodItem>>(key, _listTtl);
+    if (hit != null) return hit;
     final String raw = await fetchText(_endpoint(site, <String, String>{
       'ac': 'list',
       'tid': tid,
       'pg': '$pg',
     }).toString());
-    return site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    final List<VodItem> result = site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    _remember(key, result);
+    return result;
   }
 
   /// 搜索：ac=detail&wd=。
   static Future<List<VodItem>> search(MaccmsSite site, String wd) async {
+    final String key = _cacheKey(site, 'search', wd);
+    final List<VodItem>? hit = _cached<List<VodItem>>(key, _searchTtl);
+    if (hit != null) return hit;
     final String raw = await fetchText(_endpoint(site, <String, String>{
       'ac': 'detail',
       'wd': wd,
     }).toString());
-    return site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    final List<VodItem> result = site.isXml ? _itemsXml(raw) : _itemsJson(raw);
+    _remember(key, result);
+    return result;
   }
 
   /// 详情：ac=detail&ids=。
   static Future<VodDetail> detail(MaccmsSite site, String id) async {
+    final String key = _cacheKey(site, 'detail', id);
+    final VodDetail? hit = _cached<VodDetail>(key, _detailTtl);
+    if (hit != null) return hit;
     final String raw = await fetchText(_endpoint(site, <String, String>{
       'ac': 'detail',
       'ids': id,
     }).toString());
-    return site.isXml ? _detailXml(raw, id) : _detailJson(raw, id);
+    final VodDetail result = site.isXml ? _detailXml(raw, id) : _detailJson(raw, id);
+    _remember(key, result);
+    return result;
   }
 
   // ---------- JSON 解析 ----------
@@ -270,6 +347,12 @@ class Maccms {
         name: _s(m['vod_name'] ?? m['name'] ?? '未命名'),
         pic: _s(m['vod_pic'] ?? m['pic']),
         remarks: _s(m['vod_remarks'] ?? m['remarks'] ?? m['type_name'] ?? ''),
+        category: _s(m['type_name'] ?? m['category'] ?? m['vod_class'] ?? ''),
+        year: _s(m['vod_year'] ?? m['year'] ?? ''),
+        area: _s(m['vod_area'] ?? m['area'] ?? ''),
+        tag: _s(m['vod_tag'] ?? m['tag'] ?? m['vod_class'] ?? ''),
+        actor: _s(m['vod_actor'] ?? m['actor'] ?? ''),
+        director: _s(m['vod_director'] ?? m['director'] ?? ''),
       );
     }).where((VodItem v) => v.id.isNotEmpty).toList();
   }
@@ -284,6 +367,12 @@ class Maccms {
       pic: _s(m['vod_pic'] ?? m['pic']),
       content: _s(m['vod_content'] ?? m['content']),
       remarks: _s(m['vod_remarks'] ?? m['remarks']),
+      category: _s(m['type_name'] ?? m['category'] ?? m['vod_class'] ?? ''),
+      year: _s(m['vod_year'] ?? m['year'] ?? ''),
+      area: _s(m['vod_area'] ?? m['area'] ?? ''),
+      tag: _s(m['vod_tag'] ?? m['tag'] ?? m['vod_class'] ?? ''),
+      actor: _s(m['vod_actor'] ?? m['actor'] ?? ''),
+      director: _s(m['vod_director'] ?? m['director'] ?? ''),
       lines: _parseLines(
         _s(m['vod_play_from'] ?? m['play_from']),
         _s(m['vod_play_url'] ?? m['play_url']),
@@ -337,6 +426,12 @@ class Maccms {
         name: _unescape(_tag(v, 'name')),
         pic: _unescape(_tag(v, 'pic')),
         remarks: _unescape(_tag(v, 'remarks')),
+        category: _unescape(_tag(v, 'type_name')),
+        year: _unescape(_tag(v, 'year')),
+        area: _unescape(_tag(v, 'area')),
+        tag: _unescape(_tag(v, 'tag')),
+        actor: _unescape(_tag(v, 'actor')),
+        director: _unescape(_tag(v, 'director')),
       );
     }).where((VodItem v) => v.id.isNotEmpty).toList();
   }
@@ -349,6 +444,12 @@ class Maccms {
       pic: _unescape(_tag(v, 'pic')),
       content: _unescape(_tag(v, 'content')),
       remarks: _unescape(_tag(v, 'remarks')),
+      category: _unescape(_tag(v, 'type_name')),
+      year: _unescape(_tag(v, 'year')),
+      area: _unescape(_tag(v, 'area')),
+      tag: _unescape(_tag(v, 'tag')),
+      actor: _unescape(_tag(v, 'actor')),
+      director: _unescape(_tag(v, 'director')),
       lines: _parseLines(
         _unescape(_tag(v, 'play_from')),
         _unescape(_tag(v, 'play_url')),
