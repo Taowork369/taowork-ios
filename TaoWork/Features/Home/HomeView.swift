@@ -247,19 +247,21 @@ struct HomeView: View {
   // MARK: - 滚动位置读取（驱动 mini player / Dock 形态）
 
   @EnvironmentObject private var chrome: AppChrome
+  @State private var settleWork: DispatchWorkItem?
 
   private var scrollOffsetReader: some View {
     GeometryReader { geo in
       Color.clear
         .preference(key: ScrollOffsetKey.self, value: geo.frame(in: .named("homeScroll")).minY)
         .onPreferenceChange(ScrollOffsetKey.self) { offset in
-          // 向上滚动（minY 变负且超过阈值）→ 收起宽播放条，Dock 进入紧凑形态。
-          let compact = offset < -60
-          if compact != chrome.dockCompact {
-            withAnimation(.easeInOut(duration: DesignToken.Motion.quick)) {
-              chrome.dockCompact = compact
-            }
-          }
+          // 连续 progress：滚动中逐帧跟手，无动画；停止后 0.12s 做一次 spring 落位。
+          // 20pt 前完全展开，90pt 后完全紧凑，中间区间是同一玻璃容器的光学形变。
+          let p = max(0, min((-offset - 20) / 70, 1))
+          chrome.updateCollapse(p)
+          settleWork?.cancel()
+          let work = DispatchWorkItem { chrome.settleCollapse() }
+          settleWork = work
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
         }
     }
     .frame(height: 0)

@@ -22,29 +22,16 @@ struct ContentView: View {
       }
       .tabViewStyle(.page(indexDisplayMode: .never))
 
-      // 二级页 push 后隐藏全部悬浮 chrome：二级页有自己的返回按钮，
-      // mini player 是占位，浮在二级页只会遮挡底部按钮操作。
-      if !chrome.chromeHidden {
-        // 紧凑态只在首页（selection==0）且滚动触发时出现。
-        if chrome.dockCompact && selection == 0 {
-          CompactDock(
-            onHome: { selection = 0 },
-            onSearch: { selection = 2 }
-          )
-          .padding(.horizontal, DesignToken.Layout.dockMargin)
-          .padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else {
-          VStack(spacing: 8) {
-            MiniPlayer()
-            GlassDock(selection: $selection, titles: titles, symbols: symbols, isDark: theme.isDark)
-              .frame(height: DesignToken.Layout.dockHeight)
-          }
-          .padding(.horizontal, DesignToken.Layout.dockMargin)
-          .padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-      }
+      // 唯一的悬浮 chrome：mini player 与 Dock 是同一个玻璃容器的连续形态。
+      // 二级页进入时由 chromeVisibility 做平滑下移淡出，不再用 if 硬切。
+      FloatingChromeBar(
+        selection: $selection,
+        titles: titles,
+        symbols: symbols
+      )
+      .frame(height: FloatingChromeView.totalHeight)
+      .padding(.horizontal, DesignToken.Layout.dockMargin)
+      .padding(.bottom, 8)
     }
     .background(theme.canvas.ignoresSafeArea())
     .onReceive(NotificationCenter.default.publisher(for: .xiaodouNavigate)) { note in

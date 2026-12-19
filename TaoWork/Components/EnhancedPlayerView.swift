@@ -1,0 +1,317 @@
+import SwiftUI
+import UIKit
+
+/// 一个可切换的播放选项（线路或选集）。
+struct PlayerChoice: Identifiable, Hashable {
+  let id: String
+  let name: String
+  let url: URL
+}
+
+/// 借鉴 MarcoMovie 播放器的信息架构：系统原生播放器 + 克制的信息层。
+/// 系统 AVPlayerViewController 自带音轨/字幕/画中画/隔空播放，这里只补：
+/// 线路切换、选集、倍速、错误恢复、进度回写。HUD 5 秒自动隐藏，点击画面唤出。
+struct EnhancedPlayerView: View {
+  @EnvironmentObject var theme: AppTheme
+  @StateObject private var controller = PlayerController()
+  @State private var showHUD = true
+  @State private var showEpisodes = false
+  @State private var showLines = false
+  @State private var lastTick = Date()
+
+  let url: URL
+  let title: String
+  let lines: [PlayerChoice]
+  let episodes: [PlayerChoice]
+  let onSwitch: (PlayerChoice) -> Void
+  let onClose: () -> Void
+  let onProgress: (Double, Double) -> Void
+
+  private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+  var body: some View {
+    ZStack {
+      SystemPlayer(
+        url: url,
+        title: title,
+        onClose: onClose,
+        autoLandscape: true,
+        enablePiP: Store.shared.bool("player.pip", default: true),
+        controller: controller,
+        onProgress: onProgress
+      )
+      .ignoresSafeArea()
+
+      // HUD 隐藏时点击画面唤出；不拦截系统播放器自身的单击/双击手势。
+      Color.clear
+        .contentShape(Rectangle())
+        .onTapGesture { revealHUD() }
+        .allowsHitTesting(!showHUD)
+
+      if showHUD {
+        VStack(spacing: 0) {
+          topBar
+          Spacer(minLength: 0)
+          bottomBar
+        }
+        .transition(.opacity)
+      }
+
+      if let message = controller.errorMessage {
+        errorOverlay(message)
+          .transition(.scale(scale: 0.94).combined(with: .opacity))
+      }
+    }
+    .onReceive(timer) { now in
+      guard showHUD, now.timeIntervalSince(lastTick) > 5 else { return }
+      withAnimation(.easeOut(duration: 0.25)) { showHUD = false }
+    }
+    .onAppear { revealHUD() }
+    .sheet(isPresented: $showEpisodes) { choiceSheet(title: "选集", choices: episodes) }
+    .sheet(isPresented: $showLines) { choiceSheet(title: "线路", choices: lines) }
+  }
+
+  private func revealHUD() {
+    lastTick = Date()
+    if !showHUD {
+      withAnimation(.easeOut(duration: 0.2)) { showHUD = true }
+    }
+  }
+
+  // MARK: - 顶部信息层
+
+  private var topBar: some View {
+    HStack(alignment: .top, spacing: 12) {
+      Button(action: onClose) {
+        Image(systemName: "xmark")
+          .font(.system(size: 17, weight: .bold))
+          .foregroundStyle(.white)
+          .frame(width: 44, height: 44)
+          .background(Circle().fill(Color.black.opacity(0.34)))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("关闭播放器")
+
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(AppFont.body(.semibold))
+          .foregroundStyle(.white)
+          .lineLimit(1)
+        if controller.duration > 0 {
+          Text("\(timeString(controller.progress)) / \(timeString(controller.duration))")
+            .font(AppFont.micro())
+            .foregroundStyle(.white.opacity(0.72))
+            .monospacedDigit()
+        }
+      }
+
+      Spacer(minLength: 4)
+
+      if episodes.count > 1 {
+        hudButton(icon: "list.bullet", label: "选集") { showEpisodes = true }
+      }
+      if lines.count > 1 {
+        hudButton(icon: "server.rack", label: "线路") { showLines = true }
+      }
+      speedMenu
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 12)
+    .background(
+      LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
+                     startPoint: .top, endPoint: .bottom)
+    )
+  }
+
+  private func hudButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      VStack(spacing: 2) {
+        Image(systemName: icon)
+          .font(.system(size: 17, weight: .semibold))
+        Text(label)
+          .font(AppFont.micro())
+      }
+      .foregroundStyle(.white)
+      .frame(minWidth: 46, minHeight: 44)
+      .background(Capsule().fill(Color.black.opacity(0.34)))
+    }
+    .buttonStyle(.plain)
+  }
+
+  private var speedMenu: some View {
+    Menu {
+      ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { value in
+        Button {
+          controller.applyRate(Float(value))
+          revealHUD()
+        } label: {
+          HStack {
+            Text(String(format: "%.2fx", value))
+            if abs(controller.rate - Float(value)) < 0.01 {
+              Image(systemName: "checkmark")
+            }
+          }
+        }
+      }
+    } label: {
+      Text(String(format: "%.2fx", controller.rate))
+        .font(AppFont.callout(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(Capsule().fill(Color.black.opacity(0.34)))
+    }
+  }
+
+  // MARK: - 底部操作层
+
+  private var bottomBar: some View {
+    VStack(spacing: 8) {
+      if controller.duration > 0 {
+        ProgressView(value: min(max(controller.progress, 0), controller.duration),
+                     total: controller.duration)
+          .progressViewStyle(.linear)
+          .tint(.white)
+          .padding(.horizontal, 4)
+      }
+      HStack(spacing: 18) {
+        Button { controller.togglePlay(); revealHUD() } label: {
+          Image(systemName: controller.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+            .font(.system(size: 30, weight: .semibold))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+
+        Text(controller.isPlaying ? "播放中" : "已暂停")
+          .font(AppFont.callout(.medium))
+          .foregroundStyle(.white.opacity(0.8))
+
+        Spacer(minLength: 4)
+
+        if let next = episodes.first(where: { $0.url != url }) {
+          Button { onSwitch(next) } label: {
+            HStack(spacing: 5) {
+              Text("下一集")
+              Image(systemName: "forward.end.fill")
+            }
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(Capsule().fill(Color.white.opacity(0.18)))
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.bottom, 16)
+    .background(
+      LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.58)],
+                     startPoint: .top, endPoint: .bottom)
+    )
+  }
+
+  // MARK: - 错误恢复（MarcoMovie 的 retry / 换线路）
+
+  private func errorOverlay(_ message: String) -> some View {
+    VStack(spacing: 14) {
+      Image(systemName: "wifi.exclamationmark")
+        .font(.system(size: 36, weight: .regular))
+        .foregroundStyle(.white)
+      Text("播放失败")
+        .font(AppFont.title(.bold))
+        .foregroundStyle(.white)
+      Text(message)
+        .font(AppFont.callout())
+        .foregroundStyle(.white.opacity(0.78))
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+
+      HStack(spacing: 12) {
+        Button {
+          controller.clearError()
+          onSwitch(PlayerChoice(id: url.absoluteString, name: title, url: url))
+        } label: {
+          Text("重试")
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background(Capsule().fill(Color.white.opacity(0.22)))
+        }
+        if lines.count > 1 {
+          Button {
+            controller.clearError()
+            showLines = true
+          } label: {
+            Text("换线路")
+              .font(AppFont.callout(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 18)
+              .frame(minHeight: 44)
+              .background(Capsule().fill(Color.white.opacity(0.22)))
+          }
+        }
+        Button(action: onClose) {
+          Text("关闭")
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background(Capsule().fill(Color.black.opacity(0.4)))
+        }
+      }
+    }
+    .padding(24)
+    .background(RoundedRectangle(cornerRadius: DesignToken.Radius.panel).fill(Color.black.opacity(0.82)))
+    .padding(.horizontal, 36)
+  }
+
+  // MARK: - 选集 / 线路
+
+  private func choiceSheet(title sheetTitle: String, choices: [PlayerChoice]) -> some View {
+    NavigationView {
+      List(choices) { choice in
+        Button {
+          onSwitch(choice)
+          showEpisodes = false
+          showLines = false
+        } label: {
+          HStack(spacing: 10) {
+            Text(choice.name)
+              .font(AppFont.body())
+              .foregroundStyle(theme.primaryText)
+              .lineLimit(1)
+            Spacer(minLength: 6)
+            if choice.url == url {
+              Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(theme.accent)
+            }
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+      .navigationTitle(sheetTitle)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .navigationBarTrailing) {
+          Button("完成") {
+            showEpisodes = false
+            showLines = false
+          }
+        }
+      }
+    }
+    .navigationViewStyle(.stack)
+  }
+
+  private func timeString(_ value: Double) -> String {
+    guard value.isFinite, value > 0 else { return "0:00" }
+    let total = Int(value)
+    return String(format: "%d:%02d", total / 60, total % 60)
+  }
+}

@@ -14,6 +14,9 @@ struct DetailView: View {
   @State private var playURL: PlayableURL?
   @State private var showError = false
   @State private var playError = ""
+  /// 播放器 HUD 用：同集多线路候选 + 当前线路全部选集。
+  @State private var playerLines: [PlayerChoice] = []
+  @State private var playerEpisodes: [PlayerChoice] = []
 
   private let columns = [
     GridItem(.flexible(), spacing: 12),
@@ -51,12 +54,18 @@ struct DetailView: View {
         Text(playError)
       }
     .fullScreenCover(item: $playURL) { target in
-      SystemPlayer(
+      EnhancedPlayerView(
         url: target.url,
         title: item.name,
+        lines: playerLines,
+        episodes: playerEpisodes,
+        onSwitch: { choice in reopen(with: choice) },
         onClose: { playURL = nil },
-        autoLandscape: true,
-        enablePiP: Store.shared.bool("player.pip", default: true)
+        onProgress: { position, duration in
+          // 轻量记录：下次可从同一位置继续（不额外占用持久化结构）。
+          Store.shared.setDouble(position, "playback.\(item.id).position")
+          if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).duration") }
+        }
       )
       .ignoresSafeArea()
     }
@@ -87,6 +96,27 @@ struct DetailView: View {
     let urls = candidates.compactMap { URL(string: $0) }
     guard !urls.isEmpty else { return }
 
+    // 线路名映射：HUD 里显示真实线路名，而不是「线路 1 / 2」这种占位。
+    var lineNameByURL: [String: String] = [:]
+    if let detail = detail {
+      for line in detail.lines {
+        for alt in line.episodes where alt.name == episode.name {
+          lineNameByURL[alt.url] = line.name
+        }
+      }
+    }
+    playerLines = urls.enumerated().map { offset, u in
+      PlayerChoice(
+        id: "\(offset)-\(u.absoluteString)",
+        name: lineNameByURL[u.absoluteString] ?? "线路 \(offset + 1)",
+        url: u
+      )
+    }
+    playerEpisodes = (currentLine?.episodes ?? []).compactMap { ep in
+      guard let u = URL(string: ep.url), PlaybackSupport.supports(ep.url) else { return nil }
+      return PlayerChoice(id: "\(ep.id)-\(ep.url)", name: ep.name, url: u)
+    }
+
     // 单线路直接播；多线路并发探测选最快。
     if urls.count == 1 {
       playURL = PlayableURL(url: urls[0])
@@ -97,6 +127,14 @@ struct DetailView: View {
           self.playURL = PlayableURL(url: best ?? urls[0])
         }
       }
+    }
+  }
+
+  /// HUD 切换线路/选集：先移除 cover 再重建，确保 AVPlayer 用新 URL 重新创建。
+  private func reopen(with choice: PlayerChoice) {
+    playURL = nil
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+      playURL = PlayableURL(url: choice.url)
     }
   }
 

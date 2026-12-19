@@ -32,8 +32,9 @@ struct CatalogView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         bigTitle.appearIn(delay: 0.02)
-        chipRow.appearIn(delay: 0.06)
-        contentGrid.appearIn(delay: 0.10)
+        heroBanner.appearIn(delay: 0.05)
+        chipRow.appearIn(delay: 0.08)
+        contentGrid.appearIn(delay: 0.12)
       }
       .padding(.bottom, 32)
     }
@@ -60,6 +61,66 @@ struct CatalogView: View {
       .padding(.horizontal, DesignToken.Layout.contentInset)
       .padding(.top, 8)
       .padding(.bottom, 14)
+  }
+
+  // MARK: - MarcoMovie 式 hero：真实海报 + 渐变遮罩 + 一句话信息
+  /// 取当前筛选结果第一条作为焦点内容；无结果时不占位、不留白块。
+  private var heroBanner: some View {
+    Group {
+      if let featured = filtered.first {
+        NavigationLink(destination: DetailView(item: featured)) {
+          ZStack(alignment: .leading) {
+            CoverImage(urlString: featured.pic, cornerRadius: 0)
+              .frame(height: 190)
+              .clipped()
+              .overlay(
+                LinearGradient(
+                  colors: [Color.black.opacity(0.05), Color.black.opacity(0.78)],
+                  startPoint: .top, endPoint: .bottom
+                )
+              )
+              .overlay(
+                LinearGradient(
+                  colors: [Color.black.opacity(0.62), Color.black.opacity(0.05)],
+                  startPoint: .leading, endPoint: .trailing
+                )
+              )
+
+            VStack(alignment: .leading, spacing: 8) {
+              Text(featured.name)
+                .font(AppFont.title(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+              if !featured.remarks.isEmpty {
+                Text(featured.remarks)
+                  .font(AppFont.callout(.medium))
+                  .foregroundStyle(.white.opacity(0.78))
+                  .lineLimit(2)
+              }
+              HStack(spacing: 6) {
+                Image(systemName: "play.fill")
+                  .font(.system(size: 12, weight: .bold))
+                Text("查看详情")
+                  .font(AppFont.callout(.semibold))
+              }
+              .foregroundStyle(.white)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 7)
+              .background(Capsule().fill(Color.white.opacity(0.22)))
+              .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+          }
+          .frame(height: 190)
+          .cornerRadius(DesignToken.Radius.card)
+          .padding(.horizontal, DesignToken.Layout.contentInset)
+        }
+        .buttonStyle(PressableCard())
+      }
+    }
+    .padding(.bottom, 16)
   }
 
   // MARK: - 横向筛选 chips
