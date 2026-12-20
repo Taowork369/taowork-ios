@@ -73,7 +73,7 @@ struct TVHomeView: View {
               selectedChip = "全部"
             },
             onSearch: { showSearch = true },
-            onExitTV: { presentationMode.wrappedValue.dismiss() }
+            onExitTV: { router.openTV = false }
           )
         }
       }

@@ -22,17 +22,7 @@ struct HomeView: View {
           musicShelf.appearIn(delay: 0.19)
           wallpaperShelf.appearIn(delay: 0.23)
 
-          // 小豆指令的无形入口：进入 TV / 打开影片详情。放在 NavigationView 内才能 push。
-          NavigationLink(
-            destination: TVHomeView(),
-            isActive: Binding(
-              get: { router.openTV },
-              set: { if !$0 { router.openTV = false } }
-            )
-          ) { EmptyView() }
-          .frame(width: 0, height: 0)
-          .hidden()
-
+          // 小豆指令的无形入口：打开影片详情（TV 进入改由全屏板块承载，见 body 的 fullScreenCover）。
           if let request = router.detailRequest, !chrome.mmDockActive {
             NavigationLink(
               destination: DetailView(item: request.item, autoPlayEpisode: request.episode),
@@ -55,6 +45,12 @@ struct HomeView: View {
     }
     .navigationViewStyle(.stack)
     .onAppear { tv.loadIfNeeded() }
+    // TV 是独立板块：全屏覆盖，完全脱离首页导航栈与自有 Dock。
+    // 小豆 `navigate tv` 与首页入口共用同一个开关。
+    .fullScreenCover(isPresented: $router.openTV) {
+      NavigationView { TVHomeView() }
+        .navigationViewStyle(.stack)
+    }
   }
 
   // MARK: - 顶部：品牌字标 + 签名极光 + 单「工作」tab + 铃铛
@@ -155,7 +151,7 @@ struct HomeView: View {
   /// 首页不再平铺剧集/电影/综艺/直播四类卡片，改成一个 TV 板块入口。
   /// 点击进入 `TVHomeView`：MarcoMovie 风格全屏 hero + 海报墙 + 分类 + 直播的独立板块。
   private var tvCategoryShelf: some View {
-    NavigationLink(destination: TVHomeView()) {
+    Button { router.openTV = true } label: {
       ZStack(alignment: .bottomLeading) {
         // 用真实海报做背景，无海报时回退极光渐变，不留白。
         let cover = tv.cover(forEntry: "剧集")

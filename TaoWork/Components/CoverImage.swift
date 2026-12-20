@@ -183,14 +183,15 @@ final class ImageCache {
     priority: CoverPriority
   ) async -> UIImage? {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
-    guard let data = await byteData(key: key, url: url, priority: priority) else { return nil }
+    let preferHighRes = maxPixel >= 900
+    guard let data = await byteData(key: key, url: url, priority: priority, preferHighRes: preferHighRes) else { return nil }
     guard let image = Self.downsample(data: data, maxPixel: maxPixel) else { return nil }
     set(image, key: key, maxPixel: maxPixel)
     return image
   }
 
   /// 取原始字节：内存 → 磁盘 → 网络（按 URL 合并）。
-  private func byteData(key: String, url: URL, priority: CoverPriority) async -> Data? {
+  private func byteData(key: String, url: URL, priority: CoverPriority, preferHighRes: Bool) async -> Data? {
     let rawKey = key as NSString
     if let hit = rawMemory.object(forKey: rawKey) { return hit as Data }
 
@@ -206,7 +207,11 @@ final class ImageCache {
         self.rawMemory.setObject(disk as NSData, forKey: rawKey, cost: disk.count)
         return disk
       }
-      guard let data = await self.download(key: key, url: url) else { return nil }
+      // 照搬 mm：图床反盗链 + 多阶段重试 + 高清 URL 升级。
+      guard let data = await MMPosterLoader.fetchData(
+        urlString: key, preferHighRes: preferHighRes,
+        maxPixelDimension: preferHighRes ? 1200 : 620, session: self.session
+      ) else { return nil }
       self.rawMemory.setObject(data as NSData, forKey: rawKey, cost: data.count)
       self.writeDisk(data, key: key)
       return data
@@ -238,7 +243,7 @@ final class ImageCache {
             _ = await self.loadAsync(key: key, url: url, maxPixel: maxPixel, priority: .prefetch)
           }
         } else if self.rawMemory.object(forKey: key as NSString) == nil {
-          _ = await self.byteData(key: key, url: url, priority: .prefetch)
+          _ = await self.byteData(key: key, url: url, priority: .prefetch, preferHighRes: maxPixel >= 900)
         }
       }
     }
@@ -309,48 +314,11 @@ final class ImageCache {
     }
   }
 
-  // MARK: - 网络
-
-  private func download(key: String, url: URL) async -> Data? {
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 6
-    request.setValue("okhttp/3.12.13", forHTTPHeaderField: "User-Agent")
-    request.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-    do {
-      let (data, response) = try await session.data(for: request)
-      guard let http = response as? HTTPURLResponse,
-            (200..<400).contains(http.statusCode),
-            !data.isEmpty else { return nil }
-      return data
-    } catch {
-      return nil
-    }
-  }
+  // MARK: - 降采样（照搬 mm 的 decodeDownsampledImage）
 
   /// ImageIO 降采样 + iOS 15 预解码，全部在后台线程执行。
   static func downsample(data: Data, maxPixel: CGFloat) -> UIImage? {
-    let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
-    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts) else {
-      return UIImage(data: data)
-    }
-    let clamped = max(64, Int(maxPixel))
-    let thumbOpts = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: clamped,
-      kCGImageSourceCreateThumbnailWithTransform: true
-    ] as CFDictionary
-    var image: UIImage?
-    if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts) {
-      image = UIImage(cgImage: cg)
-    } else if let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-      image = UIImage(cgImage: cg)
-    }
-    guard var result = image else { return UIImage(data: data) }
-    if #available(iOS 15.0, *), let prepared = result.preparingForDisplay() {
-      result = prepared
-    }
-    return result
+    MMPosterLoader.decodeDownsampledImage(from: data, maxPixelDimension: maxPixel)
   }
 }
 
