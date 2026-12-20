@@ -2029,47 +2029,33 @@ final class TVRepository: ObservableObject {
     }
     guard !targets.isEmpty else { done([]); return }
 
-    // 分批：每批最多 8 个站点，批量完成后再发下一批，严格限制并发。
-    let batchSize = 8
-    let batches = stride(from: 0, to: targets.count, by: batchSize).map {
-      Array(targets[$0..<min($0 + batchSize, targets.count)])
-    }
+    // 去掉批次屏障：所有站点并发走 NetworkClient 的 interactive 通道（上限 8）。
     var collected: [VodItem] = []
     let lock = NSLock()
     let group = DispatchGroup()
-
-    func runBatch(_ batch: [MaccmsSite], next: @escaping () -> Void) {
-      if batch.isEmpty { next(); return }
-      var localGroup = DispatchGroup()
-      for site in batch {
-        guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
-        localGroup.enter()
-        NetworkClient.shared.fetchText(
-          url.absoluteString,
-          cacheKey: site.api + "|search|" + q,
-          ttl: NetworkClient.TTL.search
-        ) { [weak self] text in
-          defer { localGroup.leave() }
-          guard let strongSelf = self, let text, !text.isEmpty else { return }
-          let data = Data(text.utf8)
-          let parsed = site.isXML
-            ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
-            : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
-          lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
-        }
+    for site in targets {
+      guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
+      group.enter()
+      NetworkClient.shared.fetchText(
+        url.absoluteString,
+        cacheKey: site.api + "|search|" + q,
+        ttl: NetworkClient.TTL.search,
+        priority: .interactive,
+        timeout: 6,
+        retries: 0
+      ) { [weak self] text in
+        defer { group.leave() }
+        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        let parsed = site.isXML
+          ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
+          : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
+        lock.lock()
+        collected.append(contentsOf: parsed)
+        strongSelf.failedSites.removeValue(forKey: site.api)
+        lock.unlock()
       }
-      localGroup.notify(queue: .global()) { next() }
     }
-
-    func runBatch(at index: Int) {
-      if index >= batches.count {
-        group.leave()
-        return
-      }
-      runBatch(batches[index]) { runBatch(at: index + 1) }
-    }
-    group.enter()
-    runBatch(at: 0)
     group.notify(queue: .main) {
       var seen: Set<String> = []
       done(collected.filter { seen.insert(self.itemKey($0)).inserted })
@@ -2139,23 +2125,44 @@ final class TVRepository: ObservableObject {
       return
     }
 
-    // 退避期内的站点不参与聚合；非主站最多再取 20 个，控制扇出。
-    let lock = NSLock()
     let now = Date()
-    lock.lock()
-    let backoff = failedSites
-    lock.unlock()
-    let availableSites = sites.prefix(80).filter { site in
-      guard let until = backoff[site.api]?.addingTimeInterval(siteBackoff) else { return true }
+    let lock = NSLock()
+    let availableSites = sites.filter { site in
+      guard let until = failedSites[site.api]?.addingTimeInterval(siteBackoff) else { return true }
       return until <= now
     }
-    let mainSite = availableSites.first { $0.api == item.siteApi } ?? availableSites.first
+    let siteByAPI = Dictionary(availableSites.map { ($0.api, $0) }, uniquingKeysWith: { first, _ in first })
+
+    struct DetailTarget {
+      let api: String
+      let vodID: String
+      let siteName: String
+      let isMain: Bool
+    }
+    var targets: [DetailTarget] = []
+    var seenTarget = Set<String>()
+    func addTarget(_ api: String, _ vodID: String, _ siteName: String, _ isMain: Bool) {
+      guard !api.isEmpty, !vodID.isEmpty, siteByAPI[api] != nil else { return }
+      let identity = api + "#" + vodID
+      guard seenTarget.insert(identity).inserted else { return }
+      targets.append(DetailTarget(api: api, vodID: vodID, siteName: siteName, isMain: isMain))
+    }
+    addTarget(item.siteApi, item.id, item.siteName, true)
+    for ref in item.altSources {
+      addTarget(ref.siteApi, ref.vodId, ref.siteName, false)
+    }
+
+    // 历史条目没有 altSources 时才回退 wd 标题搜索，且最多 5 个非主站。
+    let useTitleFallback = targets.isEmpty
     var ordered: [MaccmsSite] = []
-    if let mainSite { ordered.append(mainSite) }
-    ordered.append(contentsOf: availableSites.filter { $0.api != mainSite?.api }.prefix(20))
-    guard !ordered.isEmpty else {
-      DispatchQueue.main.async { onUpdate([], AggregateMeta(), true) }
-      return
+    if useTitleFallback {
+      let mainSite = availableSites.first { $0.api == item.siteApi } ?? availableSites.first
+      if let mainSite { ordered.append(mainSite) }
+      ordered.append(contentsOf: availableSites.filter { $0.api != mainSite?.api }.prefix(5))
+      guard !ordered.isEmpty else {
+        DispatchQueue.main.async { onUpdate([], AggregateMeta(), true) }
+        return
+      }
     }
 
     var snapshots: [String: [VodPlayLine]] = [:]
@@ -2163,17 +2170,26 @@ final class TVRepository: ObservableObject {
     let group = DispatchGroup()
 
     func emit(finished: Bool) {
-      // 字典遍历必须在锁内完成：回调线程上无锁读 snapshots 会与 finishSite 并发写崩溃。
+      // 字典遍历必须在锁内完成：回调线程上无锁读 snapshots 会与写并发崩溃。
       lock.lock()
       var out: [VodPlayLine] = []
       var seen: Set<String> = []
-      // 主站线路在最前，其余按 sites 槽位顺序；URL 完全相同的线路去重。
-      for site in ordered {
-        guard let lines = snapshots[site.api] else { continue }
+      func append(_ lines: [VodPlayLine]) {
         for line in lines {
           let signature = line.episodes.map { $0.url }.joined(separator: "|")
           guard seen.insert(signature).inserted else { continue }
           out.append(line)
+        }
+      }
+      if useTitleFallback {
+        for site in ordered {
+          guard let lines = snapshots[site.api] else { continue }
+          append(lines)
+        }
+      } else {
+        for target in targets {
+          guard let lines = snapshots[target.api + "#" + target.vodID] else { continue }
+          append(lines)
         }
       }
       let metaSnapshot = meta
@@ -2187,79 +2203,134 @@ final class TVRepository: ObservableObject {
       }
     }
 
-    for site in ordered {
-      group.enter()
-      let isMain = site.api == mainSite?.api
-      let params: [String: String] = isMain && !item.id.isEmpty
-        ? ["ac": "detail", "ids": item.id]
-        : ["ac": "detail", "wd": item.name]
-      guard let url = endpoint(site: site, params: params) else {
-        group.leave()
-        continue
-      }
-      let cacheKey = site.api + "|agg|" + key + "|" + (isMain ? "ids" : "wd")
-      NetworkClient.shared.fetchText(
-        url.absoluteString, cacheKey: cacheKey, ttl: NetworkClient.TTL.detail
-      ) { [weak self] text in
-        guard let self else { group.leave(); return }
-        var lines: [VodPlayLine] = []
-        var siteMeta = AggregateMeta()
-        let missingIDs: [String]
-        if let text, !text.isEmpty {
-          let result = self.parseAggregateRows(
-            data: Data(text.utf8), site: site,
-            expectedName: item.name, expectedYear: item.year
-          )
-          lines = result.lines
-          missingIDs = result.missingIDs
-          if isMain { siteMeta = AggregateMeta(content: result.content, pic: result.pic) }
-        } else {
-          missingIDs = []
+    if useTitleFallback {
+      for site in ordered {
+        group.enter()
+        let isMain = site.api == ordered.first?.api
+        let params: [String: String] = isMain && !item.id.isEmpty
+          ? ["ac": "detail", "ids": item.id]
+          : ["ac": "detail", "wd": item.name]
+        guard let url = endpoint(site: site, params: params) else {
+          group.leave()
+          continue
         }
+        let cacheKey = site.api + "|agg|" + key + "|" + (isMain ? "ids" : "wd")
+        NetworkClient.shared.fetchText(
+          url.absoluteString, cacheKey: cacheKey, ttl: NetworkClient.TTL.detail,
+          priority: .interactive, timeout: 6, retries: 0
+        ) { [weak self] text in
+          guard let self else { group.leave(); return }
+          var lines: [VodPlayLine] = []
+          var siteMeta = AggregateMeta()
+          let missingIDs: [String]
+          if let text, !text.isEmpty {
+            let result = self.parseAggregateRows(
+              data: Data(text.utf8), site: site,
+              expectedName: item.name, expectedYear: item.year
+            )
+            lines = result.lines
+            missingIDs = result.missingIDs
+            if isMain { siteMeta = AggregateMeta(content: result.content, pic: result.pic) }
+          } else {
+            missingIDs = []
+          }
 
-        func finishSite() {
+          func finishSite() {
+            lock.lock()
+            snapshots[site.api] = lines
+            if isMain {
+              if !siteMeta.content.isEmpty { meta.content = siteMeta.content }
+              if !siteMeta.pic.isEmpty { meta.pic = siteMeta.pic }
+            }
+            lock.unlock()
+            emit(finished: false)
+            group.leave()
+          }
+
+          guard !missingIDs.isEmpty else { finishSite(); return }
+          let nestedGroup = DispatchGroup()
+          let nestedLock = NSLock()
+          for vid in missingIDs {
+            guard let nestedURL = self.endpoint(site: site, params: ["ac": "detail", "ids": vid]) else { continue }
+            nestedGroup.enter()
+            NetworkClient.shared.fetchText(
+              nestedURL.absoluteString,
+              cacheKey: site.api + "|detail|" + vid,
+              ttl: NetworkClient.TTL.detail,
+              priority: .interactive,
+              timeout: 6,
+              retries: 0
+            ) { nestedText in
+              defer { nestedGroup.leave() }
+              guard let nestedText, !nestedText.isEmpty else { return }
+              let data = Data(nestedText.utf8)
+              let parsed = site.isXML
+                ? self.parseDetailXML(data: data, fallbackID: vid, base: site.api, site: site)
+                : self.parseDetailJSON(data: data, fallbackID: vid, base: site.api, site: site)
+              guard let detail = parsed, self.nameMatches(detail.name, item.name) else { return }
+              nestedLock.lock()
+              lines.append(contentsOf: detail.lines)
+              if isMain {
+                if !detail.content.isEmpty { siteMeta.content = detail.content }
+                if !detail.pic.isEmpty { siteMeta.pic = detail.pic }
+              }
+              nestedLock.unlock()
+            }
+          }
+          nestedGroup.notify(queue: .global(qos: .utility)) { finishSite() }
+        }
+      }
+    } else {
+      for target in targets {
+        guard let site = siteByAPI[target.api],
+              let url = endpoint(site: site, params: ["ac": "detail", "ids": target.vodID]) else { continue }
+        group.enter()
+        let snapshotKey = target.api + "#" + target.vodID
+        NetworkClient.shared.fetchText(
+          url.absoluteString,
+          cacheKey: target.api + "|detail|" + target.vodID,
+          ttl: NetworkClient.TTL.detail,
+          priority: .interactive,
+          timeout: 6,
+          retries: 0
+        ) { [weak self] text in
+          defer { group.leave() }
+          guard let self else { return }
+          var lines: [VodPlayLine] = []
+          var siteMeta = AggregateMeta()
+          if let text, !text.isEmpty {
+            let data = Data(text.utf8)
+            let parsed = site.isXML
+              ? self.parseDetailXML(data: data, fallbackID: target.vodID, base: site.api, site: site)
+              : self.parseDetailJSON(data: data, fallbackID: target.vodID, base: site.api, site: site)
+            if let parsed, self.nameMatches(parsed.name, item.name) {
+              lines = parsed.lines.map { line in
+                var tagged = line
+                if tagged.sourceName.isEmpty {
+                  tagged.sourceName = target.siteName.isEmpty ? Self.displaySiteName(site) : target.siteName
+                }
+                return tagged
+              }
+              if target.isMain {
+                siteMeta = AggregateMeta(
+                  content: parsed.content,
+                  pic: Self.normalizePic(parsed.pic, base: site.api)
+                )
+              }
+            }
+          }
           lock.lock()
-          snapshots[site.api] = lines
-          if isMain {
+          snapshots[snapshotKey] = lines
+          if target.isMain {
             if !siteMeta.content.isEmpty { meta.content = siteMeta.content }
             if !siteMeta.pic.isEmpty { meta.pic = siteMeta.pic }
           }
           lock.unlock()
           emit(finished: false)
-          group.leave()
         }
-
-        guard !missingIDs.isEmpty else { finishSite(); return }
-        // search 行只给了 id：用该行 id 在同站补一次 ac=detail&ids=。
-        let nestedGroup = DispatchGroup()
-        let nestedLock = NSLock()
-        for vid in missingIDs {
-          guard let nestedURL = self.endpoint(site: site, params: ["ac": "detail", "ids": vid]) else { continue }
-          nestedGroup.enter()
-          NetworkClient.shared.fetchText(
-            nestedURL.absoluteString,
-            cacheKey: site.api + "|detail|" + vid,
-            ttl: NetworkClient.TTL.detail
-          ) { nestedText in
-            defer { nestedGroup.leave() }
-            guard let nestedText, !nestedText.isEmpty else { return }
-            let data = Data(nestedText.utf8)
-            let parsed = site.isXML
-              ? self.parseDetailXML(data: data, fallbackID: vid, base: site.api, site: site)
-              : self.parseDetailJSON(data: data, fallbackID: vid, base: site.api, site: site)
-            guard let detail = parsed, self.nameMatches(detail.name, item.name) else { return }
-            nestedLock.lock()
-            lines.append(contentsOf: detail.lines)
-            if isMain {
-              if !detail.content.isEmpty { siteMeta.content = detail.content }
-              if !detail.pic.isEmpty { siteMeta.pic = detail.pic }
-            }
-            nestedLock.unlock()
-          }
-        }
-        nestedGroup.notify(queue: .global(qos: .utility)) { finishSite() }
       }
     }
+
     group.notify(queue: .main) {
       emit(finished: true)
     }
