@@ -10,7 +10,7 @@ struct ReportView: View {
 
   @State private var store: String = ""
   @State private var values: [String: String] = [:]
-  @State private var showEmoji = true
+  @State private var showEmoji = Store.shared.bool("report.emoji", default: true)
   @State private var copied = false
   @State private var showHistory = false
   @State private var showCustomEditor = false
@@ -25,6 +25,8 @@ struct ReportView: View {
   @State private var epoch: Int = 0
   /// 外部报数填充代次（G1）：小豆 report_fill 写入后把仓库值同步到本地镜像。
   @State private var externalEpoch: Int = 0
+  /// 自动保存防抖（H4）：每次输入取消上一个，0.3s 后落盘；切后台/离开立即 flush。
+  @State private var autosaveWork: DispatchWorkItem?
 
   private let fields = ReportData.defaultFields
 
@@ -81,7 +83,10 @@ struct ReportView: View {
       store = work.storeName
       values = work.reportValues
       savedAt = work.saveReportAt
+      showEmoji = Store.shared.bool("report.emoji", default: true)
     }
+    // emoji 开关持久化（H4），onChange 只写本地绑定，不触碰 externalEpoch。
+    .onChange(of: showEmoji) { _ in Store.shared.setBool(showEmoji, "report.emoji") }
     // 一键清空后：若本页仍在内存，同步空值到镜像，防止旧值残留或被写回。
     .onReceive(work.$resetEpoch) { newEpoch in
       if newEpoch != epoch {
@@ -109,12 +114,12 @@ struct ReportView: View {
     } message: {
       Text("将清空所有报数数值；门店名称、自定义类目、草稿和历史都会保留。")
     }
-    // 切后台立即落盘，避免丢失（对齐 v2 自动暂存）。
+    // 切后台 / 离开页面立即 flush 待保存值，避免防抖窗口内丢失（H4）。
     // epoch 不一致说明刚发生一键清空，跳过写回，避免旧数据复活。
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-      guard epoch == work.resetEpoch else { return }
-      work.autosave(values: values, store: store)
+      flushPendingSave()
     }
+    .onDisappear { flushPendingSave() }
   }
 
   // MARK: - 分区标题（对齐 v2 SectionTitle）
@@ -176,7 +181,8 @@ struct ReportView: View {
       }
 
       HStack(spacing: 7) {
-        Circle().fill(Color.green).frame(width: 6, height: 6)
+        // H4：已保存才显示绿点；未保存显示灰点。
+        Circle().fill(savedAt == nil ? Color.gray : Color.green).frame(width: 6, height: 6)
         Text(savedTimeText)
           .font(.system(size: 11))
           .foregroundStyle(theme.secondaryText)
@@ -246,6 +252,13 @@ struct ReportView: View {
             .multilineTextAlignment(.trailing)
             .textFieldStyle(.plain)
             .frame(maxWidth: .infinity)
+            // H4：数字键盘加「完成」收起按钮。
+            .toolbar {
+              ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { hideKeyboard() }
+              }
+            }
           if !suffix.isEmpty {
             Text(suffix)
               .font(.system(size: 14))
@@ -602,6 +615,8 @@ struct ReportView: View {
   }
 
   private func saveEntry(action: (ReportEntry) -> Void) {
+    // H4：空表单不生成空记录。
+    guard filledCount > 0 else { showToast("请先填写报数内容"); return }
     work.autosave(values: values, store: store)
     action(ReportEntry(values: values, store: store))
     savedAt = Date()
@@ -609,6 +624,7 @@ struct ReportView: View {
   }
 
   private func copyReport() {
+    guard filledCount > 0 else { showToast("请先填写报数内容"); return }
     UIPasteboard.general.string = previewText
     work.autosave(values: values, store: store)
     copied = true
@@ -653,9 +669,31 @@ struct ReportView: View {
     showToast("已清空报数数据")
   }
 
+  /// 输入防抖：取消上一个，0.3s 后落盘（H4）。
   private func scheduleAutosave() {
+    autosaveWork?.cancel()
+    // View 是结构体，不能 [weak self]；直接捕获 self 的不可变副本（@State 写回仍生效）。
+    let workItem = DispatchWorkItem {
+      guard self.epoch == self.work.resetEpoch else { return }
+      self.work.autosave(values: self.values, store: self.store)
+      DispatchQueue.main.async { self.savedAt = Date() }
+    }
+    autosaveWork = workItem
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
+  }
+
+  /// 立即落盘：取消待执行的防抖项，马上写一次（切后台 / 离开时）。
+  private func flushPendingSave() {
+    guard epoch == work.resetEpoch else { return }
+    autosaveWork?.cancel()
+    autosaveWork = nil
     work.autosave(values: values, store: store)
-    savedAt = Date()
+    DispatchQueue.main.async { savedAt = Date() }
+  }
+
+  private func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                    to: nil, from: nil, for: nil)
   }
 
   private func binding(for key: String) -> Binding<String> {

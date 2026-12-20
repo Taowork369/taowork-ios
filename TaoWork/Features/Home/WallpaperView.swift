@@ -65,6 +65,8 @@ struct WallpaperSwatch: View {
 struct WallpaperView: View {
   @EnvironmentObject var theme: AppTheme
   @State private var selectedChip = "全部"
+  /// 从首页壁纸卡片进入时定位到该壁纸（H1）。
+  var initialItemID: String? = nil
 
   private let columns = [
     GridItem(.flexible(), spacing: 12),
@@ -77,6 +79,7 @@ struct WallpaperView: View {
   }
 
   var body: some View {
+    ScrollViewReader { proxy in
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         Text("壁纸")
@@ -124,11 +127,22 @@ struct WallpaperView: View {
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(1)
             }
+            .id(item.id)
           }
         }
         .padding(.horizontal, DesignToken.Layout.contentInset)
       }
       .padding(.bottom, 32)
+    }
+    // 从首页指定壁纸进入时，布局完成后滚动定位到该项（H1）。
+    .onAppear {
+      guard let id = initialItemID else { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+          proxy.scrollTo(id, anchor: .center)
+        }
+      }
+    }
     }
     .background(theme.canvas.ignoresSafeArea())
     // 大标题已自定义渲染，导航标题留空避免重复（返回按钮仍在）。

@@ -11,6 +11,8 @@ struct MMDockBar: View {
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
+  /// 媒体库观看历史（H5）：列表项可点进详情。
+  @ObservedObject private var history = WatchHistory.shared
 
   /// 回到 TV 首页顶部并重置筛选。
   var onHome: () -> Void
@@ -30,7 +32,7 @@ struct MMDockBar: View {
     ("首页", "house.fill"),
     ("直播", "tv.fill"),
     ("媒体库", "square.stack.fill"),
-    ("设置", "gearshape.fill"),
+    ("片源", "server.rack"),
   ]
 
   var body: some View {
@@ -216,13 +218,16 @@ struct MMDockBar: View {
         .padding(.horizontal)
 
         if librarySegment == 0 {
-          if WatchHistory.shared.entries.isEmpty {
+          if history.entries.isEmpty {
             emptyNote("还没有观看记录")
           } else {
-            List(WatchHistory.shared.entries, id: \.id) { entry in
-              VStack(alignment: .leading, spacing: 3) {
-                Text(entry.name).font(AppFont.body(.semibold))
-                Text(entry.category).font(AppFont.micro()).foregroundStyle(theme.tertiaryText)
+            // H5：历史项可点进详情（用 entry 还原 VodItem）。
+            List(history.entries, id: \.id) { entry in
+              NavigationLink(destination: DetailView(item: entry.toVodItem())) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(entry.name).font(AppFont.body(.semibold))
+                  Text(entry.category).font(AppFont.micro()).foregroundStyle(theme.tertiaryText)
+                }
               }
             }
           }
@@ -232,10 +237,13 @@ struct MMDockBar: View {
           if items.isEmpty {
             emptyNote("还没有收藏影片")
           } else {
+            // H5：收藏项可点进详情。
             List(items, id: \.id) { item in
-              VStack(alignment: .leading, spacing: 3) {
-                Text(item.name).font(AppFont.body(.semibold))
-                Text(item.category).font(AppFont.micro()).foregroundStyle(theme.tertiaryText)
+              NavigationLink(destination: DetailView(item: item)) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(item.name).font(AppFont.body(.semibold))
+                  Text(item.category).font(AppFont.micro()).foregroundStyle(theme.tertiaryText)
+                }
               }
             }
           }

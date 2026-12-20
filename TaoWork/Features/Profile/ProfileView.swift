@@ -10,7 +10,15 @@ struct ProfileView: View {
   @State private var pipEnabled: Bool = Store.shared.bool("player.pip", default: true)
   @State private var playerMode: PlayerMode = PlayerMode.current
   @State private var showClearConfirm = false
+  @State private var showAbout = false
   @State private var toast: String = ""
+
+  /// 版本号：短版本 + build（H2），从 Bundle 读取。
+  private var versionText: String {
+    let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
+    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+    return "Tao work \(short) (\(build))"
+  }
 
   var body: some View {
     NavigationView {
@@ -34,6 +42,9 @@ struct ProfileView: View {
       } message: {
         Text("将清除报数、工时、观看历史、订阅缓存与所有偏好设置，且不可恢复。")
       }
+      .alert("关于", isPresented: $showAbout) {
+        Button("知道了", role: .cancel) {}
+      } message: { Text(versionText) }
       .overlay(alignment: .bottom) {
         if !toast.isEmpty {
           Text(toast)
@@ -92,7 +103,7 @@ struct ProfileView: View {
         Text("Tao")
           .font(AppFont.title(.bold))
           .foregroundStyle(theme.primaryText)
-        Text("点击登录 / 设置")
+        Text("本地模式 · 数据保存在本机")
           .font(AppFont.callout())
           .foregroundStyle(theme.tertiaryText)
       }
@@ -176,7 +187,7 @@ struct ProfileView: View {
       sectionTitle("关于")
       groupedCard {
         row(symbol: "info.circle", title: "关于 / 版本") {
-          // 占位：关于页。
+          showAbout = true
         }
       }
     }
@@ -201,7 +212,7 @@ struct ProfileView: View {
           }
         }
         .pickerStyle(.segmented)
-        .frame(width: 200)
+        .frame(maxWidth: 220)
       }
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
       .padding(.horizontal, 14)

@@ -370,9 +370,10 @@ struct DetailView: View {
     let shown = showAllEpisodes ? episodes : Array(episodes.prefix(60))
     return VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
-        Text("剧集").font(.system(size: 16, weight: .bold)).foregroundStyle(theme.primaryText)
+        // H3：标题改「选集 + 数量」纯文本，去掉按钮样暗示与无效 chevron。
+        Text("选集 · \(total)").font(.system(size: 16, weight: .bold)).foregroundStyle(theme.primaryText)
         Spacer()
-        // 正序/倒序
+        // 正序/倒序（真实生效）
         Button {
           withAnimation(.easeInOut(duration: 0.2)) { episodesAscending.toggle() }
         } label: {
@@ -385,7 +386,6 @@ struct DetailView: View {
           .background(theme.accent.opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
-        Text("全部剧集 (\(total))").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
       }
 
       // 集数数字按钮
@@ -412,27 +412,16 @@ struct DetailView: View {
         .buttonStyle(.plain)
       }
 
-      // 剧集缩略图横卡（前 12 集）
+      // H3：删除前 12 集复用同一张海报的重复横卡，改为横向文字胶囊集数。
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 12) {
-          ForEach(Array(episodes.prefix(12)), id: \.id) { ep in
+        HStack(spacing: 8) {
+          ForEach(Array(shown.prefix(30)), id: \.id) { ep in
             Button { play(episode: ep) } label: {
-              VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .bottomLeading) {
-                  CoverImage(urlString: item.pic, cornerRadius: 10)
-                    .frame(width: 150, height: 88)
-                  Text(ep.name)
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.black.opacity(0.6), in: Capsule())
-                    .padding(6)
-                }
-                Text(ep.name).font(.system(size: 12, weight: .medium)).foregroundStyle(theme.primaryText)
-                  .lineLimit(1)
-                Text(episodeFileName(ep)).font(.system(size: 10)).foregroundStyle(theme.tertiaryText)
-                  .lineLimit(2)
-              }
-              .frame(width: 150, alignment: .leading)
+              Text(ep.name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.primaryText)
+                .padding(.horizontal, 12).frame(height: 32)
+                .background(theme.secondaryFill, in: Capsule())
             }
             .buttonStyle(.plain)
           }

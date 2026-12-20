@@ -10,6 +10,7 @@ struct HomeView: View {
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
+  @State private var showNotifyAlert = false
 
   var body: some View {
     NavigationView {
@@ -45,6 +46,9 @@ struct HomeView: View {
     }
     .navigationViewStyle(.stack)
     .onAppear { tv.loadIfNeeded() }
+    .alert("通知", isPresented: $showNotifyAlert) {
+      Button("知道了", role: .cancel) {}
+    } message: { Text("通知功能即将上线") }
     // TV 是独立板块：全屏覆盖，完全脱离首页导航栈与自有 Dock。
     // 小豆 `navigate tv` 与首页入口共用同一个开关。
     .fullScreenCover(isPresented: $router.openTV) {
@@ -80,39 +84,24 @@ struct HomeView: View {
         Spacer(minLength: 8)
 
         Button {
-          // 占位：通知入口。
+          showNotifyAlert = true
         } label: {
-          ZStack(alignment: .topTrailing) {
-            Image(systemName: "bell")
-              .font(.system(size: 19, weight: .semibold))
-              .foregroundStyle(theme.primaryText)
-              .frame(width: DesignToken.Layout.minTouchTarget,
-                     height: DesignToken.Layout.minTouchTarget)
-            // 未读提示点：状态用颜色 + 形状双通道（HIG accessibility.md）。
-            Circle()
-              .fill(Color.red)
-              .frame(width: 8, height: 8)
-              .offset(x: 12, y: 10)
-          }
-          .contentShape(Rectangle())
+          Image(systemName: "bell")
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(theme.primaryText)
+            .frame(width: DesignToken.Layout.minTouchTarget,
+                   height: DesignToken.Layout.minTouchTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("通知")
       }
 
-      // 单 tab：Kumone 式选中态下划线（点击占位，不跳转）。
-      HStack(spacing: 20) {
-        Text("工作")
-          .font(AppFont.body(.semibold))
-          .foregroundStyle(theme.primaryText)
-          .overlay(alignment: .bottom) {
-            Capsule()
-              .fill(theme.brandTint)
-              .frame(width: 22, height: 3)
-              .offset(y: 7)
-          }
-      }
-      .frame(height: DesignToken.Layout.minTouchTarget)
+      // 非交互的分组小标题（H1）：去掉下划线与可点击暗示。
+      Text("工作")
+        .font(AppFont.body(.semibold))
+        .foregroundStyle(theme.secondaryText)
+        .frame(height: DesignToken.Layout.minTouchTarget, alignment: .leading)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
     // 文字控件按状态栏高度内缩，背景/极光仍从 y=0 铺满（mm 的 floating header 同款分层）。
@@ -212,10 +201,11 @@ struct HomeView: View {
   }
 
   private var musicShelf: some View {
-    Shelf(header: "Music") {
+    // H1：整组标注「即将上线」，卡片不可点击，去掉误导性定位。
+    Shelf(header: "Music · 即将上线") {
       ForEach(musicCats, id: \.0) { cat in
         ContentCard(
-          title: cat.0, subtitle: "即将开放", symbol: cat.1, tint: cat.2,
+          title: cat.0, subtitle: "即将上线", symbol: cat.1, tint: cat.2,
           imageURL: "", badge: nil
         )
         .frame(width: DesignToken.Layout.cardSize)
@@ -229,7 +219,7 @@ struct HomeView: View {
   private var wallpaperShelf: some View {
     Shelf(header: "壁纸", actionTitle: "更多") {
       ForEach(WallpaperData.all, id: \.id) { item in
-        NavigationLink(destination: WallpaperView()) {
+        NavigationLink(destination: WallpaperView(initialItemID: item.id)) {
           VStack(alignment: .leading, spacing: 8) {
             WallpaperSwatch(item: item)
               .frame(width: DesignToken.Layout.cardSize, height: DesignToken.Layout.cardSize * 1.3)
