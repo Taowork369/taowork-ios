@@ -47,7 +47,8 @@ struct LiveView: View {
           searchBanner
         }
         if groups.isEmpty {
-          emptyState
+          // 已保存直播源但还没解析出频道：明确显示加载态与重试，避免误以为导入失败。
+          if tv.activeLiveSources().isEmpty { emptyState } else { loadingLiveState }
         } else {
           groupTabs
           channelGrid
@@ -247,6 +248,31 @@ struct LiveView: View {
       return
     }
     playURL = PlayableURL(url: u, title: title)
+  }
+
+  private var loadingLiveState: some View {
+    VStack(spacing: 14) {
+      ProgressView()
+        .progressViewStyle(.circular)
+        .tint(theme.accent)
+      Text("正在加载直播源…")
+        .font(.system(size: DesignToken.Typography.footnote, weight: .medium))
+        .foregroundStyle(theme.secondaryText)
+      Button {
+        tv.loadLiveChannels { }
+      } label: {
+        Text("重试")
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
+          .foregroundStyle(theme.accent)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 8)
+          .background(Capsule().fill(theme.secondaryFill))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("重试加载直播源")
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.top, 80)
   }
 
   private var emptyState: some View {

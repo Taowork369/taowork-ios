@@ -364,6 +364,8 @@ final class TVRepository: ObservableObject {
   /// 代际 token：reload / reloadAll / 小豆 reload 不叠加，旧回调全部作废。
   private var loadGeneration: UInt64 = 0
   private var liveGeneration: UInt64 = 0
+  /// 直播源解析结果常驻内存：慢源晚到可补上，空结果不覆盖已成功的历史频道。
+  private var liveResults: [String: [LiveGroup]] = [:]
   /// 失败站点内存退避 60s + 0…30s 随机抖动；抖动在写入失败时刻固定，避免每次读取变化。
   private var failedSites: [String: Date] = [:]
   private let siteBackoff: TimeInterval = 60
@@ -616,6 +618,7 @@ final class TVRepository: ObservableObject {
     aggregateCache.removeAll()
     aggregateGeneration += 1
     NetworkClient.shared.clearCache()
+    liveResults.removeAll()
     embeddedLiveGroups = []
     manualLiveGroups = []
     mergeLiveGroups()
@@ -634,6 +637,7 @@ final class TVRepository: ObservableObject {
     fetchedSiteAPIs = []
     failedSites.removeAll()
     aggregateCache.removeAll()
+    liveResults.removeAll()
     categoryIndex = [:]
     assignItems([])
     sites = []
@@ -971,65 +975,99 @@ final class TVRepository: ObservableObject {
     let gen = liveGeneration
     let sources = activeLiveSources()
     let lock = NSLock()
-    var merged: [LiveGroup] = []
-    var finalized = false
-    var started = 0
-    var finished = 0
+    var doneCalled = false
 
-    /// 6 秒总超时：慢源 / 死源只带回已到结果，绝不阻塞点播列表或其他路径。
-    func finalize(_ result: [LiveGroup]) {
+    /// doneOnce 只保证回调一次；超时不再写入空结果，也不持久化。
+    func callDoneOnce() {
       lock.lock()
-      guard !finalized else { lock.unlock(); return }
-      finalized = true
+      guard !doneCalled else { lock.unlock(); return }
+      doneCalled = true
       lock.unlock()
+      DispatchQueue.main.async { done() }
+    }
+
+    func applyOnMain(_ work: @escaping () -> Void) {
       DispatchQueue.main.async { [weak self] in
-        guard let strongSelf = self else { done(); return }
-        // 迟到的旧代际结果直接丢弃，不覆盖新一轮直播数据。
-        guard strongSelf.liveGeneration == gen else { done(); return }
-        strongSelf.manualLiveGroups = result
-        strongSelf.mergeLiveGroups()
-        strongSelf.schedulePersist()
-        done()
+        guard let self, self.liveGeneration == gen else { callDoneOnce(); return }
+        work()
+        callDoneOnce()
       }
     }
 
     guard !sources.isEmpty else {
-      // 没有手动源时也要清空旧的手动结果并合并，避免删除最后一个源后残留。
-      finalize([])
+      // 删除最后一个源后清空残留；这是唯一允许清空的路径。
+      applyOnMain {
+        self.manualLiveGroups = []
+        self.mergeLiveGroups()
+        self.schedulePersist()
+      }
       return
     }
+
     for source in sources {
       guard let url = URL(string: source.url) else { continue }
-      started += 1
-      fetchData(url: url, cacheKey: "live|" + source.url, ttl: NetworkClient.TTL.config) { [weak self] data in
-        // 对齐 V2 原生 GB18030 解码：国内直播 m3u 多为 GBK 中文，isoLatin1 会乱码导致频道名不可用。
+      fetchData(
+        url: url,
+        cacheKey: "live|" + source.url,
+        ttl: NetworkClient.TTL.config,
+        priority: .interactive,
+        timeout: 8,
+        retries: 0
+      ) { [weak self] data in
+        guard let self, self.liveGeneration == gen else { return }
+        // 对齐 V2 原生 GB18030 解码：国内直播 m3u 多为 GBK 中文。
         var parsed: [LiveGroup] = []
         if let data {
           let text = NetworkClient.decode(data)
           parsed = Self.parseM3UGroups(text, sourceName: source.name, sourceURL: source.url)
-          // 单条 m3u8 直链：不是列表，解析不出频道时把该地址本身作为一个频道，避免"添加后消失"。
+          // 单条 m3u8 直链：解析不出频道时把该地址本身作为一个频道，避免"添加后消失"。
           if parsed.isEmpty && Self.isSingleStreamURL(source.url) {
             let ch = LiveChannel(name: source.name, urls: [source.url],
                                  sourceName: source.name, sourceURL: source.url)
             parsed = [LiveGroup(name: source.name.isEmpty ? "直播" : source.name, channels: [ch])]
           }
         }
+        // 空结果不覆盖已有成功结果；慢源晚到仍会补进 liveResults 并重建。
+        guard !parsed.isEmpty else { return }
         lock.lock()
-        if self?.liveGeneration == gen { merged.append(contentsOf: parsed) }
-        finished += 1
-        let allDone = finished >= started
-        let snapshot = merged
+        self.liveResults[source.url] = parsed
         lock.unlock()
-        if allDone { finalize(snapshot) }
+        applyOnMain { self.rebuildManualLiveGroups() }
       }
     }
-    if started == 0 { finalize([]) }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-      lock.lock()
-      let snapshot = merged
-      lock.unlock()
-      finalize(snapshot)
+
+    // 12s 总超时只释放 done：不用空结果覆盖 manualLiveGroups，也不写持久化。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { callDoneOnce() }
+  }
+
+  /// 按当前生效直播源顺序，用 liveResults + 各源历史频道重建手动分组。
+  private func rebuildManualLiveGroups() {
+    let sources = activeLiveSources()
+    let activeURLs = Set(sources.map { $0.url })
+    var byName: [String: [LiveChannel]] = [:]
+    var order: [String] = []
+
+    func append(_ group: LiveGroup, channels: [LiveChannel]) {
+      if byName[group.name] == nil { order.append(group.name) }
+      byName[group.name, default: []].append(contentsOf: channels)
     }
+
+    // 历史频道只保留仍属于生效源的，避免删源后"复活"。
+    for group in manualLiveGroups {
+      let kept = group.channels.filter { activeURLs.contains($0.sourceURL) }
+      if !kept.isEmpty { append(group, channels: kept) }
+    }
+    // 最新结果按源顺序叠加；mergeLiveGroups 会按频道 id 去重。
+    for source in sources {
+      guard let parsed = liveResults[source.url] else { continue }
+      for group in parsed { append(group, channels: group.channels) }
+    }
+    manualLiveGroups = order.compactMap { name in
+      guard let channels = byName[name], !channels.isEmpty else { return nil }
+      return LiveGroup(name: name, channels: channels)
+    }
+    mergeLiveGroups()
+    schedulePersist()
   }
 
   /// 单条视频流直链（m3u8/mp4），不是 m3u 列表。
@@ -2419,9 +2457,15 @@ final class TVRepository: ObservableObject {
     url: URL,
     cacheKey: String? = nil,
     ttl: TimeInterval = NetworkClient.TTL.config,
+    priority: NetworkClient.Priority = .background,
+    timeout: TimeInterval = 5,
+    retries: Int = 0,
     done: @escaping (Data?) -> Void
   ) {
-    NetworkClient.shared.fetchData(url.absoluteString, cacheKey: cacheKey, ttl: ttl, done: done)
+    NetworkClient.shared.fetchData(
+      url.absoluteString, cacheKey: cacheKey, ttl: ttl,
+      priority: priority, timeout: timeout, retries: retries, done: done
+    )
   }
 
   private static func str(_ v: Any?) -> String {
