@@ -20,6 +20,9 @@ struct ReportView: View {
   @State private var stampProgress: CGFloat = 0
   @State private var toast: String = ""
   @State private var savedAt: Date?
+  /// 进入页面时的清空代次。若与 work.resetEpoch 不一致，说明数据已被一键清空，
+  /// 本地 @State 镜像已失效，禁止在 willResignActive 写回（豆包 P0-2「数据复活」）。
+  @State private var epoch: Int = 0
 
   private let fields = ReportData.defaultFields
 
@@ -71,9 +74,19 @@ struct ReportView: View {
     .overlay(alignment: .center) { stampOverlay }
     .overlay(alignment: .bottom) { toastView }
     .onAppear {
+      epoch = work.resetEpoch
       store = work.storeName
       values = work.reportValues
       savedAt = work.saveReportAt
+    }
+    // 一键清空后：若本页仍在内存，同步空值到镜像，防止旧值残留或被写回。
+    .onReceive(work.$resetEpoch) { newEpoch in
+      if newEpoch != epoch {
+        epoch = newEpoch
+        values = [:]
+        store = ""
+        savedAt = nil
+      }
     }
     .sheet(isPresented: $showHistory) { historySheet }
     .sheet(isPresented: $showCustomEditor) { customEditorSheet }
@@ -85,7 +98,9 @@ struct ReportView: View {
       Text("将清空所有报数数值；门店名称、自定义类目、草稿和历史都会保留。")
     }
     // 切后台立即落盘，避免丢失（对齐 v2 自动暂存）。
+    // epoch 不一致说明刚发生一键清空，跳过写回，避免旧数据复活。
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+      guard epoch == work.resetEpoch else { return }
       work.autosave(values: values, store: store)
     }
   }

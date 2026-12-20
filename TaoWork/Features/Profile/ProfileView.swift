@@ -56,13 +56,9 @@ struct ProfileView: View {
     showToast("缓存已清除")
   }
 
-  /// 一键清空：v3 数据 + 观看历史 + TV 缓存/订阅源。
+  /// 一键清空：统一走 AppDataReset（内存态 + 持久化一起清，防止数据复活）。
   private func clearAllData() {
-    Store.shared.clearAll()
-    WatchHistory.shared.clear()
-    TVRepository.shared.clearCache()
-    TVRepository.shared.saveSources([])
-    TVRepository.shared.saveLiveURLs([])
+    AppDataReset.clearAll()
     showToast("已清空全部数据")
   }
 

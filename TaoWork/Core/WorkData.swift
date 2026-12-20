@@ -577,6 +577,10 @@ final class WorkStore: ObservableObject {
   /// 本人姓名（对齐 v2 AppState.myName，key = my_name），用于「当日视图 · 我的」。
   @Published var myName: String = ""
 
+  /// 清空代次（仅内存态，不持久化）：每次 resetAll 递增。
+  /// 持有 @State 镜像的页面（ReportView）据此判断数据已被清空，避免切后台写回旧值。
+  @Published private(set) var resetEpoch: Int = 0
+
   private let shiftsKey = "work_shifts"
   private let wagesKey = "work_wages"
   private let reportKey = "work_report_values"
@@ -598,6 +602,27 @@ final class WorkStore: ObservableObject {
     templates = Store.shared.json([WorkLogic.Template].self, templatesKey) ?? []
     myName = Store.shared.string(myNameKey) ?? ""
     if let t = Store.shared.double(reportSaveTimeKey) { saveReportAt = Date(timeIntervalSince1970: t) }
+  }
+
+  /// 一键清空：内存态全部置空，并删除全部持久化键。
+  /// 与 Store.clearAll() 配合（后者删 tw.v3. 前缀键），确保清空后不会被
+  /// ReportView 的 willResignActive 自动写回（豆包 P0-2「数据复活」）。
+  func resetAll() {
+    resetEpoch += 1
+    shifts = []
+    wages = [:]
+    reportValues = [:]
+    storeName = ""
+    customFields = []
+    reportHistory = []
+    reportDrafts = []
+    templates = []
+    myName = ""
+    // 先置 nil，避免 didSet 把时间再写回；随后单独删键。
+    saveReportAt = nil
+    let keys = [shiftsKey, wagesKey, reportKey, storeKey, customKey,
+                historyKey, draftsKey, templatesKey, myNameKey, reportSaveTimeKey]
+    for key in keys { Store.shared.remove(key) }
   }
 
   func addShift(_ s: ShiftRecord) {
@@ -730,8 +755,11 @@ final class WorkStore: ObservableObject {
         existing.name == s.name && WorkLogic.dateKey(existing.date) == WorkLogic.dateKey(s.date)
           && existing.startMinutes == s.startMinutes && existing.endMinutes == s.endMinutes
       }) {
-        // 已存在：合并（保留较完整的记录工时）。
-        if s.recordedMinutes == 0 { s.recordedMinutes = list[idx].recordedMinutes }
+        // 已存在：合并时保留原 id（不要整体替换，否则引用该 id 的 UI 状态会失效），
+        // 并保留较完整的记录工时（recordedMinutes 更大者）。
+        let original = list[idx]
+        s.id = original.id
+        if s.recordedMinutes < original.recordedMinutes { s.recordedMinutes = original.recordedMinutes }
         list[idx] = s
         merged += 1
       } else {

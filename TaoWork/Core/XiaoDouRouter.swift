@@ -32,6 +32,16 @@ final class XiaoDouRouter: ObservableObject {
 
   private init() {}
 
+  /// 一键清空时复位临时 UI 状态（搜索词 / 详情请求 / mm 分段）。
+  /// 不退出 TV 板块（openTV 保持原样），避免清空数据时把用户踢出当前页。
+  func resetTransientState() {
+    searchQuery = ""
+    searchToken += 1
+    detailRequest = nil
+    mmTab = 0
+    mmTabToken += 1
+  }
+
   // MARK: - 指令入口
 
   /// TV 类 UI 指令（由 ContentView.handleTVAction 转发）。
@@ -94,15 +104,24 @@ final class XiaoDouRouter: ObservableObject {
     let obj = Self.object(body)
     switch action {
     case "report_fill":
-      var values = WorkStore.shared.reportValues
+      // 白名单校验：只接受默认字段 + 自定义类目 id（含 ratio 的 id1/id2），拒绝未知键。
+      // 对齐 V2 的 unknown_keys 语义，避免小豆拼错键名却静默写入无效数据。
+      let allowed = Self.allowedReportKeys()
+      var incoming: [String: Any]
       if let fields = obj["values"] as? [String: Any] {
-        for (k, v) in fields {
-          values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
-        }
+        incoming = fields
       } else {
-        for (k, v) in obj where k != "store" {
-          values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
-        }
+        incoming = obj.filter { $0.key != "store" }
+      }
+      let unknown = incoming.keys.filter { !allowed.contains($0) }.sorted()
+      let clean = incoming.filter { allowed.contains($0.key) }
+      guard unknown.isEmpty else {
+        notify("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))")
+        return
+      }
+      var values = WorkStore.shared.reportValues
+      for (k, v) in clean {
+        values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
       }
       WorkStore.shared.autosave(values: values, store: Self.string(obj, "store") ?? WorkStore.shared.storeName)
       targetTab = 0
@@ -202,7 +221,11 @@ final class XiaoDouRouter: ObservableObject {
       if action == "shift_update" { work.updateShift(s) }
       else if action == "shift_upsert" {
         var updated = s
-        if let matched = work.shifts.first(where: { $0.id == s.id || ($0.name == s.name && $0.date == s.date) }) {
+        // 用日期键（yyyy-MM-dd）比较，而非 Date 精确相等：
+        // 小豆 JSON 的 "yyyy-MM-dd" 解析为 0 点，UI 创建的 Date 带时分秒，精确匹配会失败变新增。
+        if let matched = work.shifts.first(where: {
+          $0.id == s.id || ($0.name == s.name && WorkLogic.dateKey($0.date) == WorkLogic.dateKey(s.date))
+        }) {
           updated.id = matched.id
           work.updateShift(updated)
         } else {
@@ -237,6 +260,21 @@ final class XiaoDouRouter: ObservableObject {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
       if self?.toast == text { self?.toast = "" }
     }
+  }
+
+  // MARK: - 报数字段白名单
+
+  /// 默认字段 id + 自定义类目 id（含 ratio 规则的 id1/id2）+ 两数相除的 bev1/bev2。
+  private static func allowedReportKeys() -> Set<String> {
+    var set = Set(ReportData.defaultFields.filter { !$0.isDivider }.map { $0.id })
+    set.insert("bev1")
+    set.insert("bev2")
+    for c in WorkStore.shared.customFields {
+      set.insert(c.id)
+      set.insert(c.id + "1")
+      set.insert(c.id + "2")
+    }
+    return set
   }
 
   // MARK: - JSON 解析
