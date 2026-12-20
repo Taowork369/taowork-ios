@@ -60,14 +60,9 @@ struct ContentView: View {
       if action == "clear" {
         let scope = note.userInfo?["scope"] as? String ?? "cache"
         if scope == "all" {
-          Store.shared.clearAll()
-          WatchHistory.shared.clear()
-          TVRepository.shared.clearCache()
-          TVRepository.shared.saveSources([])
-          TVRepository.shared.saveLiveURLs([])
-          TVRepository.shared.resetActiveSources()
+          AppDataReset.clearAll()
         } else {
-          TVRepository.shared.clearCache()
+          AppDataReset.clearCache()
         }
         router.notify(scope == "all" ? "已清空全部数据" : "已清除缓存")
       } else {

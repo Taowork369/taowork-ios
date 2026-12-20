@@ -76,11 +76,16 @@ struct XiaoDouSettingsView: View {
 
   private var apiSection: some View {
     VStack(alignment: .leading, spacing: 10) {
-      sectionTitle("可用接口")
-      apiRow("GET", "/api/status", "服务探活")
+      sectionTitle("常用接口（完整清单见 /api/status）")
+      apiRow("GET", "/api/status", "探活 + 接口清单")
       apiRow("POST", "/api/navigate", "页面导航")
-      apiRow("POST", "/api/report", "触发报数复制")
-      apiRow("POST", "/api/clear", "清空数据 / 缓存")
+      apiRow("GET", "/api/report/schema", "报数字段清单")
+      apiRow("POST", "/api/report/fill", "填入报数")
+      apiRow("POST", "/api/report/copy", "复制报数摘要")
+      apiRow("GET", "/api/shift/list", "班次列表")
+      apiRow("GET", "/api/shift/summary", "工时汇总")
+      apiRow("POST", "/api/cache/clear", "仅清缓存")
+      apiRow("POST", "/api/data/clear", "清空全部数据")
       Text("请求头需带 Authorization: Bearer \(token)")
         .font(.system(size: DesignToken.Typography.caption))
         .foregroundStyle(theme.tertiaryText)
