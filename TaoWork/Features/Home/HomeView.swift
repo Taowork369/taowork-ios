@@ -132,7 +132,8 @@ struct HomeView: View {
     NavigationLink(destination: TVHomeView()) {
       ZStack(alignment: .bottomLeading) {
         // 用真实海报做背景，无海报时回退极光渐变，不留白。
-        if let cover = tv.cover(forEntry: "剧集"), !cover.isEmpty {
+        let cover = tv.cover(forEntry: "剧集")
+        if !cover.isEmpty {
           CoverImage(urlString: cover, cornerRadius: 0)
             .frame(height: 132)
             .clipped()
