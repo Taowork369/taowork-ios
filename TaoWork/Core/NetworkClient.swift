@@ -27,6 +27,16 @@ final class NetworkClient {
   private var cache: [String: CacheEntry] = [:]
   private let lock = NSLock()
 
+  /// 全局并发闸门：配置 / 直播 / 列表 / 详情 / 聚合共用，最多 8 个在飞。
+  /// 50-60 源时防止 80 个请求同时打满并一起超时，弱网下尤其关键。
+  private let gate = DispatchSemaphore(value: 8)
+
+  /// 同 cacheKey（无 key 时按 url）正在请求的调用方列表：后续调用追加回调，不重复发请求。
+  private struct InFlight {
+    var callbacks: [(Data?) -> Void] = []
+  }
+  private var inFlight: [String: InFlight] = [:]
+
   // MARK: - 分级 TTL
 
   enum TTL {
@@ -62,22 +72,52 @@ final class NetworkClient {
     ttl: TimeInterval = TTL.list,
     done: @escaping (String?) -> Void
   ) {
-    if let key = cacheKey, let hit = cached(key, ttl: ttl) {
-      done(Self.decode(hit))
-      return
-    }
-    guard let url = URL(string: urlString) else { done(nil); return }
-    dataTask(url: url, attempt: 0) { [weak self] data in
-      guard let self, let data else { done(nil); return }
-      if let key = cacheKey { self.remember(key, data) }
+    fetchData(urlString, cacheKey: cacheKey, ttl: ttl) { data in
+      guard let data else { done(nil); return }
       done(Self.decode(data))
     }
   }
 
-  /// 拉取原始 Data（配置解析用）。
-  func fetchData(_ urlString: String, done: @escaping (Data?) -> Void) {
+  /// 拉取原始 Data（配置 / 直播 / 列表 / 详情 / 聚合统一入口）。
+  /// - cacheKey 为空仍参与 in-flight 合并（按 url），但不写 TTL 缓存。
+  /// - 全局最多 8 个在飞；相同 key 的并发调用共享一次网络请求。
+  func fetchData(
+    _ urlString: String,
+    cacheKey: String? = nil,
+    ttl: TimeInterval = TTL.config,
+    done: @escaping (Data?) -> Void
+  ) {
+    if let key = cacheKey, let hit = cached(key, ttl: ttl) {
+      done(hit)
+      return
+    }
     guard let url = URL(string: urlString) else { done(nil); return }
-    dataTask(url: url, attempt: 0, done: done)
+    let flightKey = cacheKey ?? urlString
+    var shouldStart = false
+    lock.lock()
+    if var entry = inFlight[flightKey] {
+      entry.callbacks.append(done)
+      inFlight[flightKey] = entry
+    } else {
+      inFlight[flightKey] = InFlight(callbacks: [done])
+      shouldStart = true
+    }
+    lock.unlock()
+    guard shouldStart else { return }
+
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      guard let self else { return }
+      self.gate.wait()
+      self.dataTask(url: url, attempt: 0) { data in
+        self.gate.signal()
+        if let data, let key = cacheKey { self.remember(key, data) }
+        var callbacks: [(Data?) -> Void] = []
+        self.lock.lock()
+        callbacks = self.inFlight.removeValue(forKey: flightKey)?.callbacks ?? []
+        self.lock.unlock()
+        for callback in callbacks { callback(data) }
+      }
+    }
   }
 
   /// 并发探测多条线路，返回响应最快的那条（性能关键：避免用户点播后卡在慢线路）。

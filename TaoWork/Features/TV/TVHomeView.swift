@@ -22,6 +22,9 @@ struct TVHomeView: View {
   @State private var showSources = false
   @State private var showSearch = false
   @State private var heroIndex = 0
+  /// 预热治理：已预热 URL 不重复；items 稳定 1.2s 后才预热新增封面，加载中不预热。
+  @State private var prefetchedCovers: Set<String> = []
+  @State private var prefetchWork: DispatchWorkItem?
 
   /// 首页分类用源 `ac=list` 返回的真实分类（对齐 V2），源没给时回退到内容里出现的分类。
   private var entries: [String] { tv.realCategoryNames }
@@ -89,12 +92,24 @@ struct TVHomeView: View {
       chrome.setMMDock(true)
     }
     .onDisappear { chrome.setMMDock(false) }
-    // mm 的后台 prefetch：列表一落地就预热首屏后续海报，滚动时不再逐张干等。
-    .task(id: tv.items.count) {
-      // 首屏 3 个 shelf 共 72 张：前 12 张预解码，其余只预热字节。
-      // 按 URL 合并后，卡片渲染不会再各自重复下载同一张封面。
-      let urls = Array(tv.items.prefix(96).map { $0.pic })
-      ImageCache.shared.prefetch(urls: urls, maxPixel: 900)
+    // 预热治理：不再 .task(id: items.count) 每次增量都开 96 张预热风暴。
+    // items 稳定 1.2s 后只预热「新增且未预热过」的封面，单批最多 36 张，820px 不触发 1200 升级。
+    .onChange(of: tv.items) { newItems in
+      prefetchWork?.cancel()
+      guard tv.state != .loading else { return }
+      // View 是值类型，不能 weak 捕获；@State 的 wrappedValue setter 是非变更的，可直接写回。
+      let work = DispatchWorkItem {
+        let fresh = Array(newItems.compactMap { item -> String? in
+          let pic = item.pic.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard !pic.isEmpty, !self.prefetchedCovers.contains(pic) else { return nil }
+          return pic
+        }.prefix(36))
+        guard !fresh.isEmpty else { return }
+        self.prefetchedCovers.formUnion(fresh)
+        ImageCache.shared.prefetch(urls: fresh, maxPixel: 820)
+      }
+      prefetchWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
     .sheet(isPresented: $showSources) { SourceManageView() }
     .sheet(isPresented: $showSearch) { SearchView() }
