@@ -6,10 +6,9 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 
+import '../features/media/core/models.dart';
+import '../features/media/media_state.dart';
 import '../features/report/report_logic.dart';
-import 'app_cache.dart';
-import '../features/tv/tv_actions.dart';
-import '../features/tv/tv_remote.dart';
 import 'app_state.dart';
 import 'safe_store.dart';
 import 'shift_actions.dart';
@@ -38,6 +37,10 @@ class ControlServer {
   AppState? _appStateRef;
   AppState get _appState => _appStateRef!;
   void bindAppState(AppState value) => _appStateRef = value;
+
+  MediaState? _mediaRef;
+  MediaState? get mediaState => _mediaRef;
+  void bindMediaState(MediaState value) => _mediaRef = value;
 
   ThemeController? _themeRef;
   ThemeController? get theme => _themeRef;
@@ -95,38 +98,32 @@ class ControlServer {
       ..post('/api/shift/swap/update', _shiftSwapUpdate)
       ..post('/api/shift/swap/delete', _shiftSwapDelete)
       ..post('/api/navigate', _navigate)
-      ..get('/api/tv/sources', _tvSources)
-      ..post('/api/tv/source/add', _tvSourceAdd)
-      ..post('/api/tv/source/add-many', _tvSourceAddMany)
-      ..post('/api/tv/source/delete', _tvSourceDelete)
-      ..post('/api/tv/source/delete-many', _tvSourceDeleteMany)
-      ..post('/api/tv/source/clear', _tvSourceClear)
-      ..post('/api/tv/source/delete-invalid', _tvSourceDeleteInvalid)
-      ..post('/api/tv/source/retest', _tvSourceRetest)
-      ..post('/api/tv/source/test', _tvSourceTest)
-      ..post('/api/tv/search', _tvSearch)
-      ..post('/api/tv/find', _tvFind)
-      ..post('/api/tv/episode', _tvEpisode)
-      ..post('/api/tv/detail', _tvDetail)
-      ..post('/api/tv/favorite', _tvFavorite)
-      ..get('/api/tv/history', _tvHistory)
-      ..post('/api/tv/history/clear', _tvHistoryClear)
-      ..get('/api/tv/favorites', _tvFavorites)
-      ..post('/api/tv/live/search', _tvLiveSearch)
-      ..post('/api/tv/ui', _tvUi)
-      ..post('/api/tv/play', _tvPlay)
-      ..post('/api/tv/navigate', _tvNavigate)
-      ..post('/api/tv/refresh', _tvRefresh)
-      ..post('/api/cache/clear', _cacheClear)
-      ..post('/api/data/clear', _dataClear)
       ..post('/api/settings/update', _updateSettings)
       ..get('/api/diagnostics', _diagnostics)
       ..post('/api/storage/restore', _restoreStorage)
-      ..get('/api/logs', _getLogs);
+      ..get('/api/logs', _getLogs)
+      ..get('/api/media/status', _mediaStatus)
+      ..get('/api/media/source/list', _mediaSourceList)
+      ..post('/api/media/source/add', _mediaSourceAdd)
+      ..post('/api/media/source/add-many', _mediaSourceAddMany)
+      ..post('/api/media/source/delete', _mediaSourceDelete)
+      ..post('/api/media/source/select', _mediaSourceSelect)
+      ..post('/api/media/source/test', _mediaSourceTest)
+      ..post('/api/media/search', _mediaSearch)
+      ..post('/api/media/find', _mediaFind)
+      ..post('/api/media/detail', _mediaDetail)
+      ..post('/api/media/play', _mediaPlay)
+      ..post('/api/media/favorite', _mediaFavorite)
+      ..get('/api/media/history', _mediaHistory)
+      ..post('/api/media/history/clear', _mediaHistoryClear)
+      ..post('/api/media/navigate', _mediaNavigate)
+      ..post('/api/media/cache/clear', _mediaCacheClear);
 
     final handler = Pipeline()
         .addMiddleware(_errors)
         .addMiddleware(_auth)
+        .addMiddleware(_deprecatedTv)
+        .addMiddleware(_mediaWriteGate)
         .addMiddleware(_logRequests)
         .addHandler(router.call);
 
@@ -227,6 +224,107 @@ class ControlServer {
         return inner(request);
       };
 
+  /// 旧 tv.* 明确返回 410，禁止静默 404 让小豆误判为「已执行」。
+  Middleware get _deprecatedTv => (Handler inner) => (Request request) async {
+        if (request.url.path.startsWith('/api/tv/')) {
+          return _json(410, 410, 'tv.* deprecated, use media.*',
+              <String, dynamic>{'deprecated': true});
+        }
+        return inner(request);
+      };
+
+  /// 迁移未完成时，media.* 写动作返回 423，小豆侧可重试。
+  bool _migrationBlocked() {
+    final MediaState? m = _mediaRef;
+    return m != null && !m.migrationDone;
+  }
+
+  Response get _migrationInProgress => _json(
+        423,
+        423,
+        'migration in progress',
+        <String, dynamic>{'retryable': true},
+      );
+
+  /// media.* 写动作统一门闸：迁移检查 + 幂等键去重。
+  /// 这样每个 handler 不必各自实现，Agent 重试不会重复产生副作用。
+  static const Set<String> _mediaWritePaths = <String>{
+    '/api/media/source/add',
+    '/api/media/source/add-many',
+    '/api/media/source/delete',
+    '/api/media/source/select',
+    '/api/media/source/test',
+    '/api/media/play',
+    '/api/media/favorite',
+    '/api/media/history/clear',
+    '/api/media/navigate',
+    '/api/media/cache/clear',
+  };
+
+  final Map<String, DateTime> _idempotencySeen = <String, DateTime>{};
+
+  Middleware get _mediaWriteGate => (Handler inner) => (Request request) async {
+        final String path = request.url.path;
+        if (request.method != 'POST' ||
+            !path.startsWith('/api/media/') ||
+            !_mediaWritePaths.contains(path)) {
+          return inner(request);
+        }
+        if (_migrationBlocked()) return _migrationInProgress;
+
+        final String raw = await request.readAsString();
+        Map<String, dynamic>? body;
+        try {
+          final Object? decoded = jsonDecode(raw);
+          if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+        } on Object {
+          body = null;
+        }
+        final String key = (body?['idempotencyKey'] ?? '').toString();
+        if (key.isNotEmpty) {
+          final String cacheKey = '$path:$key';
+          final DateTime? seen = _idempotencySeen[cacheKey];
+          if (seen != null &&
+              DateTime.now().difference(seen) < const Duration(hours: 24)) {
+            _logs.insert(0, <String, dynamic>{
+              'time': DateTime.now().toIso8601String(),
+              'path': path,
+              'status': 200,
+              'ms': 0,
+              'error': 'idempotent replay: $key',
+            });
+            return _json(200, 0, 'duplicate request ignored', <String, dynamic>{
+              'idempotent': true,
+              'key': key,
+            });
+          }
+          _idempotencySeen[cacheKey] = DateTime.now();
+          if (_idempotencySeen.length > 500) {
+            _idempotencySeen.remove(_idempotencySeen.keys.first);
+          }
+        }
+
+        // 记录来源标记（user / agent），供诊断页读取。
+        final String source = (body?['source'] ?? 'agent').toString();
+        _lastAgentAction = <String, dynamic>{
+          'time': DateTime.now().toIso8601String(),
+          'path': path,
+          'source': source,
+          'key': key,
+        };
+
+        final Request rebuilt = Request(
+          request.method,
+          request.url,
+          headers: request.headers,
+          body: raw,
+        );
+        return inner(rebuilt);
+      };
+
+  Map<String, dynamic>? _lastAgentAction;
+  Map<String, dynamic>? get lastAgentAction => _lastAgentAction;
+
   Middleware get _logRequests => (Handler inner) => (Request request) async {
         final sw = Stopwatch()..start();
         final response = await inner(request);
@@ -315,34 +413,26 @@ class ControlServer {
         'POST /api/shift/swap/update',
         'POST /api/shift/swap/delete',
         'POST /api/navigate',
-        'GET /api/tv/sources',
-        'POST /api/tv/source/add',
-        'POST /api/tv/source/add-many',
-        'POST /api/tv/source/delete',
-        'POST /api/tv/source/delete-many',
-        'POST /api/tv/source/clear',
-        'POST /api/tv/source/delete-invalid',
-        'POST /api/tv/source/retest',
-        'POST /api/tv/source/test',
-        'POST /api/tv/search',
-        'POST /api/tv/find',
-        'POST /api/tv/episode',
-        'POST /api/tv/detail',
-        'POST /api/tv/favorite',
-        'GET /api/tv/history',
-        'POST /api/tv/history/clear',
-        'GET /api/tv/favorites',
-        'POST /api/tv/live/search',
-        'POST /api/tv/ui',
-        'POST /api/tv/play',
-        'POST /api/tv/navigate',
-        'POST /api/tv/refresh',
-        'POST /api/cache/clear',
-        'POST /api/data/clear',
         'POST /api/settings/update',
         'GET /api/diagnostics',
         'POST /api/storage/restore',
         'GET /api/logs',
+        'GET /api/media/status',
+        'GET /api/media/source/list',
+        'POST /api/media/source/add',
+        'POST /api/media/source/add-many',
+        'POST /api/media/source/delete',
+        'POST /api/media/source/select',
+        'POST /api/media/source/test',
+        'POST /api/media/search',
+        'POST /api/media/find',
+        'POST /api/media/detail',
+        'POST /api/media/play',
+        'POST /api/media/favorite',
+        'GET /api/media/history',
+        'POST /api/media/history/clear',
+        'POST /api/media/navigate',
+        'POST /api/media/cache/clear',
       ],
       'timestamp': DateTime.now().toIso8601String(),
     });
@@ -728,23 +818,13 @@ class ControlServer {
 
   Future<Response> _navigate(Request request) async {
     final body = await _readJson(request);
-    final Object? tab = body?['tab'];
-    int index;
-    if (tab is num) {
-      index = tab.toInt();
-    } else {
-      final String text = tab?.toString().trim().toLowerCase() ?? '0';
-      index = switch (text) {
-        'report' || 'work' => 0,
-        'shift' || 'schedule' => 1,
-        'profile' || 'me' || 'mine' => 2,
-        'tv' || 'entertainment' || '娱乐' => 3,
-        _ => int.tryParse(text) ?? -1,
-      };
-    }
-    if (index < 0 || index > 3) {
-      return _json(200, 1, 'tab 取值应为 0~3（0 报数 / 1 排班 / 2 我的 / 3 娱乐）',
-          <String, dynamic>{'tab': tab});
+    final tab = body?['tab'];
+    final index = tab is num
+        ? tab.toInt()
+        : (int.tryParse(tab?.toString() ?? '0') ?? 0);
+    if (index < 0 || index > 2) {
+      return _json(200, 1, 'tab 取值应为 0~2（0 报数 / 1 排班 / 2 我的）',
+          <String, dynamic>{'tab': index});
     }
     final delivered = _navController.hasListener;
     if (delivered) _navController.add(index);
@@ -753,228 +833,6 @@ class ControlServer {
       'delivered': delivered,
     });
   }
-
-  // ---------- 娱乐页：小豆与界面共用 TvActions ----------
-
-  Future<Response> _tvSources(Request request) async =>
-      _json(200, 0, 'ok', TvActions.snapshot());
-
-  Future<Response> _tvSourceAdd(Request request) async {
-    final body = await _readJson(request);
-    final Object? raw = body?['source'] ?? body?['url'] ?? body?['input'];
-    final Object? list = body?['sources'] ?? body?['urls'];
-    late final Map<String, dynamic> result;
-    if (list is List) {
-      result = await TvActions.addMany(list.map((Object? e) => e.toString()).toList());
-    } else if (raw != null && raw.toString().trim().isNotEmpty) {
-      result = await TvActions.add(raw.toString());
-    } else {
-      result = <String, dynamic>{'ok': false, 'message': 'source / sources 必填'};
-    }
-    return _actionsResponse(result);
-  }
-
-  Future<Response> _tvSourceDelete(Request request) async {
-    final body = await _readJson(request);
-    final String id = (body?['id'] ?? '').toString();
-    if (id.isEmpty) return _json(200, 1, 'id 必填', <String, dynamic>{});
-    return _actionsResponse(await TvActions.delete(id));
-  }
-
-  Future<Response> _tvSourceTest(Request request) async {
-    final body = await _readJson(request);
-    final String input = (body?['source'] ?? body?['url'] ?? body?['input'] ?? '').toString();
-    if (input.isEmpty) {
-      return _json(200, 1, 'source 必填', <String, dynamic>{});
-    }
-    final Map<String, dynamic> result = await TvActions.check(input);
-    return _json(200, result['ok'] == true ? 0 : 1, result['message']?.toString() ?? '',
-        <String, dynamic>{
-          'sites': (result['sites'] as List<dynamic>)
-              .map((dynamic s) => (s as dynamic).name.toString())
-              .toList(),
-          'failures': result['failures'],
-        });
-  }
-
-  Future<Response> _tvSearch(Request request) async {
-    final body = await _readJson(request);
-    final keyword = (body?['keyword'] ?? body?['wd'] ?? body?['q'] ?? '').toString();
-    final String mode = (body?['mode'] ?? 'fuzzy').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    final int limit = body?['limit'] is num
-        ? (body!['limit'] as num).toInt()
-        : 60;
-    return _actionsResponse(await TvRemote.search(
-      keyword,
-      mode: mode,
-      siteKey: siteKey,
-      limit: limit,
-    ));
-  }
-
-  Future<Response> _tvFind(Request request) async {
-    final body = await _readJson(request);
-    final String name = (body?['name'] ?? body?['keyword'] ?? '').toString();
-    final String id = (body?['id'] ?? '').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    final int limit = body?['limit'] is num ? (body!['limit'] as num).toInt() : 8;
-    return _actionsResponse(await TvRemote.findSources(
-      name: name,
-      id: id,
-      siteKey: siteKey,
-      limit: limit,
-    ));
-  }
-
-  Future<Response> _tvEpisode(Request request) async {
-    final body = await _readJson(request);
-    final String name = (body?['name'] ?? '').toString();
-    final String episode = (body?['episode'] ?? body?['ep'] ?? '').toString();
-    final String id = (body?['id'] ?? '').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    final bool play = body?['play'] is bool
-        ? body!['play'] as bool
-        : body?['autoPlay'] == true;
-    if (name.isEmpty || episode.isEmpty) {
-      return _json(200, 1, 'name 与 episode 必填', <String, dynamic>{
-        'hint': '例如 {"name":"三体","episode":"第3集","play":true}'
-      });
-    }
-    return _actionsResponse(await TvRemote.findEpisode(
-      name: name,
-      episode: episode,
-      id: id,
-      siteKey: siteKey,
-      autoPlay: play,
-    ));
-  }
-
-  Future<Response> _tvDetail(Request request) async {
-    final body = await _readJson(request);
-    final String name = (body?['name'] ?? '').toString();
-    final String id = (body?['id'] ?? '').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    return _actionsResponse(await TvRemote.detail(
-      name: name,
-      id: id,
-      siteKey: siteKey,
-    ));
-  }
-
-  Future<Response> _tvFavorite(Request request) async {
-    final body = await _readJson(request);
-    final String name = (body?['name'] ?? '').toString();
-    final String id = (body?['id'] ?? '').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    final String pic = (body?['pic'] ?? '').toString();
-    final Object? raw = body?['favorite'] ?? body?['on'];
-    final bool? target = raw is bool
-        ? raw
-        : (raw == null ? null : ['true', '1', 'on', 'yes'].contains(raw.toString().toLowerCase()));
-    return _actionsResponse(await TvRemote.favorite(
-      name: name,
-      id: id,
-      siteKey: siteKey,
-      pic: pic,
-      favorite: target,
-    ));
-  }
-
-  Future<Response> _tvHistory(Request request) async {
-    final bool clear = request.url.queryParameters['clear'] == '1';
-    return _actionsResponse(await TvRemote.history(clear: clear));
-  }
-
-  Future<Response> _tvHistoryClear(Request request) async =>
-      _actionsResponse(await TvRemote.history(clear: true));
-
-  Future<Response> _tvFavorites(Request request) async =>
-      _actionsResponse(TvRemote.favorites());
-
-  Future<Response> _tvLiveSearch(Request request) async {
-    final body = await _readJson(request);
-    final String keyword = (body?['keyword'] ?? body?['name'] ?? '').toString();
-    return _actionsResponse(TvRemote.liveSearch(keyword));
-  }
-
-  Future<Response> _tvUi(Request request) async {
-    final body = await _readJson(request);
-    final String action = (body?['action'] ?? '').toString();
-    if (action.isEmpty) return _json(200, 1, 'action 必填', <String, dynamic>{});
-    final Map<String, dynamic> params = Map<String, dynamic>.from(body ?? <String, dynamic>{})
-      ..remove('action');
-    return _actionsResponse(TvRemote.ui(action: action, params: params));
-  }
-
-  Future<Response> _tvSourceAddMany(Request request) async {
-    final body = await _readJson(request);
-    final Object? list = body?['sources'] ?? body?['urls'] ?? body?['text'];
-    if (list == null) {
-      return _json(200, 1, 'sources 必填', <String, dynamic>{});
-    }
-    final List<String> inputs = list is List
-        ? list.map((Object? e) => e.toString()).toList()
-        : list.toString().split(RegExp(r'\r?\n'));
-    return _actionsResponse(await TvActions.addMany(inputs));
-  }
-
-  Future<Response> _tvSourceDeleteMany(Request request) async {
-    final body = await _readJson(request);
-    final Object? ids = body?['ids'];
-    if (ids is! List || ids.isEmpty) {
-      return _json(200, 1, 'ids 必须是非空数组', <String, dynamic>{});
-    }
-    return _actionsResponse(await TvActions.deleteMany(
-        ids.map((Object? e) => e.toString()).toList()));
-  }
-
-  Future<Response> _tvSourceClear(Request request) async =>
-      _actionsResponse(await TvActions.clearAll());
-
-  Future<Response> _tvSourceDeleteInvalid(Request request) async =>
-      _actionsResponse(await TvActions.deleteInvalid());
-
-  Future<Response> _tvSourceRetest(Request request) async {
-    final body = await _readJson(request);
-    final String id = (body?['id'] ?? '').toString();
-    if (id.isEmpty) return _json(200, 1, 'id 必填', <String, dynamic>{});
-    return _actionsResponse(await TvActions.retest(id));
-  }
-
-  Future<Response> _tvPlay(Request request) async {
-    final body = await _readJson(request);
-    final String url = (body?['url'] ?? '').toString();
-    final String siteKey = (body?['siteKey'] ?? '').toString();
-    final String id = (body?['id'] ?? '').toString();
-    final String episode = (body?['episode'] ?? body?['ep'] ?? '').toString();
-    late final Map<String, dynamic> result;
-    if (url.isNotEmpty) {
-      result = TvActions.playLive(url);
-    } else if (siteKey.isNotEmpty && id.isNotEmpty) {
-      result = await TvActions.playVod(siteKey, id, episode: episode);
-    } else {
-      result = <String, dynamic>{'ok': false, 'message': 'url 或 siteKey+id 必填'};
-    }
-    return _actionsResponse(result);
-  }
-
-  Future<Response> _tvNavigate(Request request) async {
-    final body = await _readJson(request);
-    final String section = (body?['section'] ?? body?['tab'] ?? 'vod').toString();
-    TvActions.navigate(section);
-    return _json(200, 0, '已切换娱乐页板块', <String, dynamic>{'section': section});
-  }
-
-  Future<Response> _tvRefresh(Request request) async =>
-      _actionsResponse(await TvActions.refreshLive());
-
-  Future<Response> _cacheClear(Request request) async =>
-      _actionsResponse(AppCache.clearCache());
-
-  Future<Response> _dataClear(Request request) async => _actionsResponse(
-        await AppCache.clearAll(appState: _appStateRef, theme: _themeRef),
-      );
 
   Future<Response> _updateSettings(Request request) async {
     final body = await _readJson(request);
@@ -1075,6 +933,256 @@ class ControlServer {
     }
     final result = await SafeStore.restore(key);
     return _json(200, result.ok ? 0 : 1, result.message, result.toJson());
+  }
+
+  // ——— 媒体模块 media.* 路由（与 relay switch 同步）———
+
+  MediaState? get _mediaOrNull => _mediaRef;
+
+  Future<Response> _mediaStatus(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    return _json(200, 0, 'ok', <String, dynamic>{
+      'app': 'Tao work',
+      'engine': 'media',
+      'ready': m != null,
+      'sourceCount': m?.sources.length ?? 0,
+      'activeSource': m?.activeSourceId ?? '',
+      'historyCount': m?.history.length ?? 0,
+      'favoriteCount': m?.favoriteIds.length ?? 0,
+      'migration': <String, dynamic>{
+        'done': m?.migrationDone ?? false,
+        'error': m?.migrationError,
+      },
+      'relay': <String, dynamic>{
+        'online': false,
+        'note': '中继状态见 relay_client.status，本地服务不持有公网连接',
+      },
+      'lastAgentAction': _lastAgentAction,
+      'endpoints': const <String>[
+        'GET /api/media/status',
+        'GET /api/media/source/list',
+        'POST /api/media/source/add',
+        'POST /api/media/source/add-many',
+        'POST /api/media/source/delete',
+        'POST /api/media/source/select',
+        'POST /api/media/source/test',
+        'POST /api/media/search',
+        'POST /api/media/find',
+        'POST /api/media/detail',
+        'POST /api/media/play',
+        'POST /api/media/favorite',
+        'GET /api/media/history',
+        'POST /api/media/history/clear',
+        'POST /api/media/navigate',
+        'POST /api/media/cache/clear',
+      ],
+    });
+  }
+
+  Future<Response> _mediaSourceList(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    if (m == null) return _json(200, 1, '媒体模块未就绪', <String, dynamic>{});
+    return _json(200, 0, 'ok', <String, dynamic>{
+      'count': m.sources.length,
+      'active': m.activeSourceId,
+      'items': m.sources
+          .map((MediaSource s) => <String, dynamic>{
+                'id': s.id,
+                'name': s.name,
+                'api': s.api,
+              })
+          .toList(),
+    });
+  }
+
+  Future<Response> _mediaSourceAdd(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    if (m == null || body == null) {
+      return _json(200, 1, '参数缺失或未就绪', <String, dynamic>{});
+    }
+    final String api = (body['api'] ?? '').toString();
+    if (api.isEmpty) return _json(200, 1, 'api 不能为空', <String, dynamic>{});
+    await m.addSource(MediaSource(
+      id: (body['id'] ?? DateTime.now().microsecondsSinceEpoch.toString()).toString(),
+      name: (body['name'] ?? '采集站').toString(),
+      api: api,
+    ));
+    return _json(200, 0, '片源已添加', <String, dynamic>{'api': api});
+  }
+
+  Future<Response> _mediaSourceAddMany(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    if (m == null || body == null) {
+      return _json(200, 1, '参数缺失或未就绪', <String, dynamic>{});
+    }
+    final Object? raw = body['sources'] ?? body['items'];
+    if (raw is! List) return _json(200, 1, 'sources 必须是数组', <String, dynamic>{});
+    final List<MediaSource> list = raw
+        .whereType<Map>()
+        .map((dynamic e) {
+          final Map<String, dynamic> j = Map<String, dynamic>.from(e as Map);
+          return MediaSource(
+            id: (j['id'] ?? DateTime.now().microsecondsSinceEpoch.toString() + j.hashCode.toString()).toString(),
+            name: (j['name'] ?? '采集站').toString(),
+            api: (j['api'] ?? '').toString(),
+          );
+        })
+        .where((MediaSource s) => s.api.isNotEmpty)
+        .toList();
+    await m.addSources(list);
+    return _json(200, 0, '已批量导入', <String, dynamic>{'count': list.length});
+  }
+
+  Future<Response> _mediaSourceDelete(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (m == null || id.isEmpty) {
+      return _json(200, 1, 'id 不能为空', <String, dynamic>{});
+    }
+    final bool ok = await m.deleteSource(id);
+    return _json(200, ok ? 0 : 1, ok ? '已删除' : '未找到片源', <String, dynamic>{});
+  }
+
+  Future<Response> _mediaSourceSelect(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (m == null || id.isEmpty) {
+      return _json(200, 1, 'id 不能为空', <String, dynamic>{});
+    }
+    await m.setActiveSource(id);
+    return _json(200, 0, '已切换片源', <String, dynamic>{'active': id});
+  }
+
+  Future<Response> _mediaSourceTest(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (m == null || id.isEmpty) {
+      return _json(200, 1, 'id 不能为空', <String, dynamic>{});
+    }
+    final bool ok = await m.testSource(id);
+    return _json(200, 0, ok ? '连接正常' : '连接失败', <String, dynamic>{'ok': ok});
+  }
+
+  Future<Response> _mediaSearch(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String kw = (body?['keyword'] ?? body?['wd'] ?? body?['q'] ?? '').toString();
+    if (m == null || kw.isEmpty) {
+      return _json(200, 1, 'keyword 不能为空', <String, dynamic>{});
+    }
+    final List<MediaItem> rows = await m.search(kw);
+    m.requestSearch(kw);
+    return _json(200, 0, 'ok', <String, dynamic>{
+      'count': rows.length,
+      'items': rows.map((MediaItem i) => i.toJson()).toList(),
+    });
+  }
+
+  Future<Response> _mediaFind(Request request) async {
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String name = (body?['name'] ?? body?['keyword'] ?? '').toString();
+    final MediaState? m = _mediaOrNull;
+    if (m == null || name.isEmpty) {
+      return _json(200, 1, 'name 不能为空', <String, dynamic>{});
+    }
+    final List<MediaItem> rows = await m.search(name);
+    MediaItem? hit;
+    for (final MediaItem i in rows) {
+      if (i.name == name) { hit = i; break; }
+    }
+    hit ??= rows.isEmpty ? null : rows.first;
+    if (hit == null) return _json(200, 1, '没有找到影片', <String, dynamic>{});
+    return _json(200, 0, 'ok', hit.toJson());
+  }
+
+  Future<Response> _mediaDetail(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (m == null || id.isEmpty) {
+      return _json(200, 1, 'id 不能为空', <String, dynamic>{});
+    }
+    final MediaDetail? d = await m.detail(id);
+    m.requestDetail(id);
+    if (d == null) return _json(200, 1, '详情加载失败', <String, dynamic>{});
+    return _json(200, 0, 'ok', d.toJson());
+  }
+
+  Future<Response> _mediaPlay(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String url = (body?['url'] ?? '').toString();
+    if (m == null || url.isEmpty) {
+      return _json(200, 1, 'url 不能为空', <String, dynamic>{});
+    }
+    m.requestPlay(url, title: (body?['title'] ?? '').toString());
+    return _json(200, 0, '已下发播放指令', <String, dynamic>{'url': url});
+  }
+
+  Future<Response> _mediaFavorite(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String id = (body?['id'] ?? '').toString();
+    if (m == null || id.isEmpty) {
+      return _json(200, 1, 'id 不能为空', <String, dynamic>{});
+    }
+    final Object? favRaw = body?['favorite'] ?? body?['value'];
+    final bool? target = favRaw is bool
+        ? favRaw
+        : (favRaw is String
+            ? (favRaw == 'true' || favRaw == '1')
+            : null);
+    // 显式指定 favorite 时为幂等 set；否则兼容旧语义 toggle。
+    final bool added = target == null
+        ? await m.toggleFavorite(id)
+        : await m.setFavorite(id, favorite: target);
+    return _json(200, 0, added ? '已收藏' : '已取消收藏', <String, dynamic>{
+      'favorite': added,
+      'deprecated': false,
+    });
+  }
+
+  Future<Response> _mediaHistory(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    if (m == null) return _json(200, 1, '媒体模块未就绪', <String, dynamic>{});
+    return _json(200, 0, 'ok', <String, dynamic>{
+      'count': m.history.length,
+      'items': m.history.map((HistoryEntry e) => e.toJson()).toList(),
+    });
+  }
+
+  Future<Response> _mediaHistoryClear(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    if (m == null) return _json(200, 1, '媒体模块未就绪', <String, dynamic>{});
+    await m.clearHistory();
+    return _json(200, 0, '历史已清空', <String, dynamic>{});
+  }
+
+  Future<Response> _mediaNavigate(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    final Map<String, dynamic>? body = await _readJson(request);
+    final String target = (body?['target'] ?? '').toString();
+    if (m == null) return _json(200, 1, '媒体模块未就绪', <String, dynamic>{});
+    // tab=1 为娱乐页；search/posterWall 走对应意图。
+    if (target == 'search') {
+      m.requestSearch((body?['keyword'] ?? '').toString());
+    } else if (target == 'history' || target == 'favorite') {
+      m.requestPosterWall(tab: target == 'favorite' ? 1 : 0);
+    }
+    _navController.add(1);
+    return _json(200, 0, '已切换到娱乐页', <String, dynamic>{'target': target});
+  }
+
+  Future<Response> _mediaCacheClear(Request request) async {
+    final MediaState? m = _mediaOrNull;
+    if (m == null) return _json(200, 1, '媒体模块未就绪', <String, dynamic>{});
+    await m.clearAll();
+    return _json(200, 0, '媒体缓存与数据已清空', <String, dynamic>{});
   }
 
   Future<Response> _getLogs(Request request) async =>

@@ -1,0 +1,13 @@
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+*.lock
+!pubspec.lock
+**/__pycache__/
+*.pyc
+.idea/
+.vscode/
+.DS_Store

@@ -10,12 +10,10 @@ import 'core/control_server.dart';
 import 'core/relay_client.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
+import 'features/media/media_state.dart';
+import 'features/media/ui/media_home_page.dart';
 import 'features/profile/profile_page.dart';
-import 'features/tv/playback_support.dart';
-import 'features/tv/tv_page.dart';
 import 'features/work/work_page.dart';
-import 'widgets/glass_dock.dart';
-import 'widgets/glass_nav_bar.dart';
 import 'widgets/molecular_effects.dart';
 import 'widgets/native_glass.dart';
 
@@ -25,16 +23,18 @@ Future<void> main() async {
 
   final theme = ThemeController();
   final appState = AppState();
+  final mediaState = MediaState();
   await Future.wait<void>(<Future<void>>[
     theme.load(),
     appState.load(),
-    PlaybackSupport.load(),
+    mediaState.load(),
   ]);
 
   // 本地 HTTP 服务保留为同 Wi-Fi 调试入口；跨网络已改走固定公网中继（RelayClient）。
   final control = ControlServer.instance
     ..bindAppState(appState)
-    ..bindTheme(theme);
+    ..bindTheme(theme)
+    ..bindMediaState(mediaState);
   try {
     await control.start();
   } catch (_) {
@@ -46,6 +46,7 @@ Future<void> main() async {
       providers: <SingleChildWidget>[
         ChangeNotifierProvider<ThemeController>.value(value: theme),
         ChangeNotifierProvider<AppState>.value(value: appState),
+        ChangeNotifierProvider<MediaState>.value(value: mediaState),
         ChangeNotifierProvider<RelayClient>.value(value: RelayClient.instance),
       ],
       child: const TaoWorkApp(),
@@ -83,7 +84,9 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
   void initState() {
     super.initState();
     // 小豆 HTTP 控制接口下发的切页指令（/api/navigate）。
-    // 0 报数 / 1 排班 / 2 我的 / 3 娱乐（兼容旧协议，3 为新增）。
+    // 保持旧协议语义：0 报数 / 1 排班 / 2 我的。
+    // 新结构是 工作(tab0, 内含报数/排班) / TV(tab1) / 我的(tab2)，
+    // 所以 0、1 落到工作页对应分段，2 落到我的页。
     _navSub = ControlServer.instance.navigateEvents.listen((int index) {
       if (!mounted) return;
       if (index == 0) {
@@ -92,17 +95,44 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
       } else if (index == 1) {
         _workSection.value = 1;
         _selectTab(0);
-      } else if (index == 2) {
+      } else {
         _selectTab(2);
-      } else if (index == 3) {
-        _selectTab(1);
       }
     });
+
+    // 媒体远程意图：media.navigate / search / detail / play / posterWall
+    _media = context.read<MediaState>();
+    _media.addListener(_onMediaIntent);
+    _searchToken = _media.searchToken;
+    _wallToken = _media.posterWallToken;
+    _playToken = _media.playToken;
+  }
+
+  late final MediaState _media;
+  int _searchToken = 0;
+  int _wallToken = 0;
+  int _playToken = 0;
+
+  void _onMediaIntent() {
+    if (!mounted) return;
+    if (_media.searchToken != _searchToken) {
+      _searchToken = _media.searchToken;
+      _selectTab(1);
+    }
+    if (_media.posterWallToken != _wallToken) {
+      _wallToken = _media.posterWallToken;
+      _selectTab(1);
+    }
+    if (_media.playToken != _playToken) {
+      _playToken = _media.playToken;
+      _selectTab(1);
+    }
   }
 
   @override
   void dispose() {
     _navSub?.cancel();
+    _media.removeListener(_onMediaIntent);
     _workSection.dispose();
     super.dispose();
   }
@@ -134,22 +164,6 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
           themeMode: theme.materialThemeMode,
           theme: theme.buildTheme(),
           darkTheme: theme.buildTheme(),
-          // 全 App 统一中文 fallback：即使个别 Text 显式设了字号/字重，
-          // 未指定的 fontFamilyFallback 也会从这里继承，杜绝中文乱码/豆腐块。
-          builder: (BuildContext context, Widget? child) => DefaultTextStyle(
-            style: const TextStyle(
-              fontFamily: 'PingFang SC',
-              fontFamilyFallback: <String>[
-                'PingFang SC',
-                'Hiragino Sans GB',
-                'Heiti SC',
-                'Microsoft YaHei',
-                'Noto Sans CJK SC',
-                'Apple Color Emoji',
-              ],
-            ),
-            child: child ?? const SizedBox.shrink(),
-          ),
           home: Builder(
             builder: (BuildContext context) {
               final keyboardVisible =
@@ -174,25 +188,22 @@ class _TaoWorkAppState extends State<TaoWorkApp> {
                           index: _tab,
                           children: <Widget>[
                             WorkPage(sectionNotifier: _workSection),
-                            const TvPage(),
+                            const MediaHomePage(),
                             const ProfilePage(),
                           ],
                         ),
                       ),
-                      // 娱乐页按用户要求去掉顶栏（Tao-Work 标题 + 主题切换胶囊），
-                      // 其余页面保持不变；主题切换仍可在「我的」设置里完成。
-                      if (_tab != 1)
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          child: NativeGlassNavigationBar(
-                            isDark: theme.isDark,
-                            busy: false,
-                            topInset: topInset,
-                            onThemeToggle: _toggleTheme,
-                          ),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: NativeGlassNavigationBar(
+                          isDark: theme.isDark,
+                          busy: false,
+                          topInset: topInset,
+                          onThemeToggle: _toggleTheme,
                         ),
+                      ),
                       // 粒子特效与轻提示：IgnorePointer 不拦截任何页面交互。
                       const Positioned.fill(child: MolecularEffectHost()),
                       // 关键修复：Dock 直接放进 body 的 Stack，不再经过 Scaffold.bottomSheet。

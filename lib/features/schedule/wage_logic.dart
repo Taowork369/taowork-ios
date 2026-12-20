@@ -48,8 +48,6 @@ class WageRow {
   final int actualMinutes;
   final int missingHours;
   final int fallbackMinutes;
-  /// 休息时间：实际 - 记录 + 每满 4 小时 10 分钟。
-  final int restMinutes;
   final double hourly;
   final bool hasWage;
   final String wageText;
@@ -66,7 +64,6 @@ class WageRow {
     required this.actualMinutes,
     required this.missingHours,
     required this.fallbackMinutes,
-    required this.restMinutes,
     required this.hourly,
     required this.hasWage,
     required this.wageText,
@@ -86,7 +83,6 @@ class WageTotals {
   final int missingWage;
   final double avgHourly;
   final String avgHourlyText;
-  final int restMinutes;
 
   const WageTotals({
     required this.people,
@@ -99,7 +95,6 @@ class WageTotals {
     required this.missingWage,
     required this.avgHourly,
     required this.avgHourlyText,
-    required this.restMinutes,
   });
 }
 
@@ -126,7 +121,6 @@ WageSettlement settle(List<ShiftStats> stats, Map<String, double> wages) {
       actualMinutes: item.actualMinutes,
       missingHours: item.missingHours,
       fallbackMinutes: item.missingMinutes,
-      restMinutes: item.restMinutes,
       hourly: hourly,
       hasWage: hasWage,
       wageText: hasWage ? moneyText(hourly) : '',
@@ -139,11 +133,9 @@ WageSettlement settle(List<ShiftStats> stats, Map<String, double> wages) {
   var totalSalary = 0.0;
   var wageSum = 0.0;
   var wageCount = 0;
-  var restSum = 0;
   for (final row in rows) {
     totalMinutes += row.minutes;
     totalSalary += row.salary;
-    restSum += row.restMinutes;
     if (row.hasWage) {
       wageSum += row.hourly;
       wageCount += 1;
@@ -163,7 +155,6 @@ WageSettlement settle(List<ShiftStats> stats, Map<String, double> wages) {
       missingWage: rows.length - wageCount,
       avgHourly: wageCount > 0 ? round2(wageSum / wageCount) : 0,
       avgHourlyText: wageCount > 0 ? moneyText(wageSum / wageCount) : '—',
-      restMinutes: restSum,
     ),
   );
 }

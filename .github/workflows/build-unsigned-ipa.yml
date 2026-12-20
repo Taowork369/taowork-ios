@@ -93,12 +93,6 @@ jobs:
           # TV 播放器需加载用户自己导入的视频源（含 http 直链），放开 ATS 传输安全限制。
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null || true
-          # 系统播放器需要横屏：显式允许三个方向（竖屏 + 左右横屏）。
-          /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:2 string UIInterfaceOrientationLandscapeRight" "$PLIST"
 
       - name: Install xcodeproj gem
         run: sudo gem install xcodeproj --no-document
@@ -107,26 +101,13 @@ jobs:
         run: ruby ios/Scripts/configure_runner.rb
         env:
           BUNDLE_ID: com.taowork.taowork
-          DEPLOYMENT_TARGET: '15.0'
+          DEPLOYMENT_TARGET: '26.0'
 
       - name: Flutter pub get
         run: flutter pub get
 
       - name: Dart static check (fast fail)
         run: dart analyze --no-fatal-warnings lib
-
-      # 防回归：中文乱码的两个低级来源——硬编码 monospace 字体、TV 侧直接
-      # 用 utf8.decoder 读 GBK 采集站。一旦重新引入，构建立即失败。
-      - name: Text safety guard
-        run: |
-          if grep -R "fontFamily: 'monospace'" lib; then
-            echo "::error::禁止硬编码 monospace 字体（中文会乱码）"
-            exit 1
-          fi
-          if grep -R "utf8.decoder" lib/features/tv; then
-            echo "::error::TV 网络文本必须走 Maccms.fetchText 的 charset 解码"
-            exit 1
-          fi
 
       - name: Build iOS release without code signing
         run: flutter build ios --release --no-codesign --verbose --dart-define=TW_RELAY_TOKEN=${{ secrets.TW_RELAY_TOKEN }}

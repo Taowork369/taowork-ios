@@ -12,7 +12,7 @@ final class GlassDockFactory: NSObject, FlutterPlatformViewFactory {
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64,
               arguments args: Any?) -> FlutterPlatformView {
     let params = (args as? [String: Any]) ?? [:]
-    let titles = params["titles"] as? [String] ?? ["工作", "娱乐", "我的"]
+    let titles = params["titles"] as? [String] ?? ["报数", "排班", "我的"]
     let selected = (params["selected"] as? NSNumber)?.intValue ?? 0
     let isDark = (params["isDark"] as? NSNumber)?.boolValue ?? false
     return GlassDockPlatformView(

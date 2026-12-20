@@ -446,8 +446,6 @@ class ShiftStats {
   final int missingHours;
   final int missingMinutes;
   final int effectiveMinutes;
-  /// 休息时间：实际时间 - 记录时间 + 每满 4 小时加 10 分钟。
-  final int restMinutes;
 
   const ShiftStats({
     required this.name,
@@ -457,7 +455,6 @@ class ShiftStats {
     required this.missingHours,
     required this.missingMinutes,
     required this.effectiveMinutes,
-    required this.restMinutes,
   });
 
   String get recordedText =>
@@ -496,10 +493,7 @@ List<ShiftStats> statsInRange(
       acc.missingHours += 1;
       acc.missingMinutes += actual;
     } else {
-      final recorded = (s.recordedHours * 60).round();
-      acc.recordedMinutes += recorded;
-      // 休息规则与实际/记录工时使用同一套算法，避免多处口径不一致。
-      acc.restMinutes += restMinutes(actual, recorded) ?? 0;
+      acc.recordedMinutes += (s.recordedHours * 60).round();
     }
   }
 
@@ -513,7 +507,6 @@ List<ShiftStats> statsInRange(
       missingHours: acc.missingHours,
       missingMinutes: acc.missingMinutes,
       effectiveMinutes: acc.recordedMinutes + acc.missingMinutes,
-      restMinutes: acc.restMinutes,
     );
   }).toList();
   list.sort((a, b) => b.recordedMinutes.compareTo(a.recordedMinutes));
@@ -527,7 +520,6 @@ class _Accumulator {
   int actualMinutes = 0;
   int missingHours = 0;
   int missingMinutes = 0;
-  int restMinutes = 0;
   _Accumulator(this.name);
 }
 

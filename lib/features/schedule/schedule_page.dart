@@ -1233,13 +1233,6 @@ class _SchedulePageState extends State<SchedulePage> {
             ),
           ),
           const SectionTitle(title: '工时与薪资'),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              '休息 = 实际时间 − 记录时间 + 每满 4 小时加 10 分钟',
-              style: TextStyle(fontSize: 12, color: secondary),
-            ),
-          ),
           AppSegmented<String>(
             values: const <String>['salary', 'hours', 'name'],
             labels: const <String>['按薪资', '按工时', '按姓名'],
@@ -1320,17 +1313,17 @@ class _SchedulePageState extends State<SchedulePage> {
                           ),
                         ],
                       ),
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '本周期休息合计 ${restText(settlement.totals.restMinutes)}'
-                            '${settlement.totals.missingWage > 0 ? ' · ${settlement.totals.missingWage} 人未设时薪，未计入薪资' : ''}',
-                            style: TextStyle(fontSize: 12, color: secondary),
+                      if (settlement.totals.missingWage > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '${settlement.totals.missingWage} 人未设时薪，未计入薪资',
+                              style: TextStyle(fontSize: 12, color: secondary),
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -1789,7 +1782,7 @@ class _SchedulePageState extends State<SchedulePage> {
               ),
               const SizedBox(width: 4),
               Text(
-                '${row.hoursTextValue} · 休息 ${restText(row.restMinutes)} · ${row.salaryText}',
+                '${row.hoursTextValue} · ${row.salaryText}',
                 style: TextStyle(
                   fontSize: 13,
                   color: AppTokens.secondary(context),

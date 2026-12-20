@@ -12,7 +12,7 @@ bundle_id = ENV.fetch('BUNDLE_ID', 'com.taowork.taowork')
 app = project.targets.find { |target| target.name == 'Runner' }
 abort 'Runner target not found' unless app
 
-deployment_target = ENV.fetch('DEPLOYMENT_TARGET', '15.0')
+deployment_target = ENV.fetch('DEPLOYMENT_TARGET', '26.0')
 
 app.build_configurations.each do |config|
   config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = bundle_id

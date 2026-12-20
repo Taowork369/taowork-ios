@@ -21,12 +21,7 @@
   python xiaodou_client.py template --op save --name 早班 --start 09:00 --end 18:00
   python xiaodou_client.py template --op apply --id tpl_xxx --name 张志超 --date 2026-12-15
   python xiaodou_client.py swap --op add --from-name 张三 --to-name 李四 --date 2026-12-15
-  python xiaodou_client.py navigate --tab 3
-  python xiaodou_client.py tvsources
-  python xiaodou_client.py tvsource --op test --source https://.../jsm.json
-  python xiaodou_client.py tvsource --op add --source https://.../jsm.json
-  python xiaodou_client.py tvsearch --keyword 三体
-  python xiaodou_client.py tvplay --url https://.../channel.m3u8
+  python xiaodou_client.py navigate --tab 0
   python xiaodou_client.py settings --nickname 某某店
   python xiaodou_client.py logs
   python xiaodou_client.py diagnostics
@@ -166,83 +161,7 @@ def main():
     sw.add_argument("--status", default=None)
 
     n = sub.add_parser("navigate")
-    n.add_argument("--tab", required=True, help="0 报数 / 1 排班 / 2 我的 / 3 娱乐")
-
-    sub.add_parser("tvsources")
-    sub.add_parser("tvrefresh")
-    sub.add_parser("cacheclear", help="清除缓存数据")
-    sub.add_parser("dataclear", help="一键清空全部软件数据（保留控制令牌）")
-
-    tvs = sub.add_parser("tvsource")
-    tvs.add_argument("--op", choices=[
-        "test", "add", "add-many", "delete", "delete-many", "clear",
-        "delete-invalid", "retest",
-    ], required=True)
-    tvs.add_argument("--source", default=None, help="配置地址 / 接口 / JSON / M3U")
-    tvs.add_argument("--sources", default=None, help="多行地址，每行一个")
-    tvs.add_argument("--ids", default=None, help="批量删除的订阅源 id，逗号分隔")
-    tvs.add_argument("--id", default=None, help="删除/重测订阅源时的 id")
-
-    tvsrch = sub.add_parser("tvsearch")
-    tvsrch.add_argument("--keyword", required=True)
-    tvsrch.add_argument("--mode", choices=["exact", "fuzzy"], default="fuzzy")
-    tvsrch.add_argument("--site-key", dest="site_key", default=None)
-
-    tvf = sub.add_parser("tvfind")
-    tvf.add_argument("--name", required=True)
-    tvf.add_argument("--id", default=None)
-    tvf.add_argument("--site-key", dest="site_key", default=None)
-
-    tve = sub.add_parser("tvepisode")
-    tve.add_argument("--name", required=True)
-    tve.add_argument("--episode", required=True, help="第3集 / 03 / EP03")
-    tve.add_argument("--id", default=None)
-    tve.add_argument("--site-key", dest="site_key", default=None)
-    tve.add_argument("--play", action="store_true", help="找到后直接调用系统播放器")
-
-    tvd = sub.add_parser("tvdetail")
-    tvd.add_argument("--name", required=True)
-    tvd.add_argument("--id", default=None)
-    tvd.add_argument("--site-key", dest="site_key", default=None)
-
-    tvfav = sub.add_parser("tvfavorite")
-    tvfav.add_argument("--name", required=True)
-    tvfav.add_argument("--id", default=None)
-    tvfav.add_argument("--site-key", dest="site_key", default=None)
-    tvfav.add_argument("--on", choices=["true", "false"], default=None)
-
-    sub.add_parser("tvhistory")
-    sub.add_parser("tvhistoryclear")
-    sub.add_parser("tvfavorites")
-
-    tvlive = sub.add_parser("tvlivesearch")
-    tvlive.add_argument("--keyword", required=True)
-
-    tvui = sub.add_parser("tvui")
-    tvui.add_argument("--action", required=True, choices=[
-        "site", "filter", "history", "favorites", "orientation", "systemPlayer",
-        "speed", "seek", "playback", "lock", "nextLine",
-    ])
-    tvui.add_argument("--speed", type=float, default=None)
-    tvui.add_argument("--seconds", type=float, default=None)
-    tvui.add_argument("--command", choices=["play", "pause", "toggle"], default=None)
-    tvui.add_argument("--locked", choices=["true", "false"], default=None)
-    tvui.add_argument("--key", default=None)
-    tvui.add_argument("--name", default=None)
-    tvui.add_argument("--category", default=None)
-    tvui.add_argument("--year", default=None)
-    tvui.add_argument("--area", default=None)
-    tvui.add_argument("--tag", default=None)
-    tvui.add_argument("--landscape", action="store_true")
-
-    tvn = sub.add_parser("tvnavigate")
-    tvn.add_argument("--section", choices=["vod", "live"], required=True)
-
-    tvp = sub.add_parser("tvplay")
-    tvp.add_argument("--url", default=None)
-    tvp.add_argument("--site-key", dest="site_key", default=None)
-    tvp.add_argument("--id", default=None)
-    tvp.add_argument("--episode", default=None, help="第3集 / 03")
+    n.add_argument("--tab", required=True, help="0 报数 / 1 排班 / 2 我的")
 
     s = sub.add_parser("settings")
     s.add_argument("--nickname", default=None)
@@ -369,111 +288,6 @@ def main():
             call("shift.swap.delete", {"id": args.id})
     elif args.cmd == "navigate":
         call("navigate", {"tab": args.tab})
-    elif args.cmd == "cacheclear":
-        call("cache.clear")
-    elif args.cmd == "dataclear":
-        call("data.clear")
-    elif args.cmd == "tvsources":
-        call("tv.sources")
-    elif args.cmd == "tvrefresh":
-        call("tv.refresh")
-    elif args.cmd == "tvsource":
-        op = args.op
-        if op == "delete":
-            call("tv.source.delete", {"id": args.id})
-        elif op == "delete-many":
-            ids = [x.strip() for x in (args.ids or "").split(",") if x.strip()]
-            call("tv.source.delete-many", {"ids": ids})
-        elif op == "clear":
-            call("tv.source.clear")
-        elif op == "delete-invalid":
-            call("tv.source.delete-invalid")
-        elif op == "retest":
-            call("tv.source.retest", {"id": args.id})
-        else:
-            body = {}
-            if args.sources:
-                body["sources"] = [x.strip() for x in args.sources.split("\n") if x.strip()]
-            elif args.source:
-                body["source"] = args.source
-            if op == "test":
-                call("tv.source.test", body)
-            elif op == "add-many":
-                call("tv.source.add-many", body)
-            else:
-                call("tv.source.add", body)
-    elif args.cmd == "tvsearch":
-        body = {"keyword": args.keyword, "mode": args.mode}
-        if args.site_key:
-            body["siteKey"] = args.site_key
-        call("tv.search", body)
-    elif args.cmd == "tvfind":
-        body = {"name": args.name}
-        if args.id:
-            body["id"] = args.id
-        if args.site_key:
-            body["siteKey"] = args.site_key
-        call("tv.find", body)
-    elif args.cmd == "tvepisode":
-        body = {"name": args.name, "episode": args.episode, "play": args.play}
-        if args.id:
-            body["id"] = args.id
-        if args.site_key:
-            body["siteKey"] = args.site_key
-        call("tv.episode", body)
-    elif args.cmd == "tvdetail":
-        body = {"name": args.name}
-        if args.id:
-            body["id"] = args.id
-        if args.site_key:
-            body["siteKey"] = args.site_key
-        call("tv.detail", body)
-    elif args.cmd == "tvfavorite":
-        body = {"name": args.name}
-        if args.id:
-            body["id"] = args.id
-        if args.site_key:
-            body["siteKey"] = args.site_key
-        if args.on:
-            body["favorite"] = args.on == "true"
-        call("tv.favorite", body)
-    elif args.cmd == "tvhistory":
-        call("tv.history")
-    elif args.cmd == "tvhistoryclear":
-        call("tv.history.clear")
-    elif args.cmd == "tvfavorites":
-        call("tv.favorites")
-    elif args.cmd == "tvlivesearch":
-        call("tv.live.search", {"keyword": args.keyword})
-    elif args.cmd == "tvui":
-        body = {"action": args.action}
-        for key in ("key", "name", "category", "year", "area", "tag"):
-            value = getattr(args, key)
-            if value:
-                body[key] = value
-        if args.landscape:
-            body["landscape"] = True
-        if args.speed is not None:
-            body["speed"] = args.speed
-        if args.seconds is not None:
-            body["seconds"] = args.seconds
-        if args.command:
-            body["command"] = args.command
-        if args.locked:
-            body["locked"] = args.locked == "true"
-        call("tv.ui", body)
-    elif args.cmd == "tvnavigate":
-        call("tv.navigate", {"section": args.section})
-    elif args.cmd == "tvplay":
-        body = {}
-        if args.url:
-            body["url"] = args.url
-        if args.site_key and args.id:
-            body["siteKey"] = args.site_key
-            body["id"] = args.id
-        if args.episode:
-            body["episode"] = args.episode
-        call("tv.play", body)
     elif args.cmd == "settings":
         body = {}
         if args.nickname is not None:

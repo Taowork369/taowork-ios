@@ -42,12 +42,9 @@ class RelayConfig {
         'shift.template.list / shift.template.save / shift.template.apply / shift.template.delete / '
         'shift.swap.list / shift.swap.add / shift.swap.update / shift.swap.delete / '
         'navigate / settings.update（含 theme.set / emoji.set / avatar.set / report.copy / report.clear / report.stamp）/ '
-        'tv.sources / tv.source.add / tv.source.add-many / tv.source.delete / tv.source.delete-many / '
-        'tv.source.clear / tv.source.delete-invalid / tv.source.retest / tv.source.test / '
-        'tv.search / tv.search.exact / tv.search.fuzzy / tv.find / tv.episode / tv.detail / '
-        'tv.favorite / tv.history / tv.history.clear / tv.favorites / tv.live.search / '
-        'tv.ui / tv.play / tv.navigate / tv.refresh / '
-        'cache.clear / data.clear / diagnostics / storage.restore / logs / ping',
+        'diagnostics / storage.restore / logs / ping / '
+        'media.status / media.source.list / media.source.add / media.source.add-many / media.source.delete / media.source.select / media.source.test / '
+        'media.search / media.find / media.detail / media.episode / media.play / media.favorite / media.history / media.history.clear / media.navigate',
       ].join('\n');
 }
 
@@ -478,112 +475,6 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
         method = 'POST';
         path = '/api/navigate';
         break;
-      case 'tv.sources':
-        method = 'GET';
-        path = '/api/tv/sources';
-        break;
-      case 'tv.source.add':
-        method = 'POST';
-        path = '/api/tv/source/add';
-        break;
-      case 'tv.source.add-many':
-        method = 'POST';
-        path = '/api/tv/source/add-many';
-        break;
-      case 'tv.source.delete':
-        method = 'POST';
-        path = '/api/tv/source/delete';
-        break;
-      case 'tv.source.delete-many':
-        method = 'POST';
-        path = '/api/tv/source/delete-many';
-        break;
-      case 'tv.source.clear':
-        method = 'POST';
-        path = '/api/tv/source/clear';
-        break;
-      case 'tv.source.delete-invalid':
-        method = 'POST';
-        path = '/api/tv/source/delete-invalid';
-        break;
-      case 'tv.source.retest':
-        method = 'POST';
-        path = '/api/tv/source/retest';
-        break;
-      case 'tv.source.test':
-        method = 'POST';
-        path = '/api/tv/source/test';
-        break;
-      case 'tv.search.exact':
-        method = 'POST';
-        path = '/api/tv/search';
-        params = <String, dynamic>{...params, 'mode': 'exact'};
-        break;
-      case 'tv.search.fuzzy':
-        method = 'POST';
-        path = '/api/tv/search';
-        params = <String, dynamic>{...params, 'mode': 'fuzzy'};
-        break;
-      case 'tv.search':
-        method = 'POST';
-        path = '/api/tv/search';
-        break;
-      case 'tv.find':
-        method = 'POST';
-        path = '/api/tv/find';
-        break;
-      case 'tv.episode':
-        method = 'POST';
-        path = '/api/tv/episode';
-        break;
-      case 'tv.detail':
-        method = 'POST';
-        path = '/api/tv/detail';
-        break;
-      case 'tv.favorite':
-        method = 'POST';
-        path = '/api/tv/favorite';
-        break;
-      case 'tv.history':
-        method = 'GET';
-        path = '/api/tv/history';
-        break;
-      case 'tv.history.clear':
-        method = 'POST';
-        path = '/api/tv/history/clear';
-        break;
-      case 'tv.favorites':
-        method = 'GET';
-        path = '/api/tv/favorites';
-        break;
-      case 'tv.live.search':
-        method = 'POST';
-        path = '/api/tv/live/search';
-        break;
-      case 'tv.ui':
-        method = 'POST';
-        path = '/api/tv/ui';
-        break;
-      case 'tv.play':
-        method = 'POST';
-        path = '/api/tv/play';
-        break;
-      case 'tv.navigate':
-        method = 'POST';
-        path = '/api/tv/navigate';
-        break;
-      case 'tv.refresh':
-        method = 'POST';
-        path = '/api/tv/refresh';
-        break;
-      case 'cache.clear':
-        method = 'POST';
-        path = '/api/cache/clear';
-        break;
-      case 'data.clear':
-        method = 'POST';
-        path = '/api/data/clear';
-        break;
       case 'settings.update':
         method = 'POST';
         path = '/api/settings/update';
@@ -646,6 +537,72 @@ class RelayClient extends ChangeNotifier with WidgetsBindingObserver {
       case 'logs':
         method = 'GET';
         path = '/api/logs';
+        break;
+
+      // —— 媒体模块 media.* ——
+      case 'media.status':
+        method = 'GET';
+        path = '/api/media/status';
+        break;
+      case 'media.source.list':
+        method = 'GET';
+        path = '/api/media/source/list';
+        break;
+      case 'media.source.add':
+        method = 'POST';
+        path = '/api/media/source/add';
+        break;
+      case 'media.source.add-many':
+        method = 'POST';
+        path = '/api/media/source/add-many';
+        break;
+      case 'media.source.delete':
+        method = 'POST';
+        path = '/api/media/source/delete';
+        break;
+      case 'media.source.select':
+        method = 'POST';
+        path = '/api/media/source/select';
+        break;
+      case 'media.source.test':
+        method = 'POST';
+        path = '/api/media/source/test';
+        break;
+      case 'media.search':
+        method = 'POST';
+        path = '/api/media/search';
+        break;
+      case 'media.find':
+        method = 'POST';
+        path = '/api/media/find';
+        break;
+      case 'media.detail':
+        method = 'POST';
+        path = '/api/media/detail';
+        break;
+      case 'media.episode':
+        method = 'POST';
+        path = '/api/media/detail';
+        break;
+      case 'media.play':
+        method = 'POST';
+        path = '/api/media/play';
+        break;
+      case 'media.favorite':
+        method = 'POST';
+        path = '/api/media/favorite';
+        break;
+      case 'media.history':
+        method = 'GET';
+        path = '/api/media/history';
+        break;
+      case 'media.history.clear':
+        method = 'POST';
+        path = '/api/media/history/clear';
+        break;
+      case 'media.navigate':
+        method = 'POST';
+        path = '/api/media/navigate';
         break;
       default:
         return <String, dynamic>{
