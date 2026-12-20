@@ -1125,7 +1125,7 @@ final class TVRepository: ObservableObject {
       return
     }
     let hintM3U = Self.isLiveListURL(trimmed)
-    fetchData(url: url) { [weak self] data in
+    fetchData(url: url, priority: .interactive, timeout: 4, retries: 0) { [weak self] data in
       guard let strongSelf = self, let data else {
         done(false, false, "无法连接或源已失效")
         return
@@ -1135,11 +1135,13 @@ final class TVRepository: ObservableObject {
       let isConfig = stripped.hasPrefix("{") || stripped.hasPrefix("[")
       let channelCount = Self.parseM3UGroups(text).reduce(0, { $0 + $1.channels.count })
       if isConfig {
-        // 点播配置：同时可能含 lives[].url，交给 reloadAll 统一提取。
+        // 点播配置：写穿缓存，随后的 reloadAll 直接命中，不再二次下载。
+        NetworkClient.shared.store(data, forKey: "config|" + trimmed, ttl: NetworkClient.TTL.config)
         strongSelf.addSource(name: name, input: trimmed)
         done(true, false, "点播配置")
       } else if channelCount > 0 || Self.isSingleStreamURL(trimmed) || hintM3U {
         // M3U 直播列表（含动态输出）、单条 m3u8 直链，或后缀/关键词已判定为直播源。
+        NetworkClient.shared.store(data, forKey: "live|" + trimmed, ttl: NetworkClient.TTL.config)
         strongSelf.addLiveSource(name: name, url: trimmed)
         done(true, true, "直播源")
       } else {

@@ -11,6 +11,8 @@ struct SourceManageView: View {
 
   @State private var urlText: String = ""
   @State private var importing: Bool = false
+  @State private var probeDone: Int = 0
+  @State private var probeTotal: Int = 0
   @State private var message: String = ""
   @State private var importOK: Bool = false
   @State private var editMode = false
@@ -163,7 +165,7 @@ struct SourceManageView: View {
         HStack(spacing: 8) {
           if importing { ProgressView().tint(.white) }
           Image(systemName: "square.and.arrow.down").font(.system(size: 16, weight: .semibold))
-          Text(importing ? "导入中…" : "导入并加载").font(AppFont.body(.semibold))
+          Text(importing ? "探测中 \(probeDone)/\(probeTotal)" : "导入并加载").font(AppFont.body(.semibold))
         }
         .foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: DesignToken.Layout.minTouchTarget)
         .background(theme.accent).cornerRadius(DesignToken.Radius.large)
@@ -189,6 +191,7 @@ struct SourceManageView: View {
     let urls = stagedURLs
     guard !urls.isEmpty else { importOK = false; message = "地址需以 http(s) 开头，一行一个"; return }
     importing = true; message = ""
+    probeDone = 0; probeTotal = urls.count
     let group = DispatchGroup(); let lock = NSLock()
     var added = 0; var failed = 0; var liveAdded = 0
     for url in urls {
@@ -198,10 +201,12 @@ struct SourceManageView: View {
         lock.lock()
         if ok { added += 1; if isLive { liveAdded += 1 } } else { failed += 1 }
         lock.unlock()
+        DispatchQueue.main.async { self.probeDone += 1 }
         group.leave()
       }
     }
     group.notify(queue: .main) {
+      // 探测结束即放开界面；内容加载由 TV 页渐进完成，不在这里卡住按钮。
       importing = false; importOK = added > 0
       let liveNote = liveAdded > 0 ? " · 直播 \(liveAdded)" : ""
       message = "成功 \(added) 个\(liveNote)\(failed > 0 ? " · 失败 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
