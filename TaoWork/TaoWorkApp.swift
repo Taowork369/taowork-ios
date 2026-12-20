@@ -15,8 +15,15 @@ struct TaoWorkApp: App {
         .environmentObject(chrome)
         .environmentObject(router)
         .onAppear {
-          XiaoDouServer.shared.start()
-          RelayClient.shared.start()
+          // 启动止血：首帧渲染（缓存解码 + 首页 body）完成后再拉起小豆服务与跨网中继。
+          // 之前在 onAppear 同步 start()，socket 绑定 + 长轮询握手与首页加载抢占主线程，
+          // 造成启动黑屏数秒、进入后短暂卡死。延迟到后台 + 首屏后启动，UI 不再被拖住。
+          DispatchQueue.global(qos: .utility).async {
+            XiaoDouServer.shared.start()
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            RelayClient.shared.start()
+          }
         }
     }
   }

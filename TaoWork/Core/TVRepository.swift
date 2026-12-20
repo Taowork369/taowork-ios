@@ -428,15 +428,26 @@ final class TVRepository: ObservableObject {
   // MARK: - 公开接口
 
   /// 首次进入：先秒显缓存，再按策略后台刷新。避免「要点分类才出现」的等待。
+  /// 启动止血：JSONDecoder 解码缓存放到后台队列，绝不在首帧主线程同步解码几千条 items
+  /// （此前启动黑屏数秒、进入后卡首页的主因）。解码完回主线程一次性赋值并刷新。
   func loadIfNeeded() {
     if case .idle = state {
-      let hasCache = restoreCache()
-      if hasCache {
-        state = .loaded
-        refreshIfStale(force: false)
-      } else {
-        // 无缓存必须走非静默 reload：未导入源时落到明确的引导失败态，绝不停在 loading。
-        reload()
+      state = .loading
+      let startGen = loadGeneration
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        guard let self else { return }
+        let snapshot = self.decodeCacheSnapshot()
+        DispatchQueue.main.async {
+          // 期间若发生清空数据 / 强制 reload 提升代际，放弃这次旧快照，避免旧数据复活。
+          guard case .loading = self.state, self.loadGeneration == startGen else { return }
+          if self.applyCacheSnapshot(snapshot) {
+            self.state = .loaded
+            self.refreshIfStale(force: false)
+          } else {
+            // 无缓存必须走非静默 reload：未导入源时落到明确的引导失败态，绝不停在 loading。
+            self.reload()
+          }
+        }
       }
     }
   }
@@ -518,11 +529,35 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 持久化缓存
 
-  private func restoreCache() -> Bool {
+  /// 后台解码缓存快照：只做 Data → 值类型的重活，不碰任何 @Published 状态。
+  /// 这样首帧主线程不再同步解码几千条 items（启动黑屏 / 卡首页的根因）。
+  private struct CacheSnapshot {
+    var config: CachedConfig?
+    var items: [VodItem]?
+  }
+
+  private func decodeCacheSnapshot() -> CacheSnapshot {
     let defaults = UserDefaults.standard
+    var snapshot = CacheSnapshot()
+    if let data = defaults.data(forKey: configCacheKey) {
+      snapshot.config = try? JSONDecoder().decode(CachedConfig.self, from: data)
+    }
+    if let data = defaults.data(forKey: itemsCacheKey) {
+      // 新格式带版本号；旧格式裸数组仍兼容，但应用时做质量校验。
+      if let box = try? JSONDecoder().decode(CachedItems.self, from: data),
+         box.version == itemsCacheVersion {
+        snapshot.items = box.items
+      } else {
+        snapshot.items = try? JSONDecoder().decode([VodItem].self, from: data)
+      }
+    }
+    return snapshot
+  }
+
+  /// 主线程应用已解码的快照：只做轻量赋值，不再有任何 JSON 解码。
+  private func applyCacheSnapshot(_ snapshot: CacheSnapshot) -> Bool {
     var restored = false
-    if let data = defaults.data(forKey: configCacheKey),
-       let dict = try? JSONDecoder().decode(CachedConfig.self, from: data) {
+    if let dict = snapshot.config {
       sites = dict.sites
       parses = dict.parses
       sourceName = dict.sourceName
@@ -540,23 +575,13 @@ final class TVRepository: ObservableObject {
       }
       restored = true
     }
-    if let data = defaults.data(forKey: itemsCacheKey) {
-      // 新格式带版本号；旧格式裸数组仍兼容，但下面做质量校验。
-      var list: [VodItem]? = nil
-      if let box = try? JSONDecoder().decode(CachedItems.self, from: data),
-         box.version == itemsCacheVersion {
-        list = box.items
-      } else if let legacy = try? JSONDecoder().decode([VodItem].self, from: data) {
-        list = legacy
-      }
-      if let candidates = list, !candidates.isEmpty {
-        let cachedPics = candidates.filter { !$0.pic.isEmpty }.count
-        let currentPics = items.filter { !$0.pic.isEmpty }.count
-        // 全无封面的坏缓存绝不覆盖已有的好数据（用户反馈「轮播短暂出现后变占位图」）。
-        if cachedPics > 0 || currentPics == 0 {
-          assignItems(candidates)
-          restored = true
-        }
+    if let candidates = snapshot.items, !candidates.isEmpty {
+      let cachedPics = candidates.filter { !$0.pic.isEmpty }.count
+      let currentPics = items.filter { !$0.pic.isEmpty }.count
+      // 全无封面的坏缓存绝不覆盖已有的好数据（用户反馈「轮播短暂出现后变占位图」）。
+      if cachedPics > 0 || currentPics == 0 {
+        assignItems(candidates)
+        restored = true
       }
     }
     return restored
@@ -589,6 +614,7 @@ final class TVRepository: ObservableObject {
   /// 统一赋值入口：items 变化时同步重建分类索引，避免每次筛选全表 filter。
   private func assignItems(_ newValue: [VodItem]) {
     items = newValue
+    entryCoverCache.removeAll()  // items 变化 → 入口代表封面失效，下一帧重算一次。
     var index: [String: [VodItem]] = ["全部": newValue]
     for item in newValue {
       let category = item.category.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -617,6 +643,7 @@ final class TVRepository: ObservableObject {
     failedSites.removeAll()
     aggregateCache.removeAll()
     aggregateGeneration += 1
+    entryCoverCache.removeAll()
     NetworkClient.shared.clearCache()
     liveResults.removeAll()
     embeddedLiveGroups = []
@@ -1291,20 +1318,28 @@ final class TVRepository: ObservableObject {
     return items.filter { Self.item($0, matchesEntry: entry) }
   }
 
+  /// 入口代表封面缓存：body 每次重绘都会调用 cover(forEntry:)，而它原本每次全表
+  /// filter + 排序，items 几千条时是首页卡顿来源。结果只在 assignItems 时失效。
+  private var entryCoverCache: [String: String] = [:]
+
   /// 某个入口的代表封面：在该入口的真实影片里取一张有海报的图。
   /// 不同入口用不同偏移量取图，保证「剧集」「电影」卡片不会显示同一张海报（用户反馈点）。
   func cover(forEntry entry: String) -> String {
+    if let cached = entryCoverCache[entry] { return cached }
     let pool = items(forEntry: entry).filter { !$0.pic.isEmpty }
     guard !pool.isEmpty else { return "" }
     // 用入口名的哈希做稳定偏移，让各门类落到不同海报。
     let hash = entry.unicodeScalars.reduce(0) { $0 + Int($1.value) }
     let offset = abs(hash) % pool.count
-    let ordered = (offset..<pool.count).map { pool[$0] } + Array(pool.prefix(offset))
-    for it in ordered {
+    // 只取偏移位置起的一张有效图，不再构造整个重排数组（O(n) → 最多 O(n) 但零额外分配）。
+    var result = ""
+    for step in 0..<pool.count {
+      let it = pool[(offset + step) % pool.count]
       let url = CoverImage.absolute(it.pic, base: it.pic)
-      if !url.isEmpty { return url }
+      if !url.isEmpty { result = url; break }
     }
-    return ""
+    entryCoverCache[entry] = result
+    return result
   }
 
   /// 某个入口下实际出现的真实分类（用于 chips），基于该入口匹配到的条目。
