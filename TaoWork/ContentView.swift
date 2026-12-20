@@ -51,6 +51,7 @@ struct ContentView: View {
           TVRepository.shared.clearCache()
           TVRepository.shared.saveSources([])
           TVRepository.shared.saveLiveURLs([])
+          TVRepository.shared.resetActiveSources()
         } else {
           TVRepository.shared.clearCache()
         }

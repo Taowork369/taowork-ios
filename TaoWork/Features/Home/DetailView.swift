@@ -128,12 +128,8 @@ struct DetailView: View {
       }
     }
     .padding(.horizontal, 16)
-    .padding(.top, max(8, topSafeInset))
+    .padding(.top, max(8, ScreenMetrics.topSafeInset))
     .padding(.bottom, 8)
-  }
-
-  private var topSafeInset: CGFloat {
-    (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first?.safeAreaInsets.top ?? 44
   }
 
   // MARK: - 全屏海报背景（hero）
@@ -141,7 +137,7 @@ struct DetailView: View {
   /// 底部用 smoothstep 渐隐（跨度约 280pt）融入内容底色，零分割线、不与信息重叠。
   private var heroBackdrop: some View {
     ZStack(alignment: .bottom) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, placeholderSymbol: "film")
+      CoverImage(urlString: item.pic, cornerRadius: 0, placeholderSymbol: "film", maxPixel: 900)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 

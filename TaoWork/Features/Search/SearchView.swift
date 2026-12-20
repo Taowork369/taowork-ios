@@ -44,6 +44,8 @@ struct SearchView: View {
           }
         }
       }
+      // 完全沉浸：搜索框与结果从 y=0 起，状态栏区显示内容底色。
+      .ignoresSafeArea(edges: .top)
       .background(theme.canvas.ignoresSafeArea())
       .navigationBarHidden(true)
     }
@@ -101,7 +103,8 @@ struct SearchView: View {
       .buttonStyle(.plain)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.vertical, 8)
+    .padding(.top, ScreenMetrics.topSafeInset + 8)
+    .padding(.bottom, 8)
   }
 
   // MARK: - 发现态（无输入）

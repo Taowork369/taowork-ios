@@ -23,6 +23,8 @@ struct ProfileView: View {
         }
         .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
       }
+      // 完全沉浸：内容从状态栏图标区背后开始，文字按 safeArea 内缩。
+      .ignoresSafeArea(edges: .top)
       .background(theme.canvas.ignoresSafeArea())
       .navigationBarHidden(true)
       .alert("清空全部数据", isPresented: $showClearConfirm) {
@@ -100,7 +102,7 @@ struct ProfileView: View {
       Spacer(minLength: 0)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 14)
+    .padding(.top, ScreenMetrics.topSafeInset + 14)
     .padding(.bottom, 22)
   }
 

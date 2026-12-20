@@ -258,3 +258,15 @@ final class AppTheme: ObservableObject {
       : [Color(red: 0.42, green: 0.84, blue: 0.62), Color(red: 0.16, green: 0.62, blue: 0.42)]
   }
 }
+
+/// 屏幕几何：用于「完全沉浸」页面。
+/// mm 的 HomeViewController 把 collectionView 顶边约束到 `view.topAnchor` 且
+/// `contentInsetAdjustmentBehavior = .never`，内容从 y=0 开始，状态栏图标区照样显示海报/极光；
+/// 只有文字控件自己按 safeArea 内缩。SwiftUI 侧用 `.ignoresSafeArea(edges: .top)` + 这里的内缩实现同一效果。
+enum ScreenMetrics {
+  static var topSafeInset: CGFloat {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let top = scenes.flatMap { $0.windows }.map { $0.safeAreaInsets.top }.max() ?? 0
+    return top > 0 ? top : (UIDevice.current.userInterfaceIdiom == .pad ? 24 : 44)
+  }
+}

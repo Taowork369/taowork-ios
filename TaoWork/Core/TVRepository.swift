@@ -227,8 +227,15 @@ final class TVRepository: ObservableObject {
   @Published private(set) var parses: [VodParse] = []
   @Published private(set) var sourceName: String = ""
 
+  /// mm 的核心机制：同一份配置里有很多站点，但只有一个「当前使用站点/片源」。
+  /// 空字符串 = 全部已导入源合并加载（兼容旧行为）；非空 = 只加载该条订阅源。
+  @Published private(set) var activeSourceInput: String = ""
+  @Published private(set) var activeLiveSourceURL: String = ""
+
   /// 新键：订阅源列表（JSON 数组 [{name,input}]）。保留 v2 的 tv_source_registry 读取兼容。
   private let registryKey = "tv_source_registry"
+  private let activeSourceKey = "tv3_active_source"
+  private let activeLiveSourceKey = "tv3_active_live_source"
   private let legacyKey = "tv_maccms_sites"
   private var cache: [String: (date: Date, items: [VodItem])] = [:]
   /// 列表 TTL 对齐 V2（3 分钟），减少重复网络等待。
@@ -241,7 +248,11 @@ final class TVRepository: ObservableObject {
   private let liveURLsKey = "tv3_live_urls"  // m3u/txt 直播源地址（对齐 V2 tv_live_urls）
   private let refreshInterval: TimeInterval = 180  // 3 分钟后台静默刷新
 
-  private init() {}
+  private init() {
+    let defaults = UserDefaults.standard
+    activeSourceInput = defaults.string(forKey: activeSourceKey) ?? ""
+    activeLiveSourceURL = defaults.string(forKey: activeLiveSourceKey) ?? ""
+  }
 
   // MARK: - 公开接口
 
@@ -259,7 +270,7 @@ final class TVRepository: ObservableObject {
     state = .loading
     // 每次刷新都重新拉手动 m3u 直播源，避免刷新后频道消失 / 用上已删除的源。
     loadLiveChannels { }
-    let saved = savedSources()
+    let saved = activeSources()
     guard !saved.isEmpty else {
       // V2 产品原则：App 不内置任何资源，请自行导入你有权限访问的配置。
       state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
@@ -290,7 +301,7 @@ final class TVRepository: ObservableObject {
 
   /// silent=YES 时不切 loading 态，避免后台刷新让已显示内容闪成骨架屏。
   private func reload(silent: Bool) {
-    let saved = savedSources()
+    let saved = activeSources()
     guard !saved.isEmpty else { return }  // 未导入源：静默刷新直接跳过。
     if !silent { state = .loading }
     resolveFirstValidConfig(from: saved) { [weak self] in
@@ -396,6 +407,88 @@ final class TVRepository: ObservableObject {
        let raw = String(data: data, encoding: .utf8) {
       UserDefaults.standard.set(raw, forKey: registryKey)
     }
+    if !activeSourceInput.isEmpty, !sources.contains(where: { $0.input == activeSourceInput }) {
+      activeSourceInput = ""
+      UserDefaults.standard.removeObject(forKey: activeSourceKey)
+    }
+  }
+
+  // MARK: - 当前使用源（mm `activeSite` 语义）
+
+  /// 当前用于点播的订阅源。空 = 全部合并，兼容旧版本。
+  func activeSources() -> [TVSource] {
+    let all = savedSources()
+    guard !activeSourceInput.isEmpty else { return all }
+    if let hit = all.first(where: { $0.input == activeSourceInput }) { return [hit] }
+    // 源被删掉后不要留死引用，退回全部，避免「导入了却没内容」。
+    activeSourceInput = ""
+    UserDefaults.standard.removeObject(forKey: activeSourceKey)
+    return all
+  }
+
+  /// 当前用于直播的 m3u/txt 源。空 = 全部合并。
+  func activeLiveSources() -> [LiveSource] {
+    let all = savedLiveSources()
+    guard !activeLiveSourceURL.isEmpty else { return all }
+    if let hit = all.first(where: { $0.url == activeLiveSourceURL }) { return [hit] }
+    activeLiveSourceURL = ""
+    UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+    return all
+  }
+
+  /// 选择一条点播源；空字符串表示「全部源合并」。与 mm 的 `store.selectSite(site)` 一致：切换后立即重载。
+  func setActiveSource(_ input: String) {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      activeSourceInput = ""
+      UserDefaults.standard.removeObject(forKey: activeSourceKey)
+    } else {
+      guard savedSources().contains(where: { $0.input == trimmed }) else { return }
+      activeSourceInput = trimmed
+      UserDefaults.standard.set(trimmed, forKey: activeSourceKey)
+    }
+    reloadAll()
+  }
+
+  /// 选择一条直播源；空字符串表示「全部直播源合并」。
+  func setActiveLiveSource(_ url: String) {
+    let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      activeLiveSourceURL = ""
+      UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+    } else {
+      guard savedLiveSources().contains(where: { $0.url == trimmed }) else { return }
+      activeLiveSourceURL = trimmed
+      UserDefaults.standard.set(trimmed, forKey: activeLiveSourceKey)
+    }
+    loadLiveChannels { }
+  }
+
+  /// 切回旧行为：所有已导入源合并加载。
+  func useAllSources() {
+    activeSourceInput = ""
+    activeLiveSourceURL = ""
+    UserDefaults.standard.removeObject(forKey: activeSourceKey)
+    UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+    reloadAll()
+  }
+
+  /// 清空全部数据 / 小豆 `source/clear` 时同步清掉当前使用源。
+  func resetActiveSources() {
+    activeSourceInput = ""
+    activeLiveSourceURL = ""
+    UserDefaults.standard.removeObject(forKey: activeSourceKey)
+    UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+  }
+
+  var activeSourceDisplayName: String {
+    if activeSourceInput.isEmpty { return "全部源" }
+    return savedSources().first { $0.input == activeSourceInput }?.name ?? "当前片源"
+  }
+
+  var activeLiveSourceDisplayName: String {
+    if activeLiveSourceURL.isEmpty { return "全部直播" }
+    return savedLiveSources().first { $0.url == activeLiveSourceURL }?.name ?? "当前直播"
   }
 
   // MARK: - m3u / txt 直播源（V2 兼容：订阅里的 lives[].url 指向 m3u 列表）
@@ -453,6 +546,11 @@ final class TVRepository: ObservableObject {
       ? Self.liveSourceFallbackName(trimmed) : name
     list.append(LiveSource(name: displayName, url: trimmed))
     saveLiveSources(list)
+    // mm 首次导入即选中第一个可用源；用户可在源管理里切到「全部」或另一条源。
+    if activeLiveSourceURL.isEmpty {
+      activeLiveSourceURL = trimmed
+      UserDefaults.standard.set(trimmed, forKey: activeLiveSourceKey)
+    }
   }
 
   /// 兼容旧调用：仅 URL，无名称。
@@ -462,6 +560,14 @@ final class TVRepository: ObservableObject {
     var list = savedLiveSources()
     list.removeAll { $0.url == url }
     saveLiveSources(list)
+    if activeLiveSourceURL == url {
+      activeLiveSourceURL = list.first?.url ?? ""
+      if activeLiveSourceURL.isEmpty {
+        UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+      } else {
+        UserDefaults.standard.set(activeLiveSourceURL, forKey: activeLiveSourceKey)
+      }
+    }
     // 删除单个直播源后重新解析剩余手动源，保留配置内嵌直播。
     loadLiveChannels { }
   }
@@ -471,6 +577,14 @@ final class TVRepository: ObservableObject {
     var list = savedSources()
     list.removeAll { inputs.contains($0.input) }
     saveSources(list)
+    if inputs.contains(activeSourceInput) {
+      activeSourceInput = list.first?.input ?? ""
+      if activeSourceInput.isEmpty {
+        UserDefaults.standard.removeObject(forKey: activeSourceKey)
+      } else {
+        UserDefaults.standard.set(activeSourceInput, forKey: activeSourceKey)
+      }
+    }
     if list.isEmpty {
       items = []; sites = []; parses = []; sourceName = ""
       clearCache()
@@ -485,6 +599,14 @@ final class TVRepository: ObservableObject {
     var list = savedLiveSources()
     list.removeAll { urls.contains($0.url) }
     saveLiveSources(list)
+    if urls.contains(activeLiveSourceURL) {
+      activeLiveSourceURL = list.first?.url ?? ""
+      if activeLiveSourceURL.isEmpty {
+        UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
+      } else {
+        UserDefaults.standard.set(activeLiveSourceURL, forKey: activeLiveSourceKey)
+      }
+    }
     loadLiveChannels { }
   }
 
@@ -493,6 +615,10 @@ final class TVRepository: ObservableObject {
     if let data = try? JSONSerialization.data(withJSONObject: arr),
        let raw = String(data: data, encoding: .utf8) {
       UserDefaults.standard.set(raw, forKey: liveURLsKey)
+    }
+    if !activeLiveSourceURL.isEmpty, !sources.contains(where: { $0.url == activeLiveSourceURL }) {
+      activeLiveSourceURL = ""
+      UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
     }
   }
 
@@ -553,7 +679,7 @@ final class TVRepository: ObservableObject {
   /// 下载并解析所有已保存的 m3u 地址，只更新「手动源」部分，再统一合并展示。
   /// 关键：不再读取/覆盖 liveGroups，避免刷新时把其他来源的直播抹掉。
   func loadLiveChannels(done: @escaping () -> Void) {
-    let sources = savedLiveSources()
+    let sources = activeLiveSources()
     guard !sources.isEmpty else {
       // 没有手动源时也要清空旧的手动结果并合并，避免删除最后一个源后残留。
       manualLiveGroups = []
@@ -631,12 +757,25 @@ final class TVRepository: ObservableObject {
     guard !list.contains(where: { $0.input == trimmed }) else { return }
     list.append(TVSource(name: name.isEmpty ? "订阅源 \(list.count + 1)" : name, input: trimmed))
     saveSources(list)
+    // mm 首次导入即选中第一个可用源；用户可在源管理里切到「全部」或另一条源。
+    if activeSourceInput.isEmpty {
+      activeSourceInput = trimmed
+      UserDefaults.standard.set(trimmed, forKey: activeSourceKey)
+    }
   }
 
   func removeSource(input: String) {
     var list = savedSources()
     list.removeAll { $0.input == input }
     saveSources(list)
+    if activeSourceInput == input {
+      activeSourceInput = list.first?.input ?? ""
+      if activeSourceInput.isEmpty {
+        UserDefaults.standard.removeObject(forKey: activeSourceKey)
+      } else {
+        UserDefaults.standard.set(activeSourceInput, forKey: activeSourceKey)
+      }
+    }
     if list.isEmpty {
       // 产品硬要求：不内置任何源。删空后清空内容与缓存，回到明确的引导态。
       items = []
@@ -692,11 +831,12 @@ final class TVRepository: ObservableObject {
     reloadAll()
   }
 
-  /// 合并加载所有已保存源：点播配置取并集、直播源取并集，任一源可用即展示。
+  /// 按「当前使用源」加载：选中某条时只加载该条（mm activeSite 语义）；
+  /// 未选择（空）时保持旧行为，合并全部已保存源。
   func reloadAll() {
     state = .loading
-    let saved = savedSources()
-    guard !saved.isEmpty || !savedLiveSources().isEmpty else {
+    let saved = activeSources()
+    guard !saved.isEmpty || !activeLiveSources().isEmpty else {
       state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
       return
     }
@@ -856,7 +996,12 @@ final class TVRepository: ObservableObject {
       var seenParse = Set<String>()
       strongSelf.parses = allParses.filter { seenParse.insert($0.id).inserted }
       for u in allLiveURLs { strongSelf.addLiveURL(u) }
-      if !names.isEmpty { strongSelf.sourceName = names.joined(separator: " · ") }
+      // 顶部胶囊显示当前使用源；全部模式才显示合并名称。
+      if !strongSelf.activeSourceInput.isEmpty {
+        strongSelf.sourceName = strongSelf.activeSourceDisplayName
+      } else if !names.isEmpty {
+        strongSelf.sourceName = names.joined(separator: " · ")
+      }
       strongSelf.mergeLiveGroups()
       strongSelf.persistCache()
       done()

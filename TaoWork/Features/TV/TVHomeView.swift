@@ -51,6 +51,11 @@ struct TVHomeView: View {
     }
     .navigationBarHidden(true)
     .onAppear { tv.loadIfNeeded() }
+    // mm 的后台 prefetch：列表一落地就预热首屏后续海报，滚动时不再逐张干等。
+    .task(id: tv.items.count) {
+      let urls = Array(tv.items.prefix(24).map { $0.pic })
+      ImageCache.shared.prefetch(urls: urls, maxPixel: 360)
+    }
     .sheet(isPresented: $showSources) { SourceManageView() }
     .hidesFloatingChrome()
   }
@@ -94,7 +99,7 @@ struct TVHomeView: View {
   @ViewBuilder
   private func heroSlide(_ item: VodItem) -> some View {
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: item.pic, cornerRadius: 0)
+      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 900)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 
@@ -236,12 +241,7 @@ struct TVHomeView: View {
       .onTapGesture { showSources = true }
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, max(10, topSafeInset))
-  }
-
-  private var topSafeInset: CGFloat {
-    (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
-      .windows.first?.safeAreaInsets.top ?? 44
+    .padding(.top, max(10, ScreenMetrics.topSafeInset))
   }
 
   // MARK: - 分类 chip 横滑

@@ -43,6 +43,7 @@ struct SourceManageView: View {
     let live: Bool
     var favorite: Bool
     var selected: Bool
+    var active: Bool
   }
 
   private var cards: [SourceCard] {
@@ -51,12 +52,14 @@ struct SourceManageView: View {
     for s in tv.savedSources() {
       let name = s.name.isEmpty ? Self.displayName(for: s.input) : s.name
       out.append(SourceCard(id: s.input, name: name, url: s.input, live: false,
-                            favorite: favorites.contains(s.input), selected: selectedSources.contains(s.input)))
+                            favorite: favorites.contains(s.input), selected: selectedSources.contains(s.input),
+                            active: tv.activeSourceInput == s.input))
     }
     for l in tv.savedLiveSources() {
       let name = l.name.isEmpty ? Self.displayName(for: l.url) : l.name
       out.append(SourceCard(id: l.url, name: name, url: l.url, live: true,
-                            favorite: favorites.contains(l.url), selected: selectedLive.contains(l.url)))
+                            favorite: favorites.contains(l.url), selected: selectedLive.contains(l.url),
+                            active: tv.activeLiveSourceURL == l.url))
     }
     return out.filter { card in
       if filterFavorites && !card.favorite { return false }
@@ -201,6 +204,26 @@ struct SourceManageView: View {
         Text("\(totalCount) 可用").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
       }
 
+      // mm 的 activeSite 语义：必须能看出「当前使用源」，并能一键切回全部合并。
+      HStack(spacing: 8) {
+        Image(systemName: tv.activeSourceInput.isEmpty && tv.activeLiveSourceURL.isEmpty
+              ? "checkmark.circle.fill" : "circle")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(theme.accent)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("全部源合并加载").font(AppFont.callout(.semibold)).foregroundStyle(theme.primaryText)
+          Text("点播：\(tv.activeSourceDisplayName) · 直播：\(tv.activeLiveSourceDisplayName)")
+            .font(AppFont.micro()).foregroundStyle(theme.tertiaryText).lineLimit(1)
+        }
+        Spacer(minLength: 4)
+      }
+      .padding(.horizontal, 12).padding(.vertical, 10)
+      .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous)
+        .stroke(theme.hairline, lineWidth: 0.5))
+      .contentShape(Rectangle())
+      .onTapGesture { tv.useAllSources(); message = "已切换为全部源"; importOK = true }
+
       // 搜索框
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").font(.system(size: 15)).foregroundStyle(theme.tertiaryText)
@@ -288,10 +311,25 @@ struct SourceManageView: View {
       Text(card.url)
         .font(.system(size: 10, design: .monospaced)).foregroundStyle(theme.tertiaryText)
         .lineLimit(2)
-      HStack(spacing: 5) {
-        Circle().fill(.green).frame(width: 6, height: 6)
-        Text("已配置").font(.system(size: 10)).foregroundStyle(theme.secondaryText)
+      HStack(spacing: 6) {
+        if card.active {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
+          Text("使用中").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accent)
+        } else {
+          Circle().fill(Color.green).frame(width: 6, height: 6)
+          Text("已配置").font(.system(size: 10)).foregroundStyle(theme.secondaryText)
+          Spacer(minLength: 4)
+          Button { activate(card) } label: {
+            Text("使用").font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10).frame(height: 26)
+              .background(theme.accent, in: Capsule())
+          }
+          .buttonStyle(.plain)
+        }
       }
+      .frame(height: 26)
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -317,6 +355,18 @@ struct SourceManageView: View {
   private func toggleFavorite(_ card: SourceCard) {
     if favorites.contains(card.id) { favorites.remove(card.id) } else { favorites.insert(card.id) }
     saveFavorites()
+  }
+
+  /// 与 mm `store.selectSite(site)` 一致：切换当前使用源后立即生效。
+  private func activate(_ card: SourceCard) {
+    if card.live {
+      tv.setActiveLiveSource(card.url)
+      message = "已使用直播源：\(card.name)"
+    } else {
+      tv.setActiveSource(card.url)
+      message = "已使用片源：\(card.name)"
+    }
+    importOK = true
   }
   private func toggle(_ set: Binding<Set<String>>, _ key: String) {
     if set.wrappedValue.contains(key) { set.wrappedValue.remove(key) } else { set.wrappedValue.insert(key) }

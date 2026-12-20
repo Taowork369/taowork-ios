@@ -24,6 +24,8 @@ struct HomeView: View {
         }
         .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
       }
+      // 完全沉浸：内容从物理屏幕顶端 y=0 开始，状态栏图标区显示极光/内容。
+      .ignoresSafeArea(edges: .top)
       .coordinateSpace(name: "homeScroll")
       .background(theme.canvas.ignoresSafeArea())
       .navigationBarHidden(true)
@@ -94,7 +96,8 @@ struct HomeView: View {
       .frame(height: DesignToken.Layout.minTouchTarget)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 10)
+    // 文字控件按状态栏高度内缩，背景/极光仍从 y=0 铺满（mm 的 floating header 同款分层）。
+    .padding(.top, ScreenMetrics.topSafeInset + 10)
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
     .background(
       // 极光只在标题区域淡淡铺一层，随滚动被内容盖过，不侵入卡片层。
