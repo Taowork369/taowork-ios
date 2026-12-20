@@ -247,9 +247,8 @@ struct HomeView: View {
     }
   }
 
-  // MARK: - 滚动位置读取（驱动 mini player / Dock 形态）
+  // MARK: - 滚动位置读取（驱动 Dock 形态）
 
-  @EnvironmentObject private var chrome: AppChrome
   @State private var settleWork: DispatchWorkItem?
 
   private var scrollOffsetReader: some View {

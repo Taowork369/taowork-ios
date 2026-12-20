@@ -45,36 +45,8 @@ struct MMDockBar: View {
       }
 
       HStack(spacing: 0) {
-        // 4 个分区，等宽；选中胶囊在底层滑动。
-        ForEach(tabs.indices, id: \.self) { index in
-          Button { select(index) } label: {
-            VStack(spacing: 3) {
-              Image(systemName: tabs[index].1)
-                .font(.system(size: 23, weight: .semibold))
-              Text(tabs[index].0)
-                .font(AppFont.caption())
-            }
-            .foregroundStyle(tab == index ? theme.accent : theme.secondaryText)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(tabs[index].0)
-          .accessibilityAddTraits(tab == index ? [.isSelected] : AccessibilityTraits())
-          .contextMenu { tabMenu(index) }
-        }
-
-        // mm 的独立圆形搜索按钮
-        Button(action: onSearch) {
-          Image(systemName: "magnifyingglass")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(theme.primaryText)
-            .frame(width: 44, height: 44)
-            .background(Circle().fill(theme.secondaryFill))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("搜索影片")
-        .padding(.trailing, 9)
+        ForEach(tabs.indices, id: \.self) { index in tabButton(index) }
+        searchButton
       }
       .frame(height: 62)
       .background(
@@ -127,6 +99,42 @@ struct MMDockBar: View {
       }
       .navigationViewStyle(.stack)
     }
+  }
+
+  // MARK: - Dock 单元（拆开写，避免 SwiftUI 闭包类型推断超时）
+
+  private func tabButton(_ index: Int) -> some View {
+    let selected = tab == index
+    let tint: Color = selected ? theme.accent : theme.secondaryText
+    return Button { select(index) } label: {
+      VStack(spacing: 3) {
+        Image(systemName: tabs[index].1)
+          .font(.system(size: 23, weight: .semibold))
+          .foregroundStyle(tint)
+        Text(tabs[index].0)
+          .font(AppFont.caption())
+          .foregroundStyle(tint)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(tabs[index].0)
+    .accessibilityAddTraits(selected ? [.isSelected] : AccessibilityTraits())
+    .contextMenu { tabMenu(index) }
+  }
+
+  private var searchButton: some View {
+    Button(action: onSearch) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 20, weight: .semibold))
+        .foregroundStyle(theme.primaryText)
+        .frame(width: 44, height: 44)
+        .background(Circle().fill(theme.secondaryFill))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("搜索影片")
+    .padding(.trailing, 9)
   }
 
   // MARK: - 交互

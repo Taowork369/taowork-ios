@@ -124,7 +124,7 @@ final class XiaoDouRouter: ObservableObject {
         AppTheme.shared.applyAppearance()
       }
       if let port = Self.int(obj, "port"), port > 0 {
-        UserDefaults.standard.set(min(max(port, 1), 65535), "xiaodou.port")
+        UserDefaults.standard.set(min(max(port, 1), 65535), forKey: "xiaodou.port")
       }
       notify("设置已更新")
 
