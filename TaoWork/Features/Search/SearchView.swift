@@ -199,17 +199,7 @@ struct SearchView: View {
           ForEach(results.indices, id: \.self) { index in
             let item = results[index]
             NavigationLink(destination: DetailView(item: item)) {
-              VStack(alignment: .leading, spacing: 8) {
-                CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.large)
-                  .aspectRatio(0.78, contentMode: .fill)
-                  .frame(maxWidth: .infinity)
-                  .clipped()
-                  .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
-                Text(item.name)
-                  .font(AppFont.body(.medium))
-                  .foregroundStyle(theme.primaryText)
-                  .lineLimit(2)
-              }
+              resultCard(item)
             }
             .buttonStyle(PressableCard())
             .appearIn(delay: min(Double(index) * 0.03, 0.3), distance: 10)
@@ -219,6 +209,28 @@ struct SearchView: View {
       }
     }
     .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+  }
+
+  /// 搜索结果封面必须与 CatalogView.gridCard / TVHomeView.posterCard 完全一致：
+  /// 固定 2:3、GeometryReader 读取真实列宽并设置确定高度。
+  /// 旧版用 0.78 + 无高度 frame，会让不同来源的封面比例和行高漂移，这里彻底移除。
+  private func resultCard(_ item: VodItem) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      GeometryReader { geo in
+        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.large)
+          .frame(width: geo.size.width, height: geo.size.width / DesignToken.Layout.posterAspect)
+          .clipped()
+          .cornerRadius(DesignToken.Radius.large)
+      }
+      .aspectRatio(DesignToken.Layout.posterAspect, contentMode: .fit)
+
+      Text(item.name)
+        .font(AppFont.body(.medium))
+        .foregroundStyle(theme.primaryText)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+        .frame(height: 40, alignment: .top)
+    }
   }
 
   private func commitSearch() {
