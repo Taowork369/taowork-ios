@@ -170,6 +170,13 @@ struct CachedConfig: Codable {
   }
 }
 
+/// 真实分类（maccms `ac=list` 的 `class[]`：`type_id` / `type_name`）。
+/// 对齐 V2 `VodCategory`：首页分类 chips 用源返回的真实分类，不再写死入口名做关键词猜测。
+struct VodCategory: Identifiable, Hashable, Codable {
+  let id: String   // type_id，用于 ac=list&tid= 拉该分类
+  let name: String // type_name
+}
+
 /// 单集（maccms `vod_play_url` 中 `名称$地址` 的一段）。
 struct VodEpisode: Identifiable, Hashable {
   let name: String
@@ -225,6 +232,8 @@ final class TVRepository: ObservableObject {
   /// 手动添加的 m3u/txt 直播源解析出的分组（loadLiveChannels 更新，不影响内嵌直播）。
   private var manualLiveGroups: [LiveGroup] = []
   @Published private(set) var parses: [VodParse] = []
+  /// 源 `ac=list` 返回的真实分类（class[]）。对齐 V2 VodCategory，替代写死的关键词映射。
+  @Published private(set) var vodCategories: [VodCategory] = []
   @Published private(set) var sourceName: String = ""
 
   /// mm 的核心机制：同一份配置里有很多站点，但只有一个「当前使用站点/片源」。
@@ -252,6 +261,16 @@ final class TVRepository: ObservableObject {
     let defaults = UserDefaults.standard
     activeSourceInput = defaults.string(forKey: activeSourceKey) ?? ""
     activeLiveSourceURL = defaults.string(forKey: activeLiveSourceKey) ?? ""
+    // 一次性迁移：旧版本导入时会自动选中第一条源，导致多源只用一个。
+    // 升级后清掉这个"自动选中"态，回到 V2 的"全部合并"默认；用户此后主动"使用"仍可切单源。
+    let migrationKey = "tv3_multi_source_migration_v1"
+    if !defaults.bool(forKey: migrationKey) {
+      activeSourceInput = ""
+      activeLiveSourceURL = ""
+      defaults.removeObject(forKey: activeSourceKey)
+      defaults.removeObject(forKey: activeLiveSourceKey)
+      defaults.set(true, forKey: migrationKey)
+    }
   }
 
   // MARK: - 公开接口
@@ -268,14 +287,15 @@ final class TVRepository: ObservableObject {
   /// 强制刷新（下拉 / 用户主动）。不内置任何源：未导入时给出明确引导。
   func reload() {
     state = .loading
-    // 每次刷新都重新拉手动 m3u 直播源，避免刷新后频道消失 / 用上已删除的源。
-    loadLiveChannels { }
     let saved = activeSources()
     guard !saved.isEmpty else {
+      // 没有点播配置：仍要刷新手动 m3u 直播源（对齐 V2：直播与点播互不依赖）。
+      loadLiveChannels { }
       // V2 产品原则：App 不内置任何资源，请自行导入你有权限访问的配置。
       state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
       return
     }
+    // 直播源统一在配置解析完成后加载（此时 lives[].url 已提取入库），避免两次并发互相覆盖。
     resolveFirstValidConfig(from: saved) { [weak self] in
       guard let strongSelf = self else { return }
       if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
@@ -494,11 +514,18 @@ final class TVRepository: ObservableObject {
   // MARK: - m3u / txt 直播源（V2 兼容：订阅里的 lives[].url 指向 m3u 列表）
 
   /// 判断输入是不是 m3u/txt 直播源地址（而非 JSON 采集配置）。
+  /// 对齐 V2：不只看后缀，动态输出（.php/.nzk/无后缀）的直播地址按 query/路径关键词识别，
+  /// 真正的判定由 testSource 的内容探测兜底（#EXTM3U / #EXTINF / 频道行）。
   static func isLiveListURL(_ input: String) -> Bool {
     let s = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    // 去掉 query 后看路径结尾，避免误伤 api 里带 live 参数的采集配置。
     let path = s.components(separatedBy: "?").first ?? s
-    return path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".txt")
+    if path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".txt") { return true }
+    // m3u 内容本身（粘贴文本）
+    if s.hasPrefix("#extm3u") || s.hasPrefix("#extinf") { return true }
+    // 动态直播接口：query 里出现 m3u/列表语义，或路径/域名是常见直播订阅命名。
+    let liveHints = ["m3u", "live", "iptv", "channel", "playlist", "tvlist", "channelList"]
+    if liveHints.contains(where: { s.contains($0) }) { return true }
+    return false
   }
 
   /// 已保存的直播源（带名称）。兼容旧版纯 URL 数组格式。
@@ -546,11 +573,8 @@ final class TVRepository: ObservableObject {
       ? Self.liveSourceFallbackName(trimmed) : name
     list.append(LiveSource(name: displayName, url: trimmed))
     saveLiveSources(list)
-    // mm 首次导入即选中第一个可用源；用户可在源管理里切到「全部」或另一条源。
-    if activeLiveSourceURL.isEmpty {
-      activeLiveSourceURL = trimmed
-      UserDefaults.standard.set(trimmed, forKey: activeLiveSourceKey)
-    }
+    // 默认保持「全部直播源合并加载」：多条 m3u 源同时解析、频道并集展示。
+    // 只有用户主动点「使用」某条直播源时才切到单源（activeLiveSourceURL 非空）。
   }
 
   /// 兼容旧调用：仅 URL，无名称。
@@ -695,8 +719,9 @@ final class TVRepository: ObservableObject {
       group.enter()
       fetchData(url: url) { data in
         defer { group.leave() }
-        guard let data,
-              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return }
+        guard let data else { return }
+        // 对齐 V2 原生 GB18030 解码：国内直播 m3u 多为 GBK 中文，isoLatin1 会乱码导致频道名不可用。
+        let text = NetworkClient.decode(data)
         var parsed = Self.parseM3UGroups(text, sourceName: source.name, sourceURL: source.url)
         // 单条 m3u8 直链：不是列表，解析不出频道时把该地址本身作为一个频道，避免"添加后消失"。
         if parsed.isEmpty && Self.isSingleStreamURL(source.url) {
@@ -757,10 +782,40 @@ final class TVRepository: ObservableObject {
     guard !list.contains(where: { $0.input == trimmed }) else { return }
     list.append(TVSource(name: name.isEmpty ? "订阅源 \(list.count + 1)" : name, input: trimmed))
     saveSources(list)
-    // mm 首次导入即选中第一个可用源；用户可在源管理里切到「全部」或另一条源。
-    if activeSourceInput.isEmpty {
-      activeSourceInput = trimmed
-      UserDefaults.standard.set(trimmed, forKey: activeSourceKey)
+    // 默认保持「全部源合并加载」：V2 语义是多源并集，任一源失败不影响其他源。
+    // 只有用户在订阅页主动点「使用」某条源时才切到单源（activeSourceInput 非空）。
+  }
+
+  /// 对齐 V2 的导入：先按内容探测类型，再决定存为点播配置还是直播源。
+  /// 解决 .php/.nzk 等动态 m3u 地址被 isLiveListURL 漏判、误存成点播配置导致直播拿不到源的问题。
+  /// - isLive: true 存直播源；false 存点播配置；nil 表示无法连接/无法识别。
+  func classifyAndAdd(name: String, input: String, done: @escaping (_ ok: Bool, _ isLive: Bool, _ message: String) -> Void) {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed) else {
+      done(false, false, "地址格式不正确")
+      return
+    }
+    let hintM3U = Self.isLiveListURL(trimmed)
+    fetchData(url: url) { [weak self] data in
+      guard let strongSelf = self, let data else {
+        done(false, false, "无法连接或源已失效")
+        return
+      }
+      let text = NetworkClient.decode(data)
+      let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isConfig = stripped.hasPrefix("{") || stripped.hasPrefix("[")
+      let channelCount = Self.parseM3UGroups(text).reduce(0, { $0 + $1.channels.count })
+      if isConfig {
+        // 点播配置：同时可能含 lives[].url，交给 reloadAll 统一提取。
+        strongSelf.addSource(name: name, input: trimmed)
+        done(true, false, "点播配置")
+      } else if channelCount > 0 || Self.isSingleStreamURL(trimmed) || hintM3U {
+        // M3U 直播列表（含动态输出）、单条 m3u8 直链，或后缀/关键词已判定为直播源。
+        strongSelf.addLiveSource(name: name, url: trimmed)
+        done(true, true, "直播源")
+      } else {
+        done(false, false, "既不是配置也不是 M3U 列表")
+      }
     }
   }
 
@@ -796,31 +851,34 @@ final class TVRepository: ObservableObject {
       done(false, "地址格式不正确")
       return
     }
-    let checkM3U = Self.isLiveListURL(trimmed)
+    let hintM3U = Self.isLiveListURL(trimmed)
     fetchData(url: url) { [weak self] data in
       guard let strongSelf = self, let data else {
         done(false, "无法连接或源已失效")
         return
       }
-      // m3u/txt 直播源：按文本解析频道。
-      if checkM3U {
-        let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
-        let groups = Self.parseM3UGroups(text)
-        let count = groups.reduce(0) { $0 + $1.channels.count }
-        if count > 0 {
-          done(true, "可用 · \(count) 个直播频道（\(groups.count) 组）")
+      let text = NetworkClient.decode(data)
+      // 对齐 V2：以「内容」判断类型，URL 后缀/关键词只作参考。
+      // 这样 .php/.nzk 动态输出的 m3u 不会被误判成采集配置。
+      let isConfig = !hintM3U && (text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")
+                        || text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("["))
+      if isConfig {
+        let sites = strongSelf.parseSites(data: data)
+        let lives = strongSelf.parseLives(data: data)
+        if sites.isEmpty && lives.isEmpty {
+          done(false, "能连接，但未识别到有效站点或直播")
         } else {
-          done(false, "能连接，但未解析到频道")
+          done(true, "可用 · \(sites.count) 个采集站 · \(lives.count) 个直播分组")
         }
         return
       }
-      // JSON 采集配置。
-      let sites = strongSelf.parseSites(data: data)
-      let lives = strongSelf.parseLives(data: data)
-      if sites.isEmpty && lives.isEmpty {
-        done(false, "能连接，但未识别到有效站点或直播")
+      // 直播源（含动态 m3u）：按文本解析频道（GB18030 解码中文频道名）。
+      let groups = Self.parseM3UGroups(text)
+      let count = groups.reduce(0) { $0 + $1.channels.count }
+      if count > 0 {
+        done(true, "可用 · \(count) 个直播频道（\(groups.count) 组）")
       } else {
-        done(true, "可用 · \(sites.count) 个采集站 · \(lives.count) 个直播分组")
+        done(false, "能连接，但未解析到频道")
       }
     }
   }
@@ -840,13 +898,13 @@ final class TVRepository: ObservableObject {
       state = items.isEmpty ? .failed("尚未导入订阅源，请到「我的 · 订阅源」导入") : .loaded
       return
     }
-    // 直播源独立并行加载。
-    loadLiveChannels { }
     guard !saved.isEmpty else {
-      // 只有直播源、没有点播配置：保留/清空点播，状态按直播结果给。
+      // 只有直播源、没有点播配置：刷新 m3u 直播源，状态按直播结果给。
+      loadLiveChannels { }
       state = .loaded
       return
     }
+    // 直播源统一在配置解析完成后加载（此时 lives[].url 已提取入库）。
     resolveAllConfigs(from: saved) { [weak self] in
       guard let strongSelf = self else { return }
       strongSelf.fetchAllItems()
@@ -1004,7 +1062,11 @@ final class TVRepository: ObservableObject {
       }
       strongSelf.mergeLiveGroups()
       strongSelf.persistCache()
-      done()
+      // 关键：配置里 lives[].url 刚被 addLiveURL 提取入库，此时再拉 m3u 才能解析出频道。
+      // 不要放在 reload/reloadAll 开头——那时新地址尚未入库，直播页会一直空。
+      strongSelf.loadLiveChannels {
+        done()
+      }
     }
   }
 
@@ -1039,8 +1101,10 @@ final class TVRepository: ObservableObject {
           let dict = obj as? [String: Any],
           let lives = dict["lives"] as? [[String: Any]] else { return [] }
     return lives.compactMap { raw -> String? in
-      let url = str(raw["url"])
-      guard url.hasPrefix("http"), url.contains(".m3u") || url.contains(".txt") else { return nil }
+      let url = str(raw["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
+      // 对齐 V2：不再只认 .m3u/.txt，动态输出（.php/.nzk/无后缀）的直播地址也收，
+      // 是否能解析出频道交给后面的真实请求检测决定。
+      guard url.hasPrefix("http://") || url.hasPrefix("https://") else { return nil }
       return url
     }
   }
@@ -1098,6 +1162,40 @@ final class TVRepository: ObservableObject {
     }
   }
 
+  /// 解析 maccms `ac=list` 的 `class[]` 真实分类（对齐 V2 `_homeJson`）。
+  /// JSON 用 type_id/type_name；XML 用 <class> 块。
+  private func parseCategories(data: Data, isXML: Bool) -> [VodCategory] {
+    if isXML {
+      return XMLCategoriesParser().parse(data)
+    }
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any],
+          let rows = dict["class"] as? [[String: Any]] else { return [] }
+    return rows.compactMap { raw -> VodCategory? in
+      let name = Self.str(raw["type_name"] ?? raw["name"])
+      guard !name.isEmpty else { return nil }
+      return VodCategory(id: Self.str(raw["type_id"] ?? raw["id"]), name: name)
+    }
+  }
+
+  /// 首页分类名：优先用源 `class[]` 的真实分类；源没给时从已加载内容聚合作兜底。
+  /// 保序去重，最多 12 个，避免多源合并后分类爆炸。
+  var realCategoryNames: [String] {
+    if !vodCategories.isEmpty {
+      return Array(vodCategories.map { $0.name }.prefix(12))
+    }
+    return Array(categories.prefix(12))
+  }
+
+  /// 按真实分类名精确匹配（不再用关键词 contains 模糊猜测，避免"喜剧片"被剧集吞）。
+  func items(inCategory category: String) -> [VodItem] {
+    guard !category.isEmpty, category != "全部" else { return items }
+    return items.filter {
+      $0.category.trimmingCharacters(in: .whitespacesAndNewlines) == category
+        || $0.tag.trimmingCharacters(in: .whitespacesAndNewlines) == category
+    }
+  }
+
   // MARK: - maccms 列表拉取
 
   private func fetchAllItems(silent: Bool = false) {
@@ -1117,6 +1215,7 @@ final class TVRepository: ObservableObject {
     let group = DispatchGroup()
     let lock = NSLock()
     var slotResults = [[VodItem]](repeating: [], count: targets.count)
+    var collectedCategories: [VodCategory] = []
 
     // 按站点索引稳定归并 + 去重，生成展示顺序。
     func merged() -> [VodItem] {
@@ -1149,6 +1248,11 @@ final class TVRepository: ObservableObject {
         let parsed = site.isXML
           ? strongSelf.parseItemsXML(data: data, base: site.api)
           : strongSelf.parseItemsJSON(data: data, base: site.api)
+        // 真实分类：与列表同一次 ac=list 响应里解析 class[]，按站点索引归并。
+        let cats = strongSelf.parseCategories(data: data, isXML: site.isXML)
+        lock.lock()
+        collectedCategories.append(contentsOf: cats)
+        lock.unlock()
         guard !parsed.isEmpty else { return }
         strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
         lock.lock()
@@ -1162,6 +1266,12 @@ final class TVRepository: ObservableObject {
     group.notify(queue: .main) { [weak self] in
       guard let strongSelf = self else { return }
       let final = merged()
+      // 真实分类按 name 去重（保序），多源同名分类只保留一个。
+      if !collectedCategories.isEmpty {
+        var seenCat = Set<String>()
+        let unique = collectedCategories.filter { seenCat.insert($0.name).inserted }
+        strongSelf.vodCategories = unique
+      }
       if !final.isEmpty {
         strongSelf.items = final
         strongSelf.persistCache()
@@ -1473,6 +1583,47 @@ private final class XMLDetailParser: NSObject, XMLParserDelegate {
                                        text: value(["vod_play_url", "play_url"]))
       )
       current = [:]
+    }
+    element = ""
+  }
+}
+
+/// XML 分类解析器：从 `<class><id>..</id><name>..</name></class>` 提取真实分类。
+/// 对齐 V2 `_homeXml` 的 classBlock 解析，兼容 `<type_id>/<type_name>` 字段名。
+private final class XMLCategoriesParser: NSObject, XMLParserDelegate {
+  private(set) var categories: [VodCategory] = []
+  private var current: [String: String] = [:]
+  private var element = ""
+  private var inClass = false
+
+  func parse(_ data: Data) -> [VodCategory] {
+    let parser = XMLParser(data: data)
+    parser.delegate = self
+    parser.parse()
+    return categories
+  }
+
+  func parser(_ parser: XMLParser, didStartElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
+    let lower = name.lowercased()
+    element = lower
+    if lower == "class" { current = [:]; inClass = true }
+  }
+
+  func parser(_ parser: XMLParser, foundCharacters string: String) {
+    guard !element.isEmpty else { return }
+    current[element] = (current[element] ?? "") + string
+  }
+
+  func parser(_ parser: XMLParser, didEndElement name: String,
+              namespaceURI: String?, qualifiedName qName: String?) {
+    let lower = name.lowercased()
+    if lower == "class", inClass {
+      let id = (current["type_id"] ?? current["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let label = (current["type_name"] ?? current["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !label.isEmpty { categories.append(VodCategory(id: id, name: label)) }
+      current = [:]
+      inClass = false
     }
     element = ""
   }

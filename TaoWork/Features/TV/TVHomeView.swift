@@ -23,7 +23,8 @@ struct TVHomeView: View {
   @State private var showSearch = false
   @State private var heroIndex = 0
 
-  private let entries = ["剧集", "电影", "综艺"]
+  /// 首页分类用源 `ac=list` 返回的真实分类（对齐 V2），源没给时回退到内容里出现的分类。
+  private var entries: [String] { tv.realCategoryNames }
 
   var body: some View {
     ZStack(alignment: .top) {
@@ -299,7 +300,7 @@ struct TVHomeView: View {
   private var categoryBar: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
-        ForEach(["全部"] + entries + ["直播"], id: \.self) { chip in
+        ForEach(["全部"] + entries, id: \.self) { chip in
           Button {
             withAnimation(.easeInOut(duration: 0.2)) { selectedChip = chip }
           } label: {
@@ -390,10 +391,10 @@ struct TVHomeView: View {
   }
 
   private func chipItems(for entry: String) -> [VodItem] {
-    if selectedChip == "全部" || selectedChip == "直播" { return tv.items(forEntry: entry) }
-    return tv.items(forEntry: entry).filter {
-      $0.category.contains(selectedChip) || $0.tag.contains(selectedChip)
-    }
+    // 真实分类：每个 shelf 就是该分类，selectedChip 命中本分类时展示，其余走分类精确匹配。
+    // 不再用关键词 contains 模糊匹配，避免"喜剧片"被剧集误吞、分类串门。
+    if selectedChip == "全部" || selectedChip == entry { return tv.items(inCategory: entry) }
+    return []
   }
 
   @ViewBuilder

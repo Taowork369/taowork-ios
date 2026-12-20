@@ -172,18 +172,21 @@ struct SourceManageView: View {
     guard !urls.isEmpty else { importOK = false; message = "地址需以 http(s) 开头，一行一个"; return }
     importing = true; message = ""
     let group = DispatchGroup(); let lock = NSLock()
-    var added = 0; var failed = 0
+    var added = 0; var failed = 0; var liveAdded = 0
     for url in urls {
       group.enter()
-      tv.testSource(input: url) { ok, _ in
-        lock.lock(); if ok { added += 1 } else { failed += 1 }; lock.unlock()
+      // 对齐 V2：按内容探测类型后入库，动态 m3u（.php/.nzk）不会被误存成点播配置。
+      tv.classifyAndAdd(name: Self.displayName(for: url), input: url) { ok, isLive, _ in
+        lock.lock()
+        if ok { added += 1; if isLive { liveAdded += 1 } } else { failed += 1 }
+        lock.unlock()
         group.leave()
       }
     }
     group.notify(queue: .main) {
-      for url in urls { tv.addSource(name: Self.displayName(for: url), input: url) }
       importing = false; importOK = added > 0
-      message = "成功 \(added) 个\(failed > 0 ? " · 待验证 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
+      let liveNote = liveAdded > 0 ? " · 直播 \(liveAdded)" : ""
+      message = "成功 \(added) 个\(liveNote)\(failed > 0 ? " · 待验证 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
       if added > 0 { urlText = ""; tv.reloadAll() }
     }
   }
