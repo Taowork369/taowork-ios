@@ -135,6 +135,10 @@ final class ImageCache {
   /// 按 URL 合并，关键：尺寸不同不代表要下载两次。
   private var inFlight: [String: CoverDataTask] = [:]
   private var diskIndex: Set<String>?
+  /// 预热治理：单飞队列 + 已处理 URL 集合，避免同一 URL 反复预热 / 多个 detached Task 风暴。
+  private var prefetchQueue: [String] = []
+  private var prefetchedURLs: Set<String> = []
+  private var prefetchRunning = false
 
   init() {
     memory.totalCostLimit = 180 * 1024 * 1024
@@ -184,7 +188,7 @@ final class ImageCache {
     priority: CoverPriority
   ) async -> UIImage? {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
-    let preferHighRes = maxPixel >= 900
+    let preferHighRes = maxPixel >= 1100
     guard let data = await byteData(key: key, priority: priority, preferHighRes: preferHighRes) else { return nil }
     guard let image = Self.downsample(data: data, maxPixel: maxPixel) else { return nil }
     set(image, key: key, maxPixel: maxPixel)
@@ -227,23 +231,44 @@ final class ImageCache {
     return data
   }
 
-  /// 后台预热：前 12 张直接解码（首屏秒开），其余只把字节落盘，滚动到时无需网络。
+  /// 后台预热：单飞队列，已处理 URL 直接跳过；单批最多 36 张，maxPixel 由调用方给定。
+  /// 不再每次 items.count 变化就新开 Task.detached（此前造成 96 张 × 多次的预热风暴）。
   func prefetch(urls: [String], maxPixel: CGFloat = 620) {
     let keys = Array(urls.compactMap { url in
       let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
       return trimmed.hasPrefix("http") ? trimmed : nil
-    }.prefix(72))
+    }.prefix(36))
     guard !keys.isEmpty else { return }
+    let shouldStart = stateQueue.sync { () -> Bool in
+      for key in keys where !prefetchedURLs.contains(key) {
+        prefetchedURLs.insert(key)
+        prefetchQueue.append(key)
+      }
+      if prefetchRunning { return false }
+      prefetchRunning = true
+      return true
+    }
+    guard shouldStart else { return }
+
     Task.detached(priority: .background) { [weak self] in
-      guard let self = self else { return }
-      for (index, key) in keys.enumerated() {
-        if Task.isCancelled { return }
-        if index < 12 {
-          if self.get(key, maxPixel: maxPixel) == nil {
-            _ = await self.loadAsync(key: key, maxPixel: maxPixel, priority: .prefetch)
+      guard let self else { return }
+      while true {
+        let batch: [String] = self.stateQueue.sync {
+          let taken = Array(self.prefetchQueue.prefix(36))
+          if !taken.isEmpty { self.prefetchQueue.removeFirst(taken.count) }
+          if self.prefetchQueue.isEmpty { self.prefetchRunning = false }
+          return taken
+        }
+        if batch.isEmpty { break }
+        for (index, key) in batch.enumerated() {
+          if Task.isCancelled { break }
+          if index < 8 {
+            if self.get(key, maxPixel: maxPixel) == nil {
+              _ = await self.loadAsync(key: key, maxPixel: maxPixel, priority: .prefetch)
+            }
+          } else if self.rawMemory.object(forKey: key as NSString) == nil {
+            _ = await self.byteData(key: key, priority: .prefetch, preferHighRes: maxPixel >= 1100)
           }
-        } else if self.rawMemory.object(forKey: key as NSString) == nil {
-          _ = await self.byteData(key: key, priority: .prefetch, preferHighRes: maxPixel >= 900)
         }
       }
     }
@@ -256,6 +281,10 @@ final class ImageCache {
       return all
     }
     tasks.forEach { $0.task.cancel() }
+    stateQueue.sync {
+      prefetchedURLs.removeAll()
+      prefetchQueue.removeAll()
+    }
     memory.removeAllObjects()
     rawMemory.removeAllObjects()
     urlCache.removeAllCachedResponses()
