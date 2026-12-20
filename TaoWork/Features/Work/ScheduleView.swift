@@ -298,7 +298,7 @@ struct ScheduleView: View {
   }
 
   private func quickChip(_ title: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) label: {
+    Button(action: action) {
       Text(title).font(.system(size: 12, weight: .semibold))
         .foregroundStyle(theme.accent)
         .padding(.horizontal, 10).frame(height: 28)
@@ -417,7 +417,7 @@ struct ScheduleView: View {
   }
 
   private func timeChip(_ title: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) label: {
+    Button(action: action) {
       HStack(spacing: 6) {
         Image(systemName: "clock")
         Text(title).font(.system(size: 14, weight: .medium))
@@ -429,7 +429,7 @@ struct ScheduleView: View {
   }
 
   private func primaryButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) label: {
+    Button(action: action) {
       HStack(spacing: 6) {
         Image(systemName: icon)
         Text(title).font(.system(size: 15, weight: .semibold))
@@ -440,7 +440,7 @@ struct ScheduleView: View {
   }
 
   private func secondaryButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) label: {
+    Button(action: action) {
       HStack(spacing: 6) {
         Image(systemName: icon)
         Text(title).font(.system(size: 14, weight: .medium))
