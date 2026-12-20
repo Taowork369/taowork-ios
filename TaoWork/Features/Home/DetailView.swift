@@ -71,6 +71,8 @@ struct DetailView: View {
       topBar
     }
     .navigationBarHidden(true)
+    // 二级页必须隐藏悬浮 chrome，否则 mini player + Dock 会浮在剧集列表上造成遮挡。
+    .hidesFloatingChrome()
     .onAppear {
       favorite = isFavorite(item.id)
       load()

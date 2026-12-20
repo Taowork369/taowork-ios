@@ -25,11 +25,18 @@ struct TaoWorkApp: App {
 struct RootView: View {
   @EnvironmentObject var theme: AppTheme
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     ContentView()
       .onAppear { theme.applyAppearance() }
       .onChange(of: theme.mode) { _ in theme.applyAppearance() }
+      // 跟随系统时，系统外观切换要实时刷新 isDark（进而刷新 Dock 玻璃材质）。
+      // 只在 .system 模式响应：手动浅/深模式下 colorScheme 变化是 override 的结果，
+      // 再写回会造成反馈环，所以这里显式过滤，避免旧版"不受控制自动切换"的问题。
+      .onChange(of: colorScheme) { _ in
+        if theme.mode == .system { theme.applyAppearance() }
+      }
       .onChange(of: scenePhase) { phase in
         if phase == .active { theme.applyAppearance() }
       }

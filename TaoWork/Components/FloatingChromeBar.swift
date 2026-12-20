@@ -88,6 +88,7 @@ final class FloatingChromeView: UIView {
 
   private let miniRow = UIView()
   private let coverBox = UIView()
+  private let coverGradient = CAGradientLayer()
   private let coverNote = UIImageView()
   private let titleLabel = UILabel()
   private let subLabel = UILabel()
@@ -133,24 +134,7 @@ final class FloatingChromeView: UIView {
 
     // 玻璃背板：iOS 26 用容器玻璃，低版本（或 Reduce Transparency）用 systemMaterial + 烟色底。
     // 数值取自 MarcoMovie `AdaptiveGlassView`：obsidian smoked tint rgba(0.05,0.06,0.09,0.44)。
-    if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-      let effect = UIGlassContainerEffect()
-      effect.spacing = Self.glassSpacing
-      containerEffect = effect
-      backdrop.effect = effect
-      let tint = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.44)
-      let miniGlass = UIGlassEffect(style: .clear)
-      miniGlass.tintColor = tint
-      let dockGlass = UIGlassEffect(style: .clear)
-      dockGlass.tintColor = tint
-      miniSurface.effect = miniGlass
-      dockSurface.effect = dockGlass
-      backdrop.contentView.addSubview(miniSurface)
-      backdrop.contentView.addSubview(dockSurface)
-    } else {
-      backdrop.effect = UIBlurEffect(style: .systemMaterial)
-      backdrop.contentView.addSubview(smokedFill)
-    }
+    applyMaterial()
     backdrop.layer.cornerCurve = .continuous
     backdrop.layer.masksToBounds = true
     backdrop.layer.borderWidth = 0.5
@@ -160,16 +144,11 @@ final class FloatingChromeView: UIView {
     coverBox.layer.cornerCurve = .continuous
     coverBox.layer.cornerRadius = 8
     coverBox.layer.masksToBounds = true
-    let gradient = CAGradientLayer()
-    gradient.colors = isDark
-      ? [UIColor(red: 0.36, green: 0.28, blue: 0.52, alpha: 1).cgColor,
-         UIColor(red: 0.20, green: 0.34, blue: 0.48, alpha: 1).cgColor]
-      : [UIColor(red: 0.62, green: 0.55, blue: 0.78, alpha: 1).cgColor,
-         UIColor(red: 0.40, green: 0.58, blue: 0.70, alpha: 1).cgColor]
-    gradient.startPoint = CGPoint(x: 0, y: 0)
-    gradient.endPoint = CGPoint(x: 1, y: 1)
-    gradient.frame = CGRect(x: 0, y: 0, width: 38, height: 38)
-    coverBox.layer.insertSublayer(gradient, at: 0)
+    coverGradient.startPoint = CGPoint(x: 0, y: 0)
+    coverGradient.endPoint = CGPoint(x: 1, y: 1)
+    coverGradient.frame = CGRect(x: 0, y: 0, width: 38, height: 38)
+    coverBox.layer.insertSublayer(coverGradient, at: 0)
+    applyCoverGradient()
     coverNote.image = UIImage(systemName: "music.note")
     coverNote.tintColor = .white
     coverNote.contentMode = .center
@@ -217,6 +196,41 @@ final class FloatingChromeView: UIView {
     backdrop.contentView.addSubview(miniRow)
     backdrop.contentView.addSubview(dockRow)
     applyTheme()
+  }
+
+  /// 构建或重建玻璃材质。build 与日夜切换都走这里，保证深浅色一致。
+  /// 借鉴 MarcoMovie `AdaptiveGlassView`：iOS 26 用 UIGlassEffect，深浅色不同 tint；
+  /// iOS 15–25 用 systemMaterial + 烟色底，颜色由 `applyGeometry` 按 isDark 每帧写入。
+  private func applyMaterial() {
+    let reduce = UIAccessibility.isReduceTransparencyEnabled
+    if #available(iOS 26.0, *), !reduce {
+      // 日间用浅色烟色、夜间用黑曜石烟色，二者都保持玻璃通透。
+      let tint: UIColor = isDark
+        ? UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.44)
+        : UIColor.white.withAlphaComponent(0.30)
+      if containerEffect == nil {
+        let effect = UIGlassContainerEffect()
+        effect.spacing = Self.glassSpacing
+        containerEffect = effect
+        backdrop.effect = effect
+      }
+      let miniGlass = UIGlassEffect(style: .clear)
+      miniGlass.tintColor = tint
+      let dockGlass = UIGlassEffect(style: .clear)
+      dockGlass.tintColor = tint
+      miniSurface.effect = miniGlass
+      dockSurface.effect = dockGlass
+      if miniSurface.superview == nil { backdrop.contentView.addSubview(miniSurface) }
+      if dockSurface.superview == nil { backdrop.contentView.addSubview(dockSurface) }
+      smokedFill.removeFromSuperview()
+    } else {
+      // 降级：单块 systemMaterial + 烟色底。深浅色由 applyGeometry 写入 smokedFill。
+      containerEffect = nil
+      backdrop.effect = UIBlurEffect(style: .systemMaterial)
+      miniSurface.removeFromSuperview()
+      dockSurface.removeFromSuperview()
+      if smokedFill.superview == nil { backdrop.contentView.addSubview(smokedFill) }
+    }
   }
 
   // MARK: - 通知：滚动跟手 / spring 落位 / 二级页隐藏
@@ -399,7 +413,19 @@ final class FloatingChromeView: UIView {
       : UIColor.black.withAlphaComponent(0.075)
   }
 
+  private func applyCoverGradient() {
+    coverGradient.colors = isDark
+      ? [UIColor(red: 0.36, green: 0.28, blue: 0.52, alpha: 1).cgColor,
+         UIColor(red: 0.20, green: 0.34, blue: 0.48, alpha: 1).cgColor]
+      : [UIColor(red: 0.62, green: 0.55, blue: 0.78, alpha: 1).cgColor,
+         UIColor(red: 0.40, green: 0.58, blue: 0.70, alpha: 1).cgColor]
+  }
+
   private func applyTheme() {
+    // 日夜切换：材质（iOS 26 玻璃 tint / 低版本烟色底）、封面渐变、按钮与图标色都要重算。
+    applyMaterial()
+    applyCoverGradient()
+    nextButton.tintColor = isDark ? .white : UIColor(white: 0.2, alpha: 1)
     for item in itemViews { item.applySelected(item.isSelected, isDark: isDark, collapse: collapse) }
     applyGeometry()
   }
