@@ -61,7 +61,7 @@ jobs:
           cp /tmp/taowork_ios_custom/ios/Runner/PrivacyInfo.xcprivacy ios/Runner/
           cp -R /tmp/taowork_ios_custom/ios/Scripts ios/
           # Xcode 27 要求 deployment target >= 15.0；pin Podfile 平台版本。
-          ruby -e '\''p="ios/Podfile";s=File.read(p);s=s.sub(/^#?\s*platform :ios, \x27[\d.]+\x27/,"platform :ios, \x2715.0\x27");s+="\npost_install do |i|\n  i.pods_project.targets.each{|t| t.build_configurations.each{|c| c.build_settings[\x27IPHONEOS_DEPLOYMENT_TARGET\x27]=\x2715.0\x27}}\nend\n" unless s.include?("post_install");File.write(p,s);puts "Podfile pinned iOS 15.0"'\''
+          ruby ios/Scripts/pin_podfile.rb
 
       - name: Apply custom app icon
         run: |
