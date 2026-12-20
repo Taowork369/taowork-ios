@@ -1,0 +1,452 @@
+import SwiftUI
+
+/// 完整 TV 板块 — 1:1 复刻 MarcoMovie iOS 的沉浸式影院首页。
+///
+/// 关键规范（取自 MarcoMovie `HomeViewController.swift` / `VideoDetailViewController.swift`）：
+/// - 全屏 hero：全 Bleed y=0，iPhone 竖屏高度 = 屏高 ×0.76（820+ 屏钳制 630–710）。
+/// - 顶部浮动玻璃胶囊 header（Floating Header Glass Pill），搜索 / 片源 / 分类。
+/// - hero 底部 smoothstep 渐隐（跨度约 280pt）融入内容层，无分割线。
+/// - 分类 chip 横滑 + 继续观看横卡 + 2:3 固定比例海报墙（多 archetype shelf）。
+/// - 点海报进全屏海报详情页 `DetailView`。
+///
+/// 数据全部接 TVRepository（真实 maccms 源），不内置任何内容。
+struct TVHomeView: View {
+  @EnvironmentObject var theme: AppTheme
+  @ObservedObject private var tv = TVRepository.shared
+  @ObservedObject private var history = WatchHistory.shared
+
+  @State private var selectedChip = "全部"
+  @State private var showSources = false
+  @State private var showSearch = false
+  @State private var heroIndex = 0
+
+  private let entries = ["剧集", "电影", "综艺"]
+
+  var body: some View {
+    ZStack(alignment: .top) {
+      // Layer 0：全屏内容底色
+      theme.canvas.ignoresSafeArea()
+
+      ScrollView(.vertical, showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 0) {
+          heroStage
+          categoryBar
+          if !history.entries.isEmpty { continueShelf }
+          if tv.state == .loaded {
+            ForEach(entries, id: \.self) { entry in
+              posterShelf(entry)
+            }
+            liveEntry
+          } else {
+            stateView
+          }
+          footerNote
+        }
+        .padding(.bottom, 40)
+      }
+      .ignoresSafeArea(edges: .top)
+
+      // 浮动玻璃胶囊 header
+      floatingHeader
+    }
+    .navigationBarHidden(true)
+    .onAppear { tv.loadIfNeeded() }
+    .sheet(isPresented: $showSources) { SourceManageView() }
+    .hidesFloatingChrome()
+  }
+
+  // MARK: - 全屏 Hero（y=0，×0.76 屏高，底部渐隐）
+  private var heroStage: some View {
+    Group {
+      let featured = heroItems
+      if featured.isEmpty {
+        heroPlaceholder
+      } else {
+        TabView(selection: $heroIndex) {
+          ForEach(featured.indices, id: \.self) { index in
+            NavigationLink(destination: DetailView(item: featured[index])) {
+              heroSlide(featured[index])
+            }
+            .buttonStyle(.plain)
+            .tag(index)
+          }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(height: heroHeight)
+        .overlay(alignment: .bottom) { heroDots(featured.count) }
+      }
+    }
+    .frame(height: heroHeight)
+  }
+
+  private var heroItems: [VodItem] {
+    // 取真实条目做焦点轮播：优先有海报的，最多 5 张，避免无限轮播拖慢首屏。
+    let pool = tv.items.filter { !$0.pic.isEmpty }
+    return Array(pool.prefix(5))
+  }
+
+  private var heroHeight: CGFloat {
+    let h = UIScreen.main.bounds.height
+    let target = floor(h * 0.76)
+    return h >= 820 ? min(max(target, 630), 710) : target
+  }
+
+  @ViewBuilder
+  private func heroSlide(_ item: VodItem) -> some View {
+    ZStack(alignment: .bottomLeading) {
+      CoverImage(urlString: item.pic, cornerRadius: 0)
+        .frame(width: UIScreen.main.bounds.width, height: heroHeight)
+        .clipped()
+
+      // 顶部压暗，保证浮动胶囊文字可读
+      LinearGradient(
+        colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)],
+        startPoint: .top, endPoint: .center
+      )
+      .frame(height: heroHeight * 0.4)
+      .frame(maxHeight: .infinity, alignment: .top)
+      .allowsHitTesting(false)
+
+      // 底部 smoothstep 渐隐：海报 → 内容底色，零分割线
+      LinearGradient(
+        stops: [
+          .init(color: theme.canvas.opacity(0), location: 0.0),
+          .init(color: theme.canvas.opacity(0.35), location: 0.45),
+          .init(color: theme.canvas.opacity(0.92), location: 0.82),
+          .init(color: theme.canvas, location: 1.0),
+        ],
+        startPoint: .top, endPoint: .bottom
+      )
+      .frame(height: 280)
+      .frame(maxHeight: .infinity, alignment: .bottom)
+      .allowsHitTesting(false)
+
+      VStack(alignment: .leading, spacing: 10) {
+        if !item.remarks.isEmpty {
+          Text(item.remarks)
+            .font(AppFont.micro())
+            .foregroundStyle(.white.opacity(0.82))
+        }
+        Text(item.name)
+          .font(.system(size: 30, weight: .bold, design: .rounded))
+          .foregroundStyle(.white)
+          .lineLimit(2)
+        HStack(spacing: 12) {
+          if !item.year.isEmpty {
+            Label(item.year, systemImage: "calendar").font(AppFont.micro())
+          }
+          if !item.area.isEmpty {
+            Label(item.area, systemImage: "globe").font(AppFont.micro())
+          }
+          if !item.category.isEmpty {
+            Label(item.category, systemImage: "film").font(AppFont.micro())
+          }
+        }
+        .foregroundStyle(.white.opacity(0.75))
+
+        HStack(spacing: 8) {
+          Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
+          Text("立即播放").font(AppFont.callout(.semibold))
+        }
+        .foregroundStyle(.black)
+        .padding(.horizontal, 20).frame(height: 42)
+        .background(Capsule().fill(.white))
+        .padding(.top, 4)
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .padding(.bottom, 34)
+    }
+    .frame(width: UIScreen.main.bounds.width, height: heroHeight)
+    .clipped()
+  }
+
+  private func heroDots(_ count: Int) -> some View {
+    HStack(spacing: 6) {
+      ForEach(0..<count, id: \.self) { i in
+        Capsule()
+          .fill(i == heroIndex ? Color.white : Color.white.opacity(0.4))
+          .frame(width: i == heroIndex ? 18 : 6, height: 5)
+          .animation(.easeInOut(duration: 0.25), value: heroIndex)
+      }
+    }
+    .padding(.bottom, 20)
+  }
+
+  private var heroPlaceholder: some View {
+    ZStack {
+      LinearGradient(
+        colors: theme.aurora.map { $0.opacity(0.5) },
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+      VStack(spacing: 14) {
+        Image(systemName: "film.stack")
+          .font(.system(size: 44, weight: .light))
+          .foregroundStyle(.white.opacity(0.9))
+        Text("影院")
+          .font(.system(size: 30, weight: .bold, design: .rounded))
+          .foregroundStyle(.white)
+        Text("导入片源后，这里会显示为你精选的影片")
+          .font(AppFont.callout())
+          .foregroundStyle(.white.opacity(0.72))
+        Button { showSources = true } label: {
+          Text("去配置片源")
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 20).frame(height: 40)
+            .background(Capsule().fill(.white))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
+      }
+      .multilineTextAlignment(.center)
+      .padding(.horizontal, 32)
+      .padding(.bottom, 40)
+    }
+    .frame(height: heroHeight)
+  }
+
+  // MARK: - 浮动玻璃胶囊 Header（对齐 MarcoMovie Floating Header Glass Pill）
+  private var floatingHeader: some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 15, weight: .semibold))
+        Text("搜索影片").font(AppFont.callout(.medium))
+      }
+      .foregroundStyle(.white)
+      .padding(.horizontal, 14).frame(height: 38)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      .onTapGesture { showSearch = true }
+
+      Spacer(minLength: 4)
+
+      // 片源胶囊
+      HStack(spacing: 6) {
+        Image(systemName: "server.rack")
+          .font(.system(size: 14, weight: .semibold))
+        Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
+          .font(AppFont.callout(.semibold))
+          .lineLimit(1)
+      }
+      .foregroundStyle(.white)
+      .padding(.horizontal, 14).frame(height: 38)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      .onTapGesture { showSources = true }
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, max(10, topSafeInset))
+  }
+
+  private var topSafeInset: CGFloat {
+    (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+      .windows.first?.safeAreaInsets.top ?? 44
+  }
+
+  // MARK: - 分类 chip 横滑
+  private var categoryBar: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(["全部"] + entries + ["直播"], id: \.self) { chip in
+          Button {
+            withAnimation(.easeInOut(duration: 0.2)) { selectedChip = chip }
+          } label: {
+            Text(chip)
+              .font(AppFont.callout(.semibold))
+              .foregroundStyle(selectedChip == chip ? theme.primaryText : theme.secondaryText)
+              .padding(.horizontal, 16).frame(height: 34)
+              .background(
+                Capsule().fill(selectedChip == chip ? theme.accent.opacity(0.16) : theme.secondaryFill)
+              )
+              .overlay(
+                Capsule().stroke(selectedChip == chip ? theme.accent.opacity(0.5) : Color.clear, lineWidth: 0.5)
+              )
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+    }
+    .padding(.top, 12)
+    .padding(.bottom, 4)
+  }
+
+  // MARK: - 继续观看（MarcoMovie Continue Watching 横卡）
+  private var continueShelf: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      sectionTitle("继续观看")
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 12) {
+          ForEach(history.entries.prefix(12), id: \.id) { entry in
+            NavigationLink(destination: DetailView(item: entry.toVodItem())) {
+              VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .bottomLeading) {
+                  CoverImage(urlString: entry.pic, cornerRadius: 10)
+                    .frame(width: 190, height: 108)
+                  // 进度条
+                  Rectangle()
+                    .fill(theme.accent)
+                    .frame(width: 190 * progress(for: entry.id), height: 3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(entry.name)
+                  .font(AppFont.callout(.medium))
+                  .foregroundStyle(theme.primaryText)
+                  .lineLimit(1)
+              }
+              .frame(width: 190, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+      }
+    }
+    .padding(.top, 14)
+  }
+
+  private func progress(for id: String) -> CGFloat {
+    let p = Store.shared.double("playback.\(id).position") ?? 0
+    let d = Store.shared.double("playback.\(id).duration") ?? 0
+    guard d > 0 else { return 0 }
+    return CGFloat(min(max(p / d, 0), 1))
+  }
+
+  // MARK: - 海报墙 shelf（按 chip 过滤，2:3 固定比例）
+  private func posterShelf(_ entry: String) -> some View {
+    let pool = chipItems(for: entry)
+    return Group {
+      if !pool.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle(entry, count: pool.count)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+              ForEach(pool.prefix(24), id: \.id) { item in
+                NavigationLink(destination: DetailView(item: item)) {
+                  posterCard(item)
+                }
+                .buttonStyle(PressableCard())
+              }
+            }
+            .padding(.horizontal, DesignToken.Layout.contentInset)
+          }
+        }
+        .padding(.top, 18)
+      }
+    }
+  }
+
+  private func chipItems(for entry: String) -> [VodItem] {
+    if selectedChip == "全部" || selectedChip == "直播" { return tv.items(forEntry: entry) }
+    return tv.items(forEntry: entry).filter {
+      $0.category.contains(selectedChip) || $0.tag.contains(selectedChip)
+    }
+  }
+
+  @ViewBuilder
+  private func posterCard(_ item: VodItem) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ZStack(alignment: .topTrailing) {
+        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
+          .frame(width: 116, height: 174)
+          .clipped()
+          .cornerRadius(DesignToken.Radius.standard)
+        if !item.remarks.isEmpty {
+          Text(item.remarks)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Color.black.opacity(0.6), in: Capsule())
+            .padding(5)
+            .lineLimit(1)
+        }
+      }
+      Text(item.name)
+        .font(AppFont.callout(.medium))
+        .foregroundStyle(theme.primaryText)
+        .lineLimit(1)
+      if !item.year.isEmpty {
+        Text(item.year)
+          .font(.system(size: 10))
+          .foregroundStyle(theme.tertiaryText)
+      }
+    }
+    .frame(width: 116, alignment: .leading)
+  }
+
+  // MARK: - 直播入口
+  private var liveEntry: some View {
+    NavigationLink(destination: LiveView()) {
+      HStack(spacing: 14) {
+        Image(systemName: "bolt.fill")
+          .font(.system(size: 22, weight: .semibold))
+          .foregroundStyle(.white)
+          .frame(width: 46, height: 46)
+          .background(Capsule().fill(Color(red: 0.62, green: 0.62, blue: 0.65)))
+        VStack(alignment: .leading, spacing: 3) {
+          Text("直播频道").font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+          Text("导入 m3u / txt 直播源后即可观看").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(theme.tertiaryText)
+      }
+      .padding(14)
+      .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.panel, style: .continuous))
+      .padding(.horizontal, DesignToken.Layout.contentInset)
+    }
+    .buttonStyle(PressableCard())
+    .padding(.top, 20)
+  }
+
+  // MARK: - 状态视图
+  @ViewBuilder
+  private var stateView: some View {
+    switch tv.state {
+    case .loading:
+      HStack(spacing: 10) {
+        ProgressView().tint(theme.secondaryText)
+        Text("正在加载片源…").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
+      }
+      .frame(maxWidth: .infinity, alignment: .center)
+      .padding(.top, 40)
+    case .failed(let msg):
+      VStack(spacing: 12) {
+        Image(systemName: "wifi.exclamationmark").font(.system(size: 30))
+          .foregroundStyle(theme.tertiaryText)
+        Text(msg).font(AppFont.callout()).foregroundStyle(theme.secondaryText)
+          .multilineTextAlignment(.center)
+        Button { tv.reload() } label: {
+          Text("重试").font(AppFont.callout(.semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 20).frame(height: 36)
+            .background(Capsule().fill(theme.accent))
+        }
+        .buttonStyle(.plain)
+      }
+      .frame(maxWidth: .infinity).padding(.top, 40)
+    case .idle:
+      EmptyView()
+    case .loaded:
+      EmptyView()
+    }
+  }
+
+  private func sectionTitle(_ title: String, count: Int? = nil) -> some View {
+    HStack(spacing: 8) {
+      Text(title).font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+      if let count { Text("\(count)").font(AppFont.callout()).foregroundStyle(theme.tertiaryText) }
+      Spacer()
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+  }
+
+  private var footerNote: some View {
+    Text("内容来自你导入的片源 · 上滑查看更多")
+      .font(AppFont.micro())
+      .foregroundStyle(theme.tertiaryText)
+      .frame(maxWidth: .infinity, alignment: .center)
+      .padding(.top, 28)
+  }
+}

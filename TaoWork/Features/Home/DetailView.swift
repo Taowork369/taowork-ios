@@ -137,24 +137,44 @@ struct DetailView: View {
   }
 
   // MARK: - 全屏海报背景（hero）
+  /// 对齐 MarcoMovie `VideoDetailViewController`：海报从 y=0 铺满，高度 = 屏高 ×0.77；
+  /// 底部用 smoothstep 渐隐（跨度约 280pt）融入内容底色，零分割线、不与信息重叠。
   private var heroBackdrop: some View {
     ZStack(alignment: .bottom) {
       CoverImage(urlString: item.pic, cornerRadius: 0, placeholderSymbol: "film")
-        .frame(height: heroHeight)
+        .frame(width: UIScreen.main.bounds.width, height: heroHeight)
+        .clipped()
+
+      // 顶部压暗，保证浮动操作栏文字可读
       LinearGradient(
-        gradient: Gradient(stops: [
-          .init(color: .clear, location: 0.35),
-          .init(color: theme.canvas.opacity(0.55), location: 0.68),
-          .init(color: theme.canvas, location: 1),
-        ]),
+        colors: [Color.black.opacity(0.45), Color.black.opacity(0)],
+        startPoint: .top, endPoint: .center
+      )
+      .frame(height: heroHeight * 0.35)
+      .frame(maxHeight: .infinity, alignment: .top)
+      .allowsHitTesting(false)
+
+      // 底部渐隐：海报 → 内容底色
+      LinearGradient(
+        stops: [
+          .init(color: theme.canvas.opacity(0), location: 0.0),
+          .init(color: theme.canvas.opacity(0.3), location: 0.4),
+          .init(color: theme.canvas.opacity(0.9), location: 0.8),
+          .init(color: theme.canvas, location: 1.0),
+        ],
         startPoint: .top, endPoint: .bottom
       )
-      .frame(height: heroHeight)
+      .frame(height: 280)
+      .frame(maxHeight: .infinity, alignment: .bottom)
+      .allowsHitTesting(false)
     }
-    .frame(height: heroHeight)
+    .frame(width: UIScreen.main.bounds.width, height: heroHeight)
+    .clipped()
   }
 
-  private var heroHeight: CGFloat { 430 }
+  private var heroHeight: CGFloat {
+    round(UIScreen.main.bounds.height * 0.77)
+  }
 
   // MARK: - 标题信息块（叠在海报下方）
   private var infoBlock: some View {
@@ -209,7 +229,8 @@ struct DetailView: View {
       }
     }
     .padding(.horizontal, 20)
-    .padding(.top, -40)
+    // 信息块从海报渐隐区下方自然开始，不再用负偏移压进海报造成重叠。
+    .padding(.top, 8)
   }
 
   private var firstPlayLabel: String {

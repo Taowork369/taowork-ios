@@ -124,41 +124,53 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ② TV 分类 shelf
+  // MARK: - ② TV 板块入口（单一入口 → 完整影院板块）
 
-  private var tvCategories: [(String, String, String, Color)] {
-    [
-      ("剧集", "剧集 · 连续剧", "tv.fill", Color(red: 0.48, green: 0.44, blue: 0.91)),
-      ("电影", "电影 · 院线", "film.fill", Color(red: 0.20, green: 0.72, blue: 0.54)),
-      ("综艺", "综艺 · 真人秀", "sparkles.rectangle.stack.fill", Color(red: 0.29, green: 0.61, blue: 0.91)),
-      ("直播", "直播 · 频道", "bolt.fill", Color(red: 0.62, green: 0.62, blue: 0.65)),
-    ]
-  }
-
+  /// 首页不再平铺剧集/电影/综艺/直播四类卡片，改成一个 TV 板块入口。
+  /// 点击进入 `TVHomeView`：MarcoMovie 风格全屏 hero + 海报墙 + 分类 + 直播的独立板块。
   private var tvCategoryShelf: some View {
-    Shelf(header: "TV") {
-      ForEach(tvCategories, id: \.0) { cat in
-        Group {
-          if cat.0 == "直播" {
-            NavigationLink(destination: LiveView()) {
-              ContentCard(
-                title: cat.0, subtitle: cat.1, symbol: cat.2, tint: cat.3,
-                imageURL: "", badge: nil
-              )
-            }
-          } else {
-            // 用该门类最近热播的真实海报做卡片封面，无海报时 ContentCard 回退图标。
-            NavigationLink(destination: CatalogView(category: cat.0, title: cat.0)) {
-              ContentCard(
-                title: cat.0, subtitle: cat.1, symbol: cat.2, tint: cat.3,
-                imageURL: tv.cover(forEntry: cat.0), badge: nil
-              )
-            }
-          }
+    NavigationLink(destination: TVHomeView()) {
+      ZStack(alignment: .bottomLeading) {
+        // 用真实海报做背景，无海报时回退极光渐变，不留白。
+        if let cover = tv.cover(forEntry: "剧集"), !cover.isEmpty {
+          CoverImage(urlString: cover, cornerRadius: 0)
+            .frame(height: 132)
+            .clipped()
+        } else {
+          LinearGradient(
+            colors: theme.aurora.map { $0.opacity(0.7) },
+            startPoint: .topLeading, endPoint: .bottomTrailing
+          )
+          .frame(height: 132)
         }
-        .buttonStyle(PressableCard())
+        LinearGradient(
+          colors: [Color.black.opacity(0.05), Color.black.opacity(0.72)],
+          startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: 132)
+
+        HStack {
+          VStack(alignment: .leading, spacing: 5) {
+            Text("TV 影院")
+              .font(.system(size: 22, weight: .bold, design: .rounded))
+              .foregroundStyle(.white)
+            Text("剧集 · 电影 · 综艺 · 直播")
+              .font(AppFont.callout(.medium))
+              .foregroundStyle(.white.opacity(0.82))
+          }
+          Spacer()
+          Image(systemName: "chevron.right.circle.fill")
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 18)
       }
+      .frame(height: 132)
+      .cornerRadius(DesignToken.Radius.card)
+      .padding(.horizontal, DesignToken.Layout.contentInset)
     }
+    .buttonStyle(PressableCard())
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
