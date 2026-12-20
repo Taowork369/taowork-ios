@@ -243,19 +243,23 @@ struct CachedConfig: Codable {
   /// v3.1 新增：分开存两类直播来源，兼容旧缓存（缺字段则为空）。
   let embeddedLiveGroups: [LiveGroup]?
   let manualLiveGroups: [LiveGroup]?
+  /// F6：真实分类缓存，冷启动 chips 不跳变；旧缓存缺字段视为空。
+  let vodCategories: [VodCategory]?
 
   enum CodingKeys: String, CodingKey {
-    case sites, liveGroups, parses, sourceName, embeddedLiveGroups, manualLiveGroups
+    case sites, liveGroups, parses, sourceName, embeddedLiveGroups, manualLiveGroups, vodCategories
   }
 
   init(sites: [MaccmsSite], liveGroups: [LiveGroup], parses: [VodParse],
-       sourceName: String, embeddedLiveGroups: [LiveGroup], manualLiveGroups: [LiveGroup]) {
+       sourceName: String, embeddedLiveGroups: [LiveGroup], manualLiveGroups: [LiveGroup],
+       vodCategories: [VodCategory]? = nil) {
     self.sites = sites
     self.liveGroups = liveGroups
     self.parses = parses
     self.sourceName = sourceName
     self.embeddedLiveGroups = embeddedLiveGroups
     self.manualLiveGroups = manualLiveGroups
+    self.vodCategories = vodCategories
   }
 
   init(from decoder: Decoder) throws {
@@ -266,6 +270,7 @@ struct CachedConfig: Codable {
     sourceName = try c.decode(String.self, forKey: .sourceName)
     embeddedLiveGroups = try c.decodeIfPresent([LiveGroup].self, forKey: .embeddedLiveGroups)
     manualLiveGroups = try c.decodeIfPresent([LiveGroup].self, forKey: .manualLiveGroups)
+    vodCategories = try c.decodeIfPresent([VodCategory].self, forKey: .vodCategories)
   }
 }
 
@@ -497,6 +502,7 @@ final class TVRepository: ObservableObject {
       sites = dict.sites
       parses = dict.parses
       sourceName = dict.sourceName
+      if let cats = dict.vodCategories { vodCategories = cats }  // F6 冷启动 chips 不跳变
       if let embedded = dict.embeddedLiveGroups, let manual = dict.manualLiveGroups {
         // 新缓存：分别恢复两类直播来源，秒显且刷新时互不覆盖。
         embeddedLiveGroups = embedded
@@ -537,7 +543,8 @@ final class TVRepository: ObservableObject {
     let config = CachedConfig(sites: sites, liveGroups: liveGroups, parses: parses,
                               sourceName: sourceName,
                               embeddedLiveGroups: embeddedLiveGroups,
-                              manualLiveGroups: manualLiveGroups)
+                              manualLiveGroups: manualLiveGroups,
+                              vodCategories: vodCategories)
     if let data = try? JSONEncoder().encode(config) { defaults.set(data, forKey: configCacheKey) }
     let box = CachedItems(version: itemsCacheVersion, items: items)
     if let data = try? JSONEncoder().encode(box) { defaults.set(data, forKey: itemsCacheKey) }
@@ -1464,10 +1471,82 @@ final class TVRepository: ObservableObject {
     return Array(categories.prefix(12))
   }
 
+  /// 分类名 → type_id（F5 按需加载用）；找不到返回空串。
+  func categoryID(for name: String) -> String {
+    vodCategories.first { $0.name == name }?.id ?? ""
+  }
+
   /// 按真实分类名精确匹配（不再用关键词 contains 模糊猜测，避免"喜剧片"被剧集吞）。
   func items(inCategory category: String) -> [VodItem] {
     guard !category.isEmpty, category != "全部" else { return items }
     return categoryIndex[category] ?? []
+  }
+
+  // F5：分类按需加载（空分类 chip 点开才拉，不阻塞首屏）
+  private var categoryLoading: Set<String> = []
+  private var categoryCallbacks: [String: [(Bool) -> Void]] = [:]
+
+  /// 按需加载某个分类：已有数据直接 done(true)；否则向前 8 个站点请求 ac=list&tid。
+  /// 同 categoryID 的并发请求合并；失败不修改现有 items。
+  func loadCategoryIfNeeded(categoryID: String, categoryName: String, done: @escaping (Bool) -> Void) {
+    if !items(inCategory: categoryName).isEmpty {
+      done(true)
+      return
+    }
+    if categoryLoading.contains(categoryID) {
+      categoryCallbacks[categoryID, default: []].append(done)
+      return
+    }
+    categoryLoading.insert(categoryID)
+    categoryCallbacks[categoryID, default: []].append(done)
+
+    let targets = Array(sites.prefix(8))
+    guard !targets.isEmpty else {
+      finishCategory(categoryID, success: false)
+      return
+    }
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var collected: [VodItem] = []
+    for site in targets {
+      guard let url = endpoint(site: site, params: ["ac": "list", "tid": categoryID, "pg": "1"]) else { continue }
+      group.enter()
+      NetworkClient.shared.fetchText(
+        url.absoluteString,
+        cacheKey: site.api + "|cat|" + categoryID + "|1",
+        ttl: NetworkClient.TTL.list
+      ) { [weak self] text in
+        defer { group.leave() }
+        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        let data = Data(text.utf8)
+        let parsed = site.isXML
+          ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
+          : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
+        lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+      }
+    }
+    group.notify(queue: .main) { [weak self] in
+      guard let strongSelf = self else { return }
+      guard !collected.isEmpty else {
+        strongSelf.finishCategory(categoryID, success: false)
+        return
+      }
+      // 按 itemKey 去重追加到现有 items，保序且不覆盖已有数据。
+      var seen = Set(strongSelf.items.map { strongSelf.itemKey($0) })
+      var merged = strongSelf.items
+      for item in collected where seen.insert(strongSelf.itemKey(item)).inserted {
+        merged.append(item)
+      }
+      strongSelf.assignItems(merged)
+      strongSelf.persistCache()
+      strongSelf.finishCategory(categoryID, success: true)
+    }
+  }
+
+  private func finishCategory(_ categoryID: String, success: Bool) {
+    categoryLoading.remove(categoryID)
+    let callbacks = categoryCallbacks.removeValue(forKey: categoryID) ?? []
+    DispatchQueue.main.async { callbacks.forEach { $0(success) } }
   }
 
   // MARK: - maccms 列表拉取
@@ -1780,30 +1859,56 @@ final class TVRepository: ObservableObject {
   // MARK: - 搜索
 
   /// 跨站点搜索（ac=detail&wd），与 v2 `MaccmsApi.search` 一致。
+  /// F4：单源模式只搜当前源；多源模式搜全部站点，用并发闸门限制在飞请求 ≤8，避免几十路同时发出。
   func search(keyword: String, done: @escaping ([VodItem]) -> Void) {
     let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !q.isEmpty else { done([]); return }
-    let targets = Array(sites.prefix(8))
-    let group = DispatchGroup()
+    // sites 本身就是当前生效源（单源/全部）解析出的站点集合，直接搜全部即可，
+    // 不再用 prefix(8) 截断（F4）。并发由下面的分批 + NetworkClient 全局闸门双重限制。
+    let targets = sites
+    guard !targets.isEmpty else { done([]); return }
+
+    // 分批：每批最多 8 个站点，批量完成后再发下一批，严格限制并发。
+    let batchSize = 8
+    let batches = stride(from: 0, to: targets.count, by: batchSize).map {
+      Array(targets[$0..<min($0 + batchSize, targets.count)])
+    }
     var collected: [VodItem] = []
     let lock = NSLock()
-    for site in targets {
-      guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
-      group.enter()
-      NetworkClient.shared.fetchText(
-        url.absoluteString,
-        cacheKey: site.api + "|search|" + q,
-        ttl: NetworkClient.TTL.search
-      ) { [weak self] text in
-        defer { group.leave() }
-        guard let strongSelf = self, let text, !text.isEmpty else { return }
-        let data = Data(text.utf8)
-        let parsed = site.isXML
-          ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
-          : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
-        lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+    let group = DispatchGroup()
+
+    func runBatch(_ batch: [MaccmsSite], next: @escaping () -> Void) {
+      if batch.isEmpty { next(); return }
+      var localGroup = DispatchGroup()
+      for site in batch {
+        guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
+        localGroup.enter()
+        NetworkClient.shared.fetchText(
+          url.absoluteString,
+          cacheKey: site.api + "|search|" + q,
+          ttl: NetworkClient.TTL.search
+        ) { [weak self] text in
+          defer { localGroup.leave() }
+          guard let strongSelf = self, let text, !text.isEmpty else { return }
+          let data = Data(text.utf8)
+          let parsed = site.isXML
+            ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
+            : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
+          lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+        }
       }
+      localGroup.notify(queue: .global()) { next() }
     }
+
+    func runBatch(at index: Int) {
+      if index >= batches.count {
+        group.leave()
+        return
+      }
+      runBatch(batches[index]) { runBatch(at: index + 1) }
+    }
+    group.enter()
+    runBatch(at: 0)
     group.notify(queue: .main) {
       var seen: Set<String> = []
       done(collected.filter { seen.insert(self.itemKey($0)).inserted })

@@ -19,6 +19,9 @@ struct TVHomeView: View {
   @ObservedObject private var history = WatchHistory.shared
 
   @State private var selectedChip = "全部"
+  /// F5：分类按需加载状态（正在加载 / 加载失败的分类名）。
+  @State private var loadingCategories: Set<String> = []
+  @State private var failedCategories: Set<String> = []
   @State private var showSources = false
   @State private var showSearch = false
   @State private var heroIndex = 0
@@ -442,6 +445,7 @@ struct TVHomeView: View {
   // MARK: - 海报墙 shelf（按 chip 过滤，2:3 固定比例）
   private func posterShelf(_ entry: String) -> some View {
     let pool = chipItems(for: entry)
+    let isActiveEmpty = selectedChip == entry && pool.isEmpty
     return Group {
       if !pool.isEmpty {
         VStack(alignment: .leading, spacing: 12) {
@@ -460,8 +464,58 @@ struct TVHomeView: View {
         }
         .padding(.top, 18)
         .id("shelf-\(entry)")
+      } else if isActiveEmpty {
+        // F5：选中的分类为空时，按需加载 / 显示空态 + 重试，不再整页空白。
+        categoryPlaceholder(entry)
+          .id("shelf-\(entry)")
       }
     }
+    .onAppear {
+      if isActiveEmpty, !loadingCategories.contains(entry), !failedCategories.contains(entry) {
+        loadingCategories.insert(entry)
+        loadCategory(entry)
+      }
+    }
+  }
+
+  private func loadCategory(_ name: String) {
+    let id = tv.categoryID(for: name)
+    guard !id.isEmpty else { return }
+    tv.loadCategoryIfNeeded(categoryID: id, categoryName: name) { ok in
+      DispatchQueue.main.async {
+        loadingCategories.remove(name)
+        if !ok { failedCategories.insert(name) } else { failedCategories.remove(name) }
+      }
+    }
+  }
+
+  private func categoryPlaceholder(_ name: String) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      sectionTitle(name, count: 0)
+      if loadingCategories.contains(name) {
+        HStack(spacing: 8) {
+          ProgressView().tint(theme.brandTint)
+          Text("正在加载分类…").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 20)
+      } else {
+        HStack(spacing: 8) {
+          Text("该分类暂无内容").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
+          Button {
+            failedCategories.remove(name)
+            loadingCategories.insert(name)
+            loadCategory(name)
+          } label: {
+            Text("重试").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
+          }
+          .buttonStyle(.plain)
+        }
+        .padding(.vertical, 20)
+      }
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, 18)
   }
 
   private func chipItems(for entry: String) -> [VodItem] {
