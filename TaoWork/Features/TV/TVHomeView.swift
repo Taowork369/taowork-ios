@@ -252,6 +252,18 @@ struct TVHomeView: View {
   // MARK: - 浮动玻璃胶囊 Header（对齐 MarcoMovie Floating Header Glass Pill）
   private var floatingHeader: some View {
     HStack(spacing: 10) {
+      // 返回 TaoWork 首页：全屏板块必须有一个明确、常驻的出口。
+      Button { router.openTV = false } label: {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(.white)
+          .frame(width: 38, height: 38)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("返回首页")
+
       HStack(spacing: 6) {
         Image(systemName: "magnifyingglass")
           .font(.system(size: 15, weight: .semibold))
