@@ -21,7 +21,7 @@ struct ProfileView: View {
           dataGroup
           aboutGroup
         }
-        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
       }
       // 完全沉浸：内容从状态栏图标区背后开始，文字按 safeArea 内缩。
       .ignoresSafeArea(edges: .top)
@@ -41,7 +41,7 @@ struct ProfileView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.black.opacity(0.82), in: Capsule())
-            .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+            .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
       }

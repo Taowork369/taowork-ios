@@ -6,6 +6,7 @@ import SwiftUI
 /// 美化：统一 Rounded 标题、continuous 圆角、卡片 stagger 进场、单强调色。
 struct SearchView: View {
   @EnvironmentObject var theme: AppTheme
+  @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
 
   @State private var query: String = ""
@@ -51,6 +52,12 @@ struct SearchView: View {
     }
     .navigationViewStyle(.stack)
     .onAppear { tv.loadIfNeeded() }
+    // 小豆 search / find：填入关键词并立即执行跨站搜索。
+    .onReceive(router.$searchToken) { _ in
+      guard router.searchToken > 0 else { return }
+      query = router.searchQuery
+      commitSearch()
+    }
   }
 
   // MARK: - 搜索框
@@ -116,7 +123,7 @@ struct SearchView: View {
       }
       chipSection(title: "热门搜索", terms: hotTerms, removable: false)
     }
-    .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+    .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
   }
 
   private func chipSection(title: String, terms: [String], removable: Bool) -> some View {
@@ -208,7 +215,7 @@ struct SearchView: View {
         .padding(.horizontal, DesignToken.Layout.contentInset)
       }
     }
-    .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+    .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
   }
 
   /// 搜索结果封面必须与 CatalogView.gridCard / TVHomeView.posterCard 完全一致：

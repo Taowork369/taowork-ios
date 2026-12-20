@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// 宿主壳：三页 TabView（首页 / 我的 / 搜索）+ 悬浮玻璃 Dock + 占位 mini player。
-/// 形态切换（Kumone 图1→图2）：
-/// - 展开态：宽 mini player + 三项 Dock（首页/我的/搜索）
-/// - 紧凑态（首页滚动后）：首页图标 + 紧凑播放条 + 搜索图标，其余 tab 收起
+/// 宿主壳：三页 TabView（首页 / 我的 / 搜索）+ 悬浮玻璃 Dock。
+/// mini player 已按要求移除；进入 TV 板块后由 mm Dock 接管，返回首页自动恢复。
+/// - 展开态：三项 Dock（首页/我的/搜索）
+/// - 紧凑态（首页滚动后）：同一玻璃容器收矮，图标与标签比例跟随
 /// 玻璃只在悬浮功能层，内容层实色（HIG `liquid-glass.md › The two layers`）。
 struct ContentView: View {
   @EnvironmentObject var theme: AppTheme
   @EnvironmentObject var chrome: AppChrome
+  @EnvironmentObject var router: XiaoDouRouter
   @State private var selection = 0
 
   private let titles = ["首页", "我的", "搜索"]
@@ -34,9 +35,22 @@ struct ContentView: View {
       .padding(.bottom, 8)
     }
     .background(theme.canvas.ignoresSafeArea())
+    .overlay(alignment: .top) {
+      if !router.toast.isEmpty {
+        Text(router.toast)
+          .font(AppFont.callout(.semibold))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 16).frame(height: 36)
+          .background(Capsule().fill(Color.black.opacity(0.74)))
+          .padding(.top, ScreenMetrics.topSafeInset + 6)
+          .transition(.opacity)
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: .xiaodouNavigate)) { note in
       guard let target = note.userInfo?["target"] as? String else { return }
-      let map: [String: Int] = ["home": 0, "profile": 1, "search": 2, "work": 0, "tv": 0]
+      router.navigate(target)
+      let map: [String: Int] = ["home": 0, "profile": 1, "search": 2, "work": 0, "tv": 0,
+                               "mine": 1, "settings": 1, "cinema": 0, "video": 0]
       if let index = map[target] {
         withAnimation(AppMotion.spring) { selection = index }
       }
@@ -55,12 +69,20 @@ struct ContentView: View {
         } else {
           TVRepository.shared.clearCache()
         }
+        router.notify(scope == "all" ? "已清空全部数据" : "已清除缓存")
+      } else {
+        router.handleApp(action: action, body: note.userInfo?["body"] as? String ?? "{}")
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .xiaodouTVAction)) { note in
       guard let action = note.userInfo?["action"] as? String else { return }
       let body = note.userInfo?["body"] as? String ?? "{}"
       Self.handleTVAction(action, body: body)
+    }
+    .onReceive(router.$targetTab) { index in
+      guard let index else { return }
+      withAnimation(AppMotion.spring) { selection = index }
+      router.targetTab = nil
     }
     .onChange(of: selection) { _ in
       // 切 tab 的形态变化用 spring 过渡，避免生硬跳变。
@@ -107,15 +129,21 @@ struct ContentView: View {
       tv.saveLiveURLs([])
       tv.clearCache()
       tv.reload()
+    case "source/select":
+      if let input = jsonString(body, "input") {
+        tv.setActiveSource(input)
+        XiaoDouRouter.shared.notify("已切换片源")
+      }
+    case "source/use-all":
+      tv.useAllSources()
+      XiaoDouRouter.shared.notify("已切换为全部源")
     case "history/clear":
       WatchHistory.shared.clear()
     case "search", "find", "detail", "episode", "play", "navigate", "ui",
          "favorite", "live/search":
-      // 需要页面上下文的动作：转发给独立通知，避免与本方法监听的 .xiaodouTVAction 递归。
-      NotificationCenter.default.post(
-        name: .xiaodouTVUIAction, object: nil,
-        userInfo: ["action": action, "body": body]
-      )
+      // 需要 UI 上下文的动作交给总路由：过去这里转发到一个无人监听的通知，
+      // 导致接口返回成功但软件没有任何反应（小豆"控制不了"的根因）。
+      XiaoDouRouter.shared.handleTV(action: action, body: body)
     default:
       break
     }

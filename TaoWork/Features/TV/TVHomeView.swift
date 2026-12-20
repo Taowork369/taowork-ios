@@ -12,6 +12,9 @@ import SwiftUI
 /// 数据全部接 TVRepository（真实 maccms 源），不内置任何内容。
 struct TVHomeView: View {
   @EnvironmentObject var theme: AppTheme
+  @EnvironmentObject var chrome: AppChrome
+  @EnvironmentObject var router: XiaoDouRouter
+  @Environment(\.presentationMode) var presentationMode
   @ObservedObject private var tv = TVRepository.shared
   @ObservedObject private var history = WatchHistory.shared
 
@@ -27,37 +30,73 @@ struct TVHomeView: View {
       // Layer 0：全屏内容底色
       theme.canvas.ignoresSafeArea()
 
-      ScrollView(.vertical, showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 0) {
-          heroStage
-          categoryBar
-          if !history.entries.isEmpty { continueShelf }
-          if tv.state == .loaded {
-            ForEach(entries, id: \.self) { entry in
-              posterShelf(entry)
+      ScrollViewReader { proxy in
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(alignment: .leading, spacing: 0) {
+            heroStage.id("tvTop")
+            categoryBar
+            if !history.entries.isEmpty { continueShelf }
+            if tv.state == .loaded {
+              ForEach(entries, id: \.self) { entry in
+                posterShelf(entry)
+              }
+              liveEntry
+            } else {
+              stateView
             }
-            liveEntry
-          } else {
-            stateView
+            footerNote
+
+            // 小豆在 TV 板块内打开详情 / 直达播放。
+            if let request = router.detailRequest, chrome.mmDockActive {
+              NavigationLink(
+                destination: DetailView(item: request.item, autoPlayEpisode: request.episode),
+                isActive: Binding(
+                  get: { router.detailRequest != nil },
+                  set: { if !$0 { router.detailRequest = nil } }
+                )
+              ) { EmptyView() }
+              .frame(width: 0, height: 0)
+              .hidden()
+            }
           }
-          footerNote
+          // 给 mm Dock 留出安全空间，最后一张海报不被遮挡。
+          .padding(.bottom, 104)
         }
-        .padding(.bottom, 40)
+        .ignoresSafeArea(edges: .top)
+        .onReceive(NotificationCenter.default.publisher(for: .xiaodouScrollTop)) { _ in
+          withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
+        }
+        .overlay(alignment: .bottom) {
+          MMDockBar(
+            onHome: {
+              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
+              selectedChip = "全部"
+            },
+            onSearch: { showSearch = true },
+            onExitTV: { presentationMode.wrappedValue.dismiss() }
+          )
+        }
       }
-      .ignoresSafeArea(edges: .top)
 
       // 浮动玻璃胶囊 header
       floatingHeader
     }
     .navigationBarHidden(true)
-    .onAppear { tv.loadIfNeeded() }
+    .onAppear {
+      tv.loadIfNeeded()
+      // 进入 TV = 进入 mm：自有 Dock 让位给 mm Dock。
+      chrome.setMMDock(true)
+    }
+    .onDisappear { chrome.setMMDock(false) }
     // mm 的后台 prefetch：列表一落地就预热首屏后续海报，滚动时不再逐张干等。
     .task(id: tv.items.count) {
-      let urls = Array(tv.items.prefix(24).map { $0.pic })
-      ImageCache.shared.prefetch(urls: urls, maxPixel: 360)
+      // 首屏 3 个 shelf 共 72 张：前 12 张预解码，其余只预热字节。
+      // 按 URL 合并后，卡片渲染不会再各自重复下载同一张封面。
+      let urls = Array(tv.items.prefix(72).map { $0.pic })
+      ImageCache.shared.prefetch(urls: urls, maxPixel: 620)
     }
     .sheet(isPresented: $showSources) { SourceManageView() }
-    .hidesFloatingChrome()
+    .sheet(isPresented: $showSearch) { SearchView() }
   }
 
   // MARK: - 全屏 Hero（y=0，×0.76 屏高，底部渐隐）
@@ -99,7 +138,7 @@ struct TVHomeView: View {
   @ViewBuilder
   private func heroSlide(_ item: VodItem) -> some View {
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 900)
+      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1200, priority: .hero)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 

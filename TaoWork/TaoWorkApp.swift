@@ -6,12 +6,14 @@ struct TaoWorkApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @StateObject private var theme = AppTheme.shared
   @StateObject private var chrome = AppChrome.shared
+  @StateObject private var router = XiaoDouRouter.shared
 
   var body: some Scene {
     WindowGroup {
       RootView()
         .environmentObject(theme)
         .environmentObject(chrome)
+        .environmentObject(router)
         .onAppear { XiaoDouServer.shared.start() }
     }
   }

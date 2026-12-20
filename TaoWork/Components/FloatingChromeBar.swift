@@ -55,15 +55,16 @@ struct FloatingChromeBar: UIViewRepresentable {
 
 final class FloatingChromeView: UIView {
   /// 外层固定高度（SwiftUI 侧 .frame(height:)）。内部玻璃体底部对齐，随 progress 收缩。
-  static let totalHeight: CGFloat = 132
-  private static let expandedSurface: CGFloat = 124
-  private static let compactSurface: CGFloat = 90
-  private static let expandedMini: CGFloat = 52
-  private static let compactMini: CGFloat = 40
+  static let totalHeight: CGFloat = 78
+  private static let expandedSurface: CGFloat = 64
+  private static let compactSurface: CGFloat = 52
+  // mini player 已按要求移除：Dock 独占同一块玻璃容器（mm 竖屏 Dock 为 62pt，这里保持 64pt）。
+  private static let expandedMini: CGFloat = 0
+  private static let compactMini: CGFloat = 0
   private static let expandedDock: CGFloat = 64
-  private static let compactDock: CGFloat = 48
-  private static let expandedGap: CGFloat = 8
-  private static let compactGap: CGFloat = 2
+  private static let compactDock: CGFloat = 52
+  private static let expandedGap: CGFloat = 0
+  private static let compactGap: CGFloat = 0
   private static let glassSpacing: CGFloat = 10
 
   var onSelect: ((Int) -> Void)?
@@ -175,9 +176,7 @@ final class FloatingChromeView: UIView {
     nextButton.accessibilityLabel = "下一首"
 
     [coverBox, titleLabel, subLabel, nextButton, playButton].forEach { miniRow.addSubview($0) }
-    let miniTap = UITapGestureRecognizer(target: self, action: #selector(expandMini))
-    miniTap.cancelsTouchesInView = false
-    miniRow.addGestureRecognizer(miniTap)
+    miniRow.isHidden = true  // 首页 mini player 已删除，视图保留仅为容器几何兼容
 
     // Dock 行
     pill.layer.cornerCurve = .continuous
@@ -364,9 +363,7 @@ final class FloatingChromeView: UIView {
     // iOS 26：间距 10→0，两个玻璃体光学融合；低版本只有一块背板，无需子表面。
     if #available(iOS 26.0, *) {
       (containerEffect as? UIGlassContainerEffect)?.spacing = max(0, Self.glassSpacing * (1 - p))
-      miniSurface.frame = CGRect(x: inset, y: 0, width: w - inset * 2, height: miniH)
-      miniSurface.layer.cornerRadius = miniH / 2
-      miniSurface.layer.cornerCurve = .continuous
+      miniSurface.isHidden = true
       dockSurface.frame = CGRect(x: inset, y: miniH + gap, width: w - inset * 2, height: dockH)
       dockSurface.layer.cornerRadius = dockH / 2
       dockSurface.layer.cornerCurve = .continuous

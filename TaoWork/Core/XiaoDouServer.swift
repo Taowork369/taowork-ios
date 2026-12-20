@@ -9,7 +9,11 @@ final class XiaoDouServer: ObservableObject {
   static let shared = XiaoDouServer()
 
   @Published private(set) var running = false
-  @Published private(set) var port: UInt16 = 8899
+  @Published private(set) var port: UInt16 = UInt16(
+    UserDefaults.standard.integer(forKey: "xiaodou.port") == 0
+      ? 8899
+      : UserDefaults.standard.integer(forKey: "xiaodou.port")
+  )
 
   private var listener: NWListener?
   private let token: String
@@ -37,6 +41,8 @@ final class XiaoDouServer: ObservableObject {
     "POST /api/tv/source/delete",
     "POST /api/tv/source/delete-many",
     "POST /api/tv/source/clear",
+    "POST /api/tv/source/select",
+    "POST /api/tv/source/use-all",
     "POST /api/tv/source/test",
     "POST /api/tv/search",
     "POST /api/tv/find",
@@ -159,8 +165,20 @@ final class XiaoDouServer: ObservableObject {
 
     // —— TV 数据查询（同步返回真实数据）——
     if method == "GET" && path == "/api/tv/sources" {
-      let list = TVRepository.shared.savedSources().map { ["name": $0.name, "input": $0.input] }
-      return Self.json(ok: true, data: ["sources": list])
+      let tv = TVRepository.shared
+      let list = tv.savedSources().map { [
+        "name": $0.name, "input": $0.input,
+        "active": tv.activeSourceInput == $0.input,
+      ] as [String: Any] }
+      let live = tv.savedLiveSources().map { [
+        "name": $0.name, "url": $0.url,
+        "active": tv.activeLiveSourceURL == $0.url,
+      ] as [String: Any] }
+      return Self.json(ok: true, data: [
+        "sources": list, "liveSources": live,
+        "activeSource": tv.activeSourceInput,
+        "activeLiveSource": tv.activeLiveSourceURL,
+      ] as [String: Any])
     }
     if method == "GET" && path == "/api/tv/history" {
       let list = WatchHistory.shared.entries.map { e in
@@ -169,7 +187,11 @@ final class XiaoDouServer: ObservableObject {
       return Self.json(ok: true, data: ["history": list])
     }
     if method == "GET" && path == "/api/tv/favorites" {
-      return Self.json(ok: true, data: ["favorites": [] as [Any]])
+      let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+      let list = TVRepository.shared.items.filter { ids.contains($0.id) }.map { item in
+        ["id": item.id, "name": item.name, "pic": item.pic, "category": item.category] as [String: Any]
+      }
+      return Self.json(ok: true, data: ["favorites": list])
     }
 
     // —— TV 动作（分发给 TV 页 / 仓库）——

@@ -10,8 +10,12 @@ struct DetailView: View {
   @ObservedObject private var tv = TVRepository.shared
 
   let item: VodItem
+  /// 小豆「播放 / 找集」指令直达指定集数；nil 表示不自动播放。
+  var autoPlayEpisode: String? = nil
 
   @State private var detail: VodDetail?
+  /// 详情页接口往往返回比列表页更大 size 的封面，优先用它做全屏背景。
+  @State private var heroPic: String = ""
   @State private var isLoading = true
   @State private var selectedLine = 0
   @State private var playURL: PlayableURL?
@@ -137,7 +141,9 @@ struct DetailView: View {
   /// 底部用 smoothstep 渐隐（跨度约 280pt）融入内容底色，零分割线、不与信息重叠。
   private var heroBackdrop: some View {
     ZStack(alignment: .bottom) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, placeholderSymbol: "film", maxPixel: 900)
+      CoverImage(urlString: heroPic.isEmpty ? item.pic : heroPic,
+                 cornerRadius: 0, placeholderSymbol: "film",
+                 maxPixel: 1600, priority: .hero)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 
@@ -409,7 +415,14 @@ struct DetailView: View {
     isLoading = true
     tv.detail(for: item.id) { result in
       self.detail = result
+      if let pic = result?.pic, !pic.isEmpty { self.heroPic = pic }
       self.isLoading = false
+      // 小豆直达播放：线路落地后自动选集并起播，不再要求用户手动找集。
+      if let requested = self.autoPlayEpisode, !requested.isEmpty,
+         let ep = result?.lines.first?.episodes.first(where: { $0.name == requested })
+                    ?? result?.lines.first?.episodes.first {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.play(episode: ep) }
+      }
     }
   }
 

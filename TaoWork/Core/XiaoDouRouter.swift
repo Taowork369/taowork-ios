@@ -1,0 +1,301 @@
+import Foundation
+import UIKit
+
+/// 小豆控制的总路由。
+///
+/// 修复点：`XiaoDouServer` 过去只把 search/find/play/detail 等 UI 类指令
+/// 转发到一个没有任何监听者的通知，导致「接口返回成功但软件没反应」。
+/// 这里把协议指令落到真实可观察状态：跳转、搜索、打开详情/播放、切 Tab、
+/// 报数填充/复制、工时增删、外观设置，全部有实际执行者。
+struct XiaoDouDetailRequest: Identifiable {
+  let id = UUID()
+  let item: VodItem
+  let episode: String?
+}
+
+final class XiaoDouRouter: ObservableObject {
+  static let shared = XiaoDouRouter()
+
+  // MARK: - 导航 / 页面状态
+
+  @Published var openTV = false
+  @Published var targetTab: Int? = nil
+  @Published var searchQuery = ""
+  @Published var searchToken = 0
+  @Published var detailRequest: XiaoDouDetailRequest?
+  @Published var mmTab = 0
+  @Published var mmTabToken = 0
+  @Published var toast = ""
+
+  /// 让调用方在无 UI 上下文时也能反馈执行结果。
+  @Published var toastToken = 0
+
+  private init() {}
+
+  // MARK: - 指令入口
+
+  /// TV 类 UI 指令（由 ContentView.handleTVAction 转发）。
+  func handleTV(action: String, body: String) {
+    let obj = Self.object(body)
+    switch action {
+    case "search", "find":
+      let keyword = Self.string(obj, "keyword")
+        ?? Self.string(obj, "wd")
+        ?? Self.string(obj, "q")
+        ?? Self.string(obj, "query")
+        ?? ""
+      guard !keyword.isEmpty else { return }
+      search(keyword)
+      notify("已搜索：\(keyword)")
+
+    case "detail", "episode", "play":
+      let item = findItem(obj)
+      guard let item else { notify("没有找到对应影片"); return }
+      let episode = Self.string(obj, "episode")
+        ?? Self.string(obj, "name")
+        ?? Self.string(obj, "title")
+      if action == "detail" {
+        openDetail(item, episode: nil)
+      } else if action == "play" {
+        openDetail(item, episode: episode)
+      } else {
+        openDetail(item, episode: episode)
+      }
+
+    case "navigate":
+      let target = Self.string(obj, "target") ?? ""
+      navigate(target)
+
+    case "ui":
+      let sub = Self.string(obj, "action") ?? Self.string(obj, "type") ?? ""
+      handleUI(sub, body: body)
+
+    case "favorite":
+      guard let item = findItem(obj) else { notify("没有找到对应影片"); return }
+      var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+      if set.contains(item.id) { set.remove(item.id); notify("已取消收藏") }
+      else { set.insert(item.id); notify("已收藏") }
+      Store.shared.setString(set.joined(separator: ","), "tv.favorites")
+
+    case "live/search":
+      let keyword = Self.string(obj, "keyword") ?? Self.string(obj, "q") ?? ""
+      openTV = true
+      mmTab = 1
+      mmTabToken += 1
+      if !keyword.isEmpty { search(keyword) }
+
+    default:
+      break
+    }
+  }
+
+  /// 非 TV 指令：工作、导航、设置、清理。
+  func handleApp(action: String, body: String) {
+    let obj = Self.object(body)
+    switch action {
+    case "report_fill":
+      var values = WorkStore.shared.reportValues
+      if let fields = obj["values"] as? [String: Any] {
+        for (k, v) in fields {
+          values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
+        }
+      } else {
+        for (k, v) in obj where k != "store" {
+          values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
+        }
+      }
+      WorkStore.shared.autosave(values: values, store: Self.string(obj, "store") ?? WorkStore.shared.storeName)
+      targetTab = 0
+      notify("报数已填充")
+
+    case "report_copy":
+      let values = WorkStore.shared.reportValues
+      let store = Self.string(obj, "store") ?? WorkStore.shared.storeName
+      UIPasteboard.general.string = ReportData.quickSummary(store: store, values: values, now: Date())
+      notify("报数摘要已复制")
+
+    case "shift_add", "shift_upsert", "shift_update", "shift_delete", "shift_import":
+      handleShift(action: action, obj: obj)
+
+    case "settings_update":
+      if let modeRaw = Self.int(obj, "mode") ?? Self.int(obj, "appearance"),
+         let mode = AppearanceMode(rawValue: modeRaw) {
+        AppTheme.shared.mode = mode
+        AppTheme.shared.applyAppearance()
+      }
+      if let port = Self.int(obj, "port"), port > 0 {
+        UserDefaults.standard.set(min(max(port, 1), 65535), "xiaodou.port")
+      }
+      notify("设置已更新")
+
+    default:
+      break
+    }
+  }
+
+  // MARK: - 具体行为
+
+  func navigate(_ target: String) {
+    switch target {
+    case "tv", "cinema", "video":
+      openTV = true
+      targetTab = 0
+      notify("已进入 TV 影院")
+    case "home", "work":
+      targetTab = 0
+    case "profile", "mine", "settings":
+      targetTab = 1
+    case "search":
+      targetTab = 2
+    default:
+      break
+    }
+  }
+
+  func search(_ keyword: String) {
+    searchQuery = keyword
+    searchToken += 1
+    targetTab = 2
+  }
+
+  func openDetail(_ item: VodItem, episode: String?) {
+    detailRequest = XiaoDouDetailRequest(item: item, episode: episode)
+  }
+
+  private func handleUI(_ sub: String, body: String) {
+    let obj = Self.object(body)
+    switch sub {
+    case "refresh":
+      TVRepository.shared.reload()
+      notify("片源已刷新")
+    case "scrollToTop", "scroll_top":
+      NotificationCenter.default.post(name: .xiaodouScrollTop, object: nil)
+    case "clearSearchHistory":
+      Store.shared.setJSON([String](), "search_history")
+      notify("搜索历史已清空")
+    case "switchSource":
+      if let input = Self.string(obj, "input") {
+        TVRepository.shared.setActiveSource(input)
+        notify("已切换片源")
+      }
+    case "useAllSources":
+      TVRepository.shared.useAllSources()
+      notify("已切换为全部源")
+    case "mmTab":
+      if let index = Self.int(obj, "index") {
+        mmTab = max(0, min(index, 3))
+        mmTabToken += 1
+      }
+    default:
+      break
+    }
+  }
+
+  private func handleShift(action: String, obj: [String: Any]) {
+    let work = WorkStore.shared
+    switch action {
+    case "shift_delete":
+      if let id = Self.string(obj, "id") { work.removeShift(id) }
+      notify("班次已删除")
+    case "shift_add", "shift_upsert", "shift_update":
+      guard let s = Self.shift(obj) else { notify("班次参数不完整"); return }
+      if action == "shift_update" { work.updateShift(s) }
+      else if action == "shift_upsert" {
+        var updated = s
+        if let matched = work.shifts.first(where: { $0.id == s.id || ($0.name == s.name && $0.date == s.date) }) {
+          updated.id = matched.id
+          work.updateShift(updated)
+        } else {
+          work.addShift(updated)
+        }
+      } else {
+        work.addShift(s)
+      }
+      notify("班次已保存")
+    case "shift_import":
+      let list = (obj["shifts"] as? [[String: Any]])?.compactMap(Self.shift) ?? []
+      guard !list.isEmpty else { notify("没有可导入的班次"); return }
+      let result = work.importShifts(list)
+      notify("导入 \(result.added) 条，合并 \(result.merged) 条")
+    default:
+      break
+    }
+  }
+
+  private func findItem(_ obj: [String: Any]) -> VodItem? {
+    let tv = TVRepository.shared
+    if let id = Self.string(obj, "id"), let hit = tv.items.first(where: { $0.id == id }) { return hit }
+    let keyword = Self.string(obj, "name") ?? Self.string(obj, "title") ?? Self.string(obj, "keyword") ?? ""
+    guard !keyword.isEmpty else { return nil }
+    if let hit = tv.items.first(where: { $0.name == keyword }) { return hit }
+    return tv.items.first { $0.name.localizedCaseInsensitiveContains(keyword) }
+  }
+
+  func notify(_ text: String) {
+    toast = text
+    toastToken += 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      if self?.toast == text { self?.toast = "" }
+    }
+  }
+
+  // MARK: - JSON 解析
+
+  private static func object(_ json: String) -> [String: Any] {
+    guard let data = json.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+    return obj
+  }
+
+  private static func string(_ obj: [String: Any], _ key: String) -> String? {
+    guard let v = obj[key] else { return nil }
+    return v as? String ?? (v as? NSNumber)?.stringValue
+  }
+
+  private static func int(_ obj: [String: Any], _ key: String) -> Int? {
+    guard let v = obj[key] else { return nil }
+    return v as? Int ?? (v as? NSNumber)?.intValue ?? Int(v as? String ?? "")
+  }
+
+  private static func double(_ obj: [String: Any], _ key: String) -> Double? {
+    guard let v = obj[key] else { return nil }
+    return v as? Double ?? (v as? NSNumber)?.doubleValue ?? Double(v as? String ?? "")
+  }
+
+  private static func shift(_ obj: [String: Any]) -> ShiftRecord? {
+    guard let name = string(obj, "name"), !name.isEmpty else { return nil }
+    let date: Date
+    if let ts = double(obj, "date") {
+      date = Date(timeIntervalSince1970: ts)
+    } else if let text = string(obj, "date") {
+      let fmt = DateFormatter()
+      fmt.dateFormat = "yyyy-MM-dd"
+      date = fmt.date(from: text) ?? Date()
+    } else {
+      date = Date()
+    }
+    let start = int(obj, "startMinutes") ?? Self.minutes(string(obj, "start") ?? "09:00")
+    let end = int(obj, "endMinutes") ?? Self.minutes(string(obj, "end") ?? "18:00")
+    let recorded = int(obj, "recordedMinutes") ?? Self.minutes(string(obj, "recorded") ?? "540")
+    return ShiftRecord(
+      id: string(obj, "id") ?? UUID().uuidString,
+      name: name,
+      date: date,
+      startMinutes: start,
+      endMinutes: end,
+      recordedMinutes: recorded,
+      role: string(obj, "role") ?? "",
+      staffId: string(obj, "staffId") ?? ""
+    )
+  }
+
+  private static func minutes(_ text: String) -> Int {
+    let parts = text.split(separator: ":").map(String.init)
+    guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return 0 }
+    return h * 60 + m
+  }
+}
+
+extension Notification.Name {
+  static let xiaodouScrollTop = Notification.Name("xiaodou.scrollTop")
+}

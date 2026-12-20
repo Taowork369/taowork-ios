@@ -23,6 +23,12 @@ final class AppChrome: ObservableObject {
   @Published private(set) var detailDepth: Int = 0
   var chromeHidden: Bool { detailDepth > 0 }
 
+  /// TV 板块使用 mm 同款 Dock 时，隐藏 TaoWork 自己的 Dock。
+  /// 返回首页会 clear，两套 UI 不会同时出现。
+  @Published private(set) var mmDockActive: Bool = false
+  /// mm Dock 自身在详情页也要让位：进出 TV 内二级页时可见性跟随 detailDepth。
+  var mmDockVisible: Bool { mmDockActive && detailDepth == 0 }
+
   /// 兼容旧调用：展开态 = false，紧凑态 = true。
   var dockCompact: Bool {
     get { collapseProgress >= 0.5 }
@@ -76,8 +82,15 @@ final class AppChrome: ObservableObject {
     applyVisibility()
   }
 
+  func setMMDock(_ active: Bool) {
+    guard mmDockActive != active else { return }
+    mmDockActive = active
+    applyVisibility()
+  }
+
   private func applyVisibility() {
-    let value: CGFloat = detailDepth > 0 ? 1 : 0
+    // 自有 Dock：进入 TV（mm Dock 接管）或二级页时平滑隐藏。
+    let value: CGFloat = (detailDepth > 0 || mmDockActive) ? 1 : 0
     chromeVisibility = value
     NotificationCenter.default.post(
       name: .chromeVisibilityDidChange, object: self,

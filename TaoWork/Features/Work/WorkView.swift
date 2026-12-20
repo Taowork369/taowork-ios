@@ -31,7 +31,7 @@ struct WorkView: View {
           }
           .buttonStyle(PressableCard())
         }
-        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
       }
       .background(theme.canvas.ignoresSafeArea())
       .navigationBarHidden(true)

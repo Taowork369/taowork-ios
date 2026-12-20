@@ -3,12 +3,13 @@ import SwiftUI
 /// 首页（万物）。Kumone 首页的完成度：大标题靠左 + 单「工作」tab + 多段横向 shelf。
 /// 美化方向：原生骨架 + 极光内容层——标题用 SF Pro Rounded 做大字标，
 /// 顶部一抹极光氛围光作为签名元素（只在内容层，玻璃只属于悬浮 chrome）。
-/// 四段 shelf：①报数/工时入口卡 ②观看历史 ③TV 分类 ④Music ⑤壁纸。
+/// 三段 shelf：①报数/工时入口卡 ②TV 板块入口 ③Music / 壁纸（观看历史已按要求移除）。
 /// 导航用 iOS 15 兼容的 `NavigationLink(destination:)`，不用 NavigationPath（iOS 16+）。
 struct HomeView: View {
   @EnvironmentObject var theme: AppTheme
+  @EnvironmentObject var chrome: AppChrome
+  @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
-  @ObservedObject private var history = WatchHistory.shared
 
   var body: some View {
     NavigationView {
@@ -17,12 +18,34 @@ struct HomeView: View {
           scrollOffsetReader
           header.appearIn(delay: 0.02)
           entryShelf.appearIn(delay: 0.07)
-          historyShelf.appearIn(delay: 0.11)
-          tvCategoryShelf.appearIn(delay: 0.15)
+          tvCategoryShelf.appearIn(delay: 0.11)
           musicShelf.appearIn(delay: 0.19)
           wallpaperShelf.appearIn(delay: 0.23)
+
+          // 小豆指令的无形入口：进入 TV / 打开影片详情。放在 NavigationView 内才能 push。
+          NavigationLink(
+            destination: TVHomeView(),
+            isActive: Binding(
+              get: { router.openTV },
+              set: { if !$0 { router.openTV = false } }
+            )
+          ) { EmptyView() }
+          .frame(width: 0, height: 0)
+          .hidden()
+
+          if let request = router.detailRequest, !chrome.mmDockActive {
+            NavigationLink(
+              destination: DetailView(item: request.item, autoPlayEpisode: request.episode),
+              isActive: Binding(
+                get: { router.detailRequest != nil },
+                set: { if !$0 { router.detailRequest = nil } }
+              )
+            ) { EmptyView() }
+            .frame(width: 0, height: 0)
+            .hidden()
+          }
         }
-        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: true))
+        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
       }
       // 完全沉浸：内容从物理屏幕顶端 y=0 开始，状态栏图标区显示极光/内容。
       .ignoresSafeArea(edges: .top)
@@ -178,43 +201,7 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ 观看历史（播放后真实记录，置于 TV 板块上方）
-
-  private var historyShelf: some View {
-    Shelf(header: "观看历史") {
-      if history.entries.isEmpty {
-        // 空态：给出明确引导，不留白（HIG feedback.md）。
-        HStack(spacing: 10) {
-          Image(systemName: "clock")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(theme.tertiaryText)
-          Text("观看过的影片会出现在这里")
-            .font(AppFont.callout())
-            .foregroundStyle(theme.secondaryText)
-        }
-        .frame(height: DesignToken.Layout.posterHeight(width: DesignToken.Layout.cardSize))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, DesignToken.Layout.contentInset)
-      } else {
-        ForEach(history.entries, id: \.id) { entry in
-          NavigationLink(destination: DetailView(item: entry.toVodItem())) {
-            ContentCard(
-              title: entry.name,
-              subtitle: entry.remarks.isEmpty ? entry.category : entry.remarks,
-              symbol: "play.rectangle.fill",
-              tint: theme.accent,
-              imageURL: CoverImage.absolute(entry.pic, base: ""),
-              badge: nil
-            )
-          }
-          .buttonStyle(PressableCard())
-        }
-      }
-    }
-    .padding(.bottom, DesignToken.Layout.sectionSpacing)
-  }
-
-  // MARK: - ④ Music 占位 shelf
+  // MARK: - ③ Music 占位 shelf
 
   private var musicCats: [(String, String, Color)] {
     [
