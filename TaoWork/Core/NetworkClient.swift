@@ -23,19 +23,29 @@ final class NetworkClient {
     return URLSession(configuration: config, delegate: SessionDelegate(), delegateQueue: nil)
   }()
 
-  private struct CacheEntry { let value: Data; let at: Date }
+  private struct CacheEntry { let value: Data; let at: Date; let ttl: TimeInterval }
   private var cache: [String: CacheEntry] = [:]
   private let lock = NSLock()
 
-  /// 全局并发闸门：配置 / 直播 / 列表 / 详情 / 聚合共用，最多 8 个在飞。
-  /// 用 OperationQueue 限制等待线程数，避免 50-60 源时 GCD 全局队列被 semaphore.wait 占满
-  /// 导致线程爆炸 / 主界面卡死闪退。
-  private let workerQueue: OperationQueue = {
-    let queue = OperationQueue()
-    queue.name = "com.taowork.network"
-    queue.maxConcurrentOperationCount = 8
-    return queue
-  }()
+  /// 非阻塞双通道调度：只维护在飞计数与等待队列，绝不阻塞任何线程。
+  enum Priority: Hashable {
+    case interactive
+    case background
+  }
+
+  private struct Channel {
+    let maxConcurrent: Int
+    var activeCount = 0
+    var pending: [() -> Void] = []
+  }
+
+  private var channels: [Priority: Channel] = [
+    .interactive: Channel(maxConcurrent: 8),
+    .background: Channel(maxConcurrent: 24)
+  ]
+
+  /// 所有完成回调统一走专用并发队列，避免调用方线程（可能主线程）被同步拖住。
+  private let callbackQueue = DispatchQueue(label: "com.taowork.network.callback", attributes: .concurrent)
 
   /// 同 cacheKey（无 key 时按 url）正在请求的调用方列表：后续调用追加回调，不重复发请求。
   private struct InFlight {
@@ -54,19 +64,50 @@ final class NetworkClient {
 
   private func cached(_ key: String, ttl: TimeInterval) -> Data? {
     lock.lock(); defer { lock.unlock() }
-    guard let e = cache[key], Date().timeIntervalSince(e.at) < ttl else {
+    guard let e = cache[key], Date().timeIntervalSince(e.at) < min(ttl, e.ttl) else {
       cache.removeValue(forKey: key)
       return nil
     }
     return e.value
   }
 
-  private func remember(_ key: String, _ value: Data) {
-    lock.lock(); cache[key] = CacheEntry(value: value, at: Date()); lock.unlock()
+  private func remember(_ key: String, _ value: Data, ttl: TimeInterval) {
+    lock.lock(); cache[key] = CacheEntry(value: value, at: Date(), ttl: ttl); lock.unlock()
+  }
+
+  /// 供导入探测写穿缓存：后续 resolveAllConfigs / loadLiveChannels 直接命中，不再二次下载。
+  func store(_ data: Data, forKey key: String, ttl: TimeInterval) {
+    remember(key, data, ttl: ttl)
   }
 
   func clearCache() {
     lock.lock(); cache.removeAll(); lock.unlock()
+  }
+
+  private func enqueue(_ priority: Priority, _ work: @escaping () -> Void) {
+    lock.lock()
+    guard var channel = channels[priority] else { lock.unlock(); return }
+    if channel.activeCount < channel.maxConcurrent {
+      channel.activeCount += 1
+      channels[priority] = channel
+      lock.unlock()
+      work()
+    } else {
+      channel.pending.append(work)
+      channels[priority] = channel
+      lock.unlock()
+    }
+  }
+
+  private func complete(_ priority: Priority) {
+    lock.lock()
+    guard var channel = channels[priority] else { lock.unlock(); return }
+    channel.activeCount = max(0, channel.activeCount - 1)
+    let next = channel.pending.isEmpty ? nil : channel.pending.removeFirst()
+    if next != nil { channel.activeCount += 1 }
+    channels[priority] = channel
+    lock.unlock()
+    next?()
   }
 
   // MARK: - 公开接口
@@ -76,9 +117,12 @@ final class NetworkClient {
     _ urlString: String,
     cacheKey: String? = nil,
     ttl: TimeInterval = TTL.list,
+    priority: Priority = .background,
+    timeout: TimeInterval = 5,
+    retries: Int = 0,
     done: @escaping (String?) -> Void
   ) {
-    fetchData(urlString, cacheKey: cacheKey, ttl: ttl) { data in
+    fetchData(urlString, cacheKey: cacheKey, ttl: ttl, priority: priority, timeout: timeout, retries: retries) { data in
       guard let data else { done(nil); return }
       done(Self.decode(data))
     }
@@ -86,18 +130,24 @@ final class NetworkClient {
 
   /// 拉取原始 Data（配置 / 直播 / 列表 / 详情 / 聚合统一入口）。
   /// - cacheKey 为空仍参与 in-flight 合并（按 url），但不写 TTL 缓存。
-  /// - 全局最多 8 个在飞；相同 key 的并发调用共享一次网络请求。
+  /// - 双通道非阻塞限流；相同 key 的并发调用共享一次网络请求。
   func fetchData(
     _ urlString: String,
     cacheKey: String? = nil,
     ttl: TimeInterval = TTL.config,
+    priority: Priority = .background,
+    timeout: TimeInterval = 5,
+    retries: Int = 0,
     done: @escaping (Data?) -> Void
   ) {
     if let key = cacheKey, let hit = cached(key, ttl: ttl) {
-      done(hit)
+      DispatchQueue.global(qos: .userInitiated).async { done(hit) }
       return
     }
-    guard let url = URL(string: urlString) else { done(nil); return }
+    guard let url = URL(string: urlString) else {
+      callbackQueue.async { done(nil) }
+      return
+    }
     let flightKey = cacheKey ?? urlString
     var shouldStart = false
     lock.lock()
@@ -111,20 +161,19 @@ final class NetworkClient {
     lock.unlock()
     guard shouldStart else { return }
 
-    workerQueue.addOperation { [weak self] in
+    enqueue(priority) { [weak self] in
       guard let self else { return }
-      // 只在 OperationQueue 的 8 个工作线程上等待，网络回调结束即释放槽位。
-      let finished = DispatchSemaphore(value: 0)
-      self.dataTask(url: url, attempt: 0) { data in
-        if let data, let key = cacheKey { self.remember(key, data) }
-        var callbacks: [(Data?) -> Void] = []
+      self.dataTask(url: url, timeout: timeout, retries: retries) { data in
+        if let data, let key = cacheKey { self.remember(key, data, ttl: ttl) }
+        // 先释放通道并启动下一个等待请求，再分发回调。
+        self.complete(priority)
         self.lock.lock()
-        callbacks = self.inFlight.removeValue(forKey: flightKey)?.callbacks ?? []
+        let callbacks = self.inFlight.removeValue(forKey: flightKey)?.callbacks ?? []
         self.lock.unlock()
-        for callback in callbacks { callback(data) }
-        finished.signal()
+        self.callbackQueue.async {
+          for callback in callbacks { callback(data) }
+        }
       }
-      finished.wait()
     }
   }
 
@@ -170,9 +219,14 @@ final class NetworkClient {
     }
   }
 
-  private func dataTask(url: URL, attempt: Int, done: @escaping (Data?) -> Void) {
+  private func dataTask(
+    url: URL,
+    timeout: TimeInterval,
+    retries: Int,
+    done: @escaping (Data?) -> Void
+  ) {
     var request = URLRequest(url: url)
-    request.timeoutInterval = 8
+    request.timeoutInterval = timeout
     // V2 用 okhttp UA，大量采集站对浏览器 UA 返回拦截页；对齐后兼容性更好。
     request.setValue("okhttp/3.12.13", forHTTPHeaderField: "User-Agent")
     request.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -180,10 +234,10 @@ final class NetworkClient {
       guard let data,
             let http = response as? HTTPURLResponse,
             (200..<400).contains(http.statusCode) else {
-        // 瞬态失败（超时/连接中断）快速重试一次；HTTP 4xx/5xx 是直接失败，不重试。
-        let transient = error != nil && (response == nil)
-        if transient, attempt == 0 {
-          self.dataTask(url: url, attempt: 1, done: done)
+        // 仅瞬态失败（超时 / 连接中断）且调用方允许时才重试。
+        let transient = error != nil && response == nil
+        if transient, retries > 0 {
+          self.dataTask(url: url, timeout: timeout, retries: retries - 1, done: done)
         } else {
           done(nil)
         }
