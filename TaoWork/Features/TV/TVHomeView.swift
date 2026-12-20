@@ -22,6 +22,8 @@ struct TVHomeView: View {
   @State private var showSources = false
   @State private var showSearch = false
   @State private var heroIndex = 0
+  /// Hero 粘性快照：候选池为空但已导入源时不切占位，避免刷新瞬间轮播闪成灰块。
+  @State private var featured: [VodItem] = []
   /// 预热治理：已预热 URL 不重复；items 稳定 1.2s 后才预热新增封面，加载中不预热。
   @State private var prefetchedCovers: Set<String> = []
   @State private var prefetchWork: DispatchWorkItem?
@@ -88,10 +90,17 @@ struct TVHomeView: View {
     .navigationBarHidden(true)
     .onAppear {
       tv.loadIfNeeded()
+      updateFeatured(tv.items)
       // 进入 TV = 进入 mm：自有 Dock 让位给 mm Dock。
       chrome.setMMDock(true)
     }
     .onDisappear { chrome.setMMDock(false) }
+    .onChange(of: tv.items) { newItems in
+      updateFeatured(newItems)
+    }
+    .onChange(of: featured.count) { count in
+      if count > 0 { heroIndex = min(max(heroIndex, 0), count - 1) }
+    }
     // 预热治理：不再 .task(id: items.count) 每次增量都开 96 张预热风暴。
     // items 稳定 1.2s 后只预热「新增且未预热过」的封面，单批最多 36 张，820px 不触发 1200 升级。
     .onChange(of: tv.items) { newItems in
@@ -118,14 +127,14 @@ struct TVHomeView: View {
   // MARK: - 全屏 Hero（y=0，×0.76 屏高，底部渐隐）
   private var heroStage: some View {
     Group {
-      let featured = heroItems
-      if featured.isEmpty {
+      let slides = heroItems
+      if slides.isEmpty {
         heroPlaceholder
       } else {
         TabView(selection: $heroIndex) {
-          ForEach(featured.indices, id: \.self) { index in
-            NavigationLink(destination: DetailView(item: featured[index])) {
-              heroSlide(featured[index])
+          ForEach(slides.indices, id: \.self) { index in
+            NavigationLink(destination: DetailView(item: slides[index])) {
+              heroSlide(slides[index])
             }
             .buttonStyle(.plain)
             .tag(index)
@@ -133,16 +142,31 @@ struct TVHomeView: View {
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .frame(height: heroHeight)
-        .overlay(alignment: .bottom) { heroDots(featured.count) }
+        .overlay(alignment: .bottom) { heroDots(slides.count) }
       }
     }
     .frame(height: heroHeight)
   }
 
   private var heroItems: [VodItem] {
-    // 取真实条目做焦点轮播：优先有海报的，最多 5 张，避免无限轮播拖慢首屏。
-    let pool = tv.items.filter { !$0.pic.isEmpty }
-    return Array(pool.prefix(5))
+    Array(featured.prefix(5))
+  }
+
+  /// 候选池非空才更新粘性快照；池空但已导入源时保留旧 featured。
+  /// 只有「无源且完全无数据」才显示空占位（文案也只在该态出现）。
+  private func updateFeatured(_ allItems: [VodItem]) {
+    let pool = allItems.filter {
+      !$0.pic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    if !pool.isEmpty {
+      featured = Array(pool.prefix(5))
+    } else if tv.savedSources().isEmpty && allItems.isEmpty {
+      featured = []
+    }
+  }
+
+  private var showHeroPlaceholder: Bool {
+    featured.isEmpty && tv.savedSources().isEmpty && tv.items.isEmpty
   }
 
   private var heroHeight: CGFloat {
@@ -245,7 +269,7 @@ struct TVHomeView: View {
         Text("影院")
           .font(.system(size: 30, weight: .bold, design: .rounded))
           .foregroundStyle(.white)
-        Text("导入片源后，这里会显示为你精选的影片")
+        Text(showHeroPlaceholder ? "导入片源后，这里会显示为你精选的影片" : "正在准备精选内容…")
           .font(AppFont.callout())
           .foregroundStyle(.white.opacity(0.72))
         // 空态只保留一个 CTA：下方 stateView 已有「重试/去订阅源」入口，不再重复放按钮。
@@ -292,7 +316,7 @@ struct TVHomeView: View {
         HStack(spacing: 6) {
           Image(systemName: "server.rack")
             .font(.system(size: 14, weight: .semibold))
-          Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
+          Text(tv.activeSourceInput.isEmpty ? "全部源(\(tv.sites.count))" : tv.activeSourceDisplayName)
             .font(AppFont.callout(.semibold))
             .lineLimit(1)
             .truncationMode(.tail)

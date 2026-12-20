@@ -8,6 +8,9 @@ struct HistoryEntry: Identifiable, Codable, Hashable {
   let category: String
   let remarks: String
   let watchedAt: Date
+  /// 站点身份：历史直达详情时仍能把线路请求打到正确的源。
+  var siteApi: String
+  var siteName: String
 
   init(from item: VodItem) {
     self.id = item.id
@@ -16,13 +19,33 @@ struct HistoryEntry: Identifiable, Codable, Hashable {
     self.category = item.category
     self.remarks = item.remarks
     self.watchedAt = Date()
+    self.siteApi = item.siteApi
+    self.siteName = item.siteName
+  }
+
+  /// 兼容旧 watch_history：缺字段回退空。
+  enum CodingKeys: String, CodingKey {
+    case id, name, pic, category, remarks, watchedAt, siteApi, siteName
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? "未命名"
+    pic = try c.decodeIfPresent(String.self, forKey: .pic) ?? ""
+    category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+    remarks = try c.decodeIfPresent(String.self, forKey: .remarks) ?? ""
+    watchedAt = try c.decodeIfPresent(Date.self, forKey: .watchedAt) ?? Date()
+    siteApi = try c.decodeIfPresent(String.self, forKey: .siteApi) ?? ""
+    siteName = try c.decodeIfPresent(String.self, forKey: .siteName) ?? ""
   }
 
   /// 还原成列表 / 详情页需要的 VodItem（历史记录只精简了存储字段）。
   func toVodItem() -> VodItem {
     VodItem(
       id: id, name: name, pic: pic, remarks: remarks,
-      category: category, year: "", area: "", tag: ""
+      category: category, year: "", area: "", tag: "",
+      siteApi: siteApi, siteName: siteName
     )
   }
 }

@@ -12,15 +12,25 @@ final class PlayerController: ObservableObject {
   @Published var errorMessage: String?
 
   weak var player: AVPlayer?
+  /// 暂停 / 关闭 / 换集时补写一次进度（平时 5s 节流写一次）。
+  var flushProgress: (() -> Void)?
 
   func applyRate(_ value: Float) {
     rate = value
-    if isPlaying { player?.rate = value }
+    // defaultRate 是 iOS 16+ API；iOS 15 用 playImmediately(atRate:) 保持倍速。
+    if #available(iOS 16.0, *) { player?.defaultRate = value }
+    if isPlaying { player?.playImmediately(atRate: value) }
   }
 
   func togglePlay() {
     isPlaying.toggle()
-    player?.rate = isPlaying ? rate : 0
+    if isPlaying {
+      if #available(iOS 16.0, *) { player?.defaultRate = rate }
+      player?.playImmediately(atRate: rate)
+    } else {
+      player?.pause()
+      flushProgress?()
+    }
   }
 
   func seek(to seconds: Double) {
@@ -49,6 +59,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
   /// 自定义 HUD 与播放器共享状态；不传则纯系统播放器。
   var controller: PlayerController?
   var onProgress: ((Double, Double) -> Void)?
+  /// 详情播放器由自绘 HUD 独占控制层时传 false；直播页不传，保持系统原生控件。
+  var showsNativeControls: Bool = true
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
@@ -60,8 +72,11 @@ struct SystemPlayer: UIViewControllerRepresentable {
     player.automaticallyWaitsToMinimizeStalling = true
     vc.player = player
     vc.title = title
-    vc.showsPlaybackControls = true
+    vc.showsPlaybackControls = showsNativeControls
     vc.allowsPictureInPicturePlayback = enablePiP
+    if !showsNativeControls, enablePiP, #available(iOS 14.2, *) {
+      vc.canStartPictureInPictureAutomaticallyFromInline = true
+    }
     vc.modalPresentationStyle = .fullScreen
 
     let coordinator = context.coordinator
@@ -69,8 +84,12 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.autoLandscape = autoLandscape
     coordinator.controller = controller
     coordinator.onProgress = onProgress
+    coordinator.currentURL = url
     controller?.player = player
     controller?.errorMessage = nil
+    controller?.flushProgress = { [weak coordinator] in
+      coordinator?.flushProgress()
+    }
     if let item = player.currentItem {
       coordinator.observeSize(item: item)
       coordinator.observeStatus(item: item)
@@ -86,9 +105,43 @@ struct SystemPlayer: UIViewControllerRepresentable {
     return vc
   }
 
-  func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+  /// 真正的换源：同一 AVPlayer 上 replaceCurrentItem，不重建整个播放器。
+  /// 这样换集 / 换线路 / 重试不会因 fullScreenCover 重建而闪退或"点了没反应"。
+  func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+    let coordinator = context.coordinator
+    guard coordinator.currentURL != url else { return }
+    coordinator.currentURL = url
+    coordinator.didRequestLandscape = false
+    coordinator.sizeObservation = nil
+    coordinator.statusObservation = nil
+    if let observer = coordinator.timeObserver {
+      vc.player?.removeTimeObserver(observer)
+      coordinator.timeObserver = nil
+    }
+
+    let item = AVPlayerItem(url: url)
+    item.preferredForwardBufferDuration = 2
+    vc.player?.replaceCurrentItem(with: item)
+    coordinator.controller?.errorMessage = nil
+    coordinator.controller?.progress = 0
+    coordinator.controller?.duration = 0
+    coordinator.controller?.isPlaying = true
+    if let player = vc.player {
+      let rate = coordinator.controller?.rate ?? 1
+      if #available(iOS 16.0, *) { player.defaultRate = rate }
+      player.playImmediately(atRate: rate)
+    }
+    if let item = vc.player?.currentItem {
+      coordinator.observeSize(item: item)
+      coordinator.observeStatus(item: item)
+    }
+    if let player = vc.player { coordinator.observeTime(player: player) }
+  }
 
   static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Coordinator) {
+    // 关闭只由 X 按钮 / 下拉手势触发；这里若再回调 onClose 会把 SwiftUI 的 playURL 清空，
+    // 导致换集重建时旧实例 dismantle 直接把新播放器关掉。
+    coordinator.flushProgress()
     vc.player?.pause()
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
@@ -97,9 +150,9 @@ struct SystemPlayer: UIViewControllerRepresentable {
       coordinator.timeObserver = nil
     }
     coordinator.controller?.player = nil
+    coordinator.controller?.flushProgress = nil
     // 退出播放器必须恢复竖屏（关键修复）。
     OrientationManager.shared.lockPortrait()
-    coordinator.onClose?()
   }
 
   func makeCoordinator() -> Coordinator {
@@ -114,10 +167,12 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var autoLandscape: Bool
     weak var controller: PlayerController?
     var onProgress: ((Double, Double) -> Void)?
+    var currentURL: URL?
+    private var lastProgressWrite = Date()
     var sizeObservation: NSKeyValueObservation?
     var statusObservation: NSKeyValueObservation?
     var timeObserver: Any?
-    private var didRequestLandscape = false
+    fileprivate var didRequestLandscape = false
     private var startY: CGFloat = 0
     private var startX: CGFloat = 0
 
@@ -157,8 +212,22 @@ struct SystemPlayer: UIViewControllerRepresentable {
         self.controller?.progress = time.seconds
         self.controller?.duration = finiteDuration
         self.controller?.isPlaying = player.rate > 0.01
-        self.onProgress?(time.seconds, finiteDuration)
+        // 落盘节流：0.5s 更新 HUD，5s 才写一次 UserDefaults。
+        let now = Date()
+        if now.timeIntervalSince(self.lastProgressWrite) >= 5 {
+          self.lastProgressWrite = now
+          self.onProgress?(time.seconds, finiteDuration)
+        }
       }
+    }
+
+    /// 暂停 / 关闭 / 换集时补写一次，保证观看进度不丢。
+    func flushProgress() {
+      guard let player = owner?.player else { return }
+      let raw = player.currentItem?.duration.seconds ?? 0
+      let duration = raw.isFinite ? raw : 0
+      lastProgressWrite = Date()
+      onProgress?(player.currentTime().seconds, duration)
     }
 
     @objc func onPan(_ gesture: UIPanGestureRecognizer) {
