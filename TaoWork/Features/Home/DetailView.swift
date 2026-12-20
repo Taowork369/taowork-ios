@@ -399,9 +399,11 @@ struct DetailView: View {
     }
   }
 
+  /// 换集 / 换线路：直接替换 playURL。PlayableURL.id 每次都是新 UUID，
+  /// SwiftUI 会据此把 fullScreenCover 里的 SystemPlayer 整体重建（AVPlayer 换源）。
+  /// 旧实现先置 nil 再 asyncAfter 重建，在 dismiss 动画期间 present 会被系统吞掉，导致"点了没反应"。
   private func reopen(with choice: PlayerChoice) {
-    playURL = nil
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { playURL = PlayableURL(url: choice.url) }
+    playURL = PlayableURL(url: choice.url)
   }
 
   private func toggleFavorite() {

@@ -44,21 +44,38 @@ struct MMDockBar: View {
           .transition(.opacity)
       }
 
-      HStack(spacing: 0) {
-        ForEach(tabs.indices, id: \.self) { index in tabButton(index) }
-        searchButton
+      // 与主首页 FloatingChromeBar 同款：玻璃胶囊 + 等分 sliding pill + 左右滑动切换。
+      GeometryReader { geo in
+        let inset: CGFloat = 6
+        let rowW = geo.size.width - inset * 2
+        let cell = rowW / CGFloat(tabs.count + 1)  // 4 tab + 1 搜索位，等分避免错位
+        ZStack(alignment: .leading) {
+          // 滑动选中胶囊：几何与主首页一致（cell 等分 + inset），不再用魔法数 62。
+          Capsule()
+            .fill(theme.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.075))
+            .frame(width: max(20, cell - 8), height: 52)
+            .offset(x: inset + cell * CGFloat(tab) + 4)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: tab)
+
+          HStack(spacing: 0) {
+            ForEach(tabs.indices, id: \.self) { index in tabButton(index) }
+            searchButton
+          }
+        }
+        .frame(width: rowW, height: 52)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        // 左右滑动切换分区（对齐主首页 FloatingChromeBar 的拖拽交互）。
+        .gesture(
+          DragGesture(minimumDistance: 24)
+            .onEnded { value in
+              let dx = value.translation.width
+              guard abs(dx) > abs(value.translation.height), abs(dx) > 40 else { return }
+              let target = dx < 0 ? min(tab + 1, tabs.count - 1) : max(tab - 1, 0)
+              if target != tab { select(target) }
+            }
+        )
       }
       .frame(height: 62)
-      .background(
-        GeometryReader { geo in
-          let cell = max(0, (geo.size.width - 62) / 4)
-          Capsule()
-            .fill(theme.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.075))
-            .frame(width: max(20, cell - 8), height: 52)
-            .offset(x: 4 + cell * CGFloat(tab))
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: tab)
-        }
-      )
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule().stroke(
@@ -76,7 +93,8 @@ struct MMDockBar: View {
     .opacity(chrome.mmDockVisible ? 1 : 0)
     .animation(.easeInOut(duration: 0.22), value: chrome.mmDockVisible)
     .allowsHitTesting(chrome.mmDockVisible)
-    .sheet(isPresented: $showLive) {
+    // sheet 关闭后 tab 复位到 0：dock 的选中态必须与当前显示的内容一致（qoder 反馈）。
+    .sheet(isPresented: $showLive, onDismiss: { tab = 0 }) {
       NavigationView {
         LiveView()
           .toolbar {
@@ -87,8 +105,8 @@ struct MMDockBar: View {
       }
       .navigationViewStyle(.stack)
     }
-    .sheet(isPresented: $showLibrary) { librarySheet }
-    .sheet(isPresented: $showSources) {
+    .sheet(isPresented: $showLibrary, onDismiss: { tab = 0 }) { librarySheet }
+    .sheet(isPresented: $showSources, onDismiss: { tab = 0 }) {
       NavigationView {
         SourceManageView()
           .toolbar {
