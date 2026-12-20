@@ -15,13 +15,19 @@ struct ScheduleView: View {
   @State private var date = Date()
   @State private var start = "09:00"
   @State private var end = "18:00"
-  @State private var recorded = "540"
+  @State private var recorded = ""
   @State private var showAdd = false
   @State private var showTemplates = false
   @State private var showExport = false
   @State private var showPaste = false
   @State private var showOCR = false
   @State private var showSwaps = false
+  /// 待确认的冲突保存（A3）：区分新增与编辑，避免编辑时被父级遮挡的 alert 拦截。
+  enum PendingSave {
+    case new(ShiftRecord)
+    case edit(ShiftRecord)
+  }
+  @State private var pendingSave: PendingSave?
   @State private var conflictMessage: String?
   @State private var editingShift: ShiftRecord?
   @State private var renamingPerson: String?
@@ -29,6 +35,11 @@ struct ScheduleView: View {
   @State private var toast: String = ""
   /// 导出 sheet 内的复制反馈：sheet 会遮挡父级 toast，必须在 sheet 内可见。
   @State private var copiedKind: String = ""
+  /// 「我的姓名」独立输入（A2）：与录入表单的 name 解耦，只改 work.myName。
+  @State private var myNameInput = ""
+  @FocusState private var myNameFocused: Bool
+  /// 模板独立名称（A9）：默认 "{开始}-{结束} {角色}"，不用员工姓名。
+  @State private var templateName = ""
 
   // 周期
   @State private var periodMode: PeriodMode = .period
@@ -36,6 +47,9 @@ struct ScheduleView: View {
   @State private var periodOffset = 0
   @State private var customStart = Calendar.current.date(byAdding: .day, value: -6, to: Date()) ?? Date()
   @State private var customEnd = Date()
+  /// 自定义周期起止日期选择 sheet（A5）。
+  @State private var showCustomDatePicker = false
+  @State private var customDatePickerIsStart = true
 
   // 当日视图 / 薪资排序
   @State private var dayView = 0
@@ -53,6 +67,7 @@ struct ScheduleView: View {
         sectionTitle("录入班次")
         addShiftCard
         sectionTitle("当日视图", trailing: dateLabel(workLogKey(selectedDate)))
+        myNameRow
         dayViewCard
         sectionTitle("工时与薪资")
         wageSection
@@ -79,13 +94,19 @@ struct ScheduleView: View {
       }
     }
     .hidesFloatingChrome()
-    .onAppear { if name.isEmpty { name = work.myName } }
-    .onChange(of: name) { newValue in work.setMyName(newValue) }
+    .onAppear {
+      if name.isEmpty { name = work.myName }
+      myNameInput = work.myName
+    }
+    .onReceive(work.$myName) { newValue in
+      if !myNameFocused { myNameInput = newValue }
+    }
     .overlay(alignment: .bottom) { toastView }
     .sheet(isPresented: $showAdd) { addSheet }
     .sheet(isPresented: $showTemplates) { templatesSheet }
     .sheet(isPresented: $showExport) { exportSheet }
     .sheet(isPresented: $showPaste) { pasteSheet }
+    .sheet(isPresented: $showCustomDatePicker) { customDatePickerSheet }
     .sheet(isPresented: $showOCR) { OCRSheet { importParsedText($0) } }
     .sheet(isPresented: $showSwaps) { swapsSheet }
     .sheet(item: $editingShift) { editSheet($0) }
@@ -99,11 +120,15 @@ struct ScheduleView: View {
         renamingPerson = nil
       }
     } message: { Text("将同步更新该员工所有班次与时薪设置") }
+    // 父级 alert 只负责「新增」冲突确认；编辑冲突在 EditShiftSheet 内部弹（A3）。
     .alert("班次冲突", isPresented: Binding(
-      get: { conflictMessage != nil }, set: { if !$0 { conflictMessage = nil } }
+      get: { pendingSave != nil }, set: { if !$0 { pendingSave = nil } }
     )) {
-      Button("仍要保存", role: .destructive) { performSave(force: true); conflictMessage = nil }
-      Button("取消", role: .cancel) { conflictMessage = nil }
+      Button("仍要保存", role: .destructive) {
+        if case .new(let s) = pendingSave { work.addShift(s); showToast("已添加 \(s.name) 的班次") }
+        pendingSave = nil
+      }
+      Button("取消", role: .cancel) { pendingSave = nil }
     } message: { Text(conflictMessage ?? "") }
   }
 
@@ -160,14 +185,34 @@ struct ScheduleView: View {
     }
   }
 
+  /// 闭区间末日（A4）：半月周期为 1–15 / 16–真实月末，自然月为月末。
   private var rangeEnd: Date {
+    let cal = Calendar.current
     switch periodMode {
     case .custom: return customEnd
     case .month:
-      return Calendar.current.date(byAdding: .month, value: 1, to: rangeStart) ?? Date()
+      let comps = cal.dateComponents([.year, .month], from: rangeStart)
+      return cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1))?
+        .addingTimeInterval(-1) ?? Date()  // 下月 1 日减 1 秒 = 本月末
     case .period:
-      return Calendar.current.date(byAdding: .day, value: 15, to: rangeStart) ?? Date()
+      let day = cal.component(.day, from: rangeStart)
+      if day <= 15 {
+        var c = cal.dateComponents([.year, .month], from: rangeStart)
+        c.day = 15
+        return cal.date(from: c) ?? Date()
+      } else {
+        // 16 日起：真实月末（考虑大小月 / 闰年）。
+        guard let nextMonth = cal.date(byAdding: .month, value: 1, to: rangeStart) else { return Date() }
+        var c = cal.dateComponents([.year, .month], from: nextMonth)
+        c.day = 1
+        return cal.date(from: c)?.addingTimeInterval(-1) ?? Date()
+      }
     }
+  }
+
+  /// 半开区间右界：末日+1 天，用于过滤避免 16 日重叠（A4）。
+  private var rangeEndExclusive: Date {
+    Calendar.current.date(byAdding: .day, value: 1, to: rangeEnd) ?? rangeEnd
   }
 
   private var periodLabel: String {
@@ -176,7 +221,7 @@ struct ScheduleView: View {
   }
 
   private var periodShifts: [ShiftRecord] {
-    work.shifts.filter { $0.date >= rangeStart && $0.date <= rangeEnd }
+    work.shifts.filter { $0.date >= rangeStart && $0.date < rangeEndExclusive }
   }
 
   // MARK: - 概览卡
@@ -184,14 +229,24 @@ struct ScheduleView: View {
     let shifts = periodShifts
     let shiftCount = shifts.count
     let people = Set(shifts.map { $0.name.trimmingCharacters(in: .whitespaces) }).count
-    let hours = Double(shifts.reduce(0) { $0 + $1.effectiveMinutes }) / 60.0
+    // 总工时与每人行、合计统一走 WorkMath.summarize(periodShifts) 口径（A1）。
+    let summary = WorkMath.summarize(shifts, wages: work.wages)
+    let hours = Double(summary.minutes) / 60.0
     let hoursInt = hours.rounded()
     let roleCount: [(String, Int)] = {
       var m: [String: Int] = [:]
       for s in shifts where !s.role.isEmpty { m[s.role, default: 0] += 1 }
       return m.sorted { $0.0 < $1.0 }
     }()
-    let conflicts = shifts.flatMap { WorkLogic.conflicts(for: $0, in: shifts, excludeId: $0.id) }
+    // 冲突按无序对去重，避免 A↔B 双向重复计数（A10）。
+    let rawConflicts = shifts.flatMap { s in
+      WorkLogic.conflicts(for: s, in: shifts, excludeId: s.id).map { (s.id, $0) }
+    }
+    var seenPairs: Set<String> = []
+    let conflicts = rawConflicts.filter { pair in
+      let key = [pair.0, pair.1.withId].sorted().joined(separator: "|")
+      return seenPairs.insert(key).inserted
+    }
 
     return VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 6) {
@@ -261,11 +316,13 @@ struct ScheduleView: View {
         Spacer()
         if periodMode == .custom {
           HStack(spacing: 6) {
-            Button { /* 日期选择由下方快捷 chip 承担 */ } label: {
+            Button { customDatePickerIsStart = true; showCustomDatePicker = true } label: {
               Text("起 \(dateLabel(workLogKey(customStart)))").font(.system(size: 12))
             }
             Text("至").font(.system(size: 12)).foregroundStyle(theme.tertiaryText)
-            Button { } label: { Text("止 \(dateLabel(workLogKey(customEnd)))").font(.system(size: 12)) }
+            Button { customDatePickerIsStart = false; showCustomDatePicker = true } label: {
+              Text("止 \(dateLabel(workLogKey(customEnd)))").font(.system(size: 12))
+            }
           }
           .foregroundStyle(theme.primaryText)
         } else {
@@ -338,8 +395,8 @@ struct ScheduleView: View {
 
   private var stripDates: [Date] {
     let cal = Calendar.current
-    let anchor = (periodMode == .custom) ? selectedDate : Date()
-    return (-3...3).compactMap { cal.date(byAdding: .day, value: $0, to: anchor) }
+    // 一律以 selectedDate 为锚点（A4），周期切换后 strip 跟着代表日走。
+    return (-3...3).compactMap { cal.date(byAdding: .day, value: $0, to: selectedDate) }
   }
 
   private func movePeriod(_ delta: Int) {
@@ -348,8 +405,26 @@ struct ScheduleView: View {
       guard let ns = Calendar.current.date(byAdding: .day, value: delta * (span + 1), to: customStart),
             let ne = Calendar.current.date(byAdding: .day, value: delta * (span + 1), to: customEnd) else { return }
       customStart = ns; customEnd = ne
+      // 把代表日钳到新周期（A4）。
+      selectedDate = min(max(selectedDate, ns), ne)
     } else {
       periodOffset += delta
+      // 周期改变后，把 selectedDate 移到新周期内的代表日（A4）。
+      let start = rangeStart
+      let end = rangeEnd
+      let cal = Calendar.current
+      if selectedDate < start {
+        selectedDate = start
+      } else if selectedDate > end {
+        selectedDate = end
+      } else {
+        // 保持日号，钳到新周期范围；例如 20 日在上半月则落到 15 日。
+        let day = cal.component(.day, from: selectedDate)
+        let clamped = min(max(day, cal.component(.day, from: start)), cal.component(.day, from: end))
+        var c = cal.dateComponents([.year, .month], from: start)
+        c.day = clamped
+        selectedDate = cal.date(from: c) ?? start
+      }
     }
   }
 
@@ -452,6 +527,45 @@ struct ScheduleView: View {
     }.buttonStyle(.plain)
   }
 
+  // MARK: - 我的姓名（A2，独立于录入表单的姓名）
+  private var myNameRow: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "person.crop.circle")
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(theme.accent)
+      Text("我的姓名").font(.system(size: 14, weight: .medium)).foregroundStyle(theme.secondaryText)
+      TextField("输入我的姓名", text: $myNameInput)
+        .font(.system(size: 14))
+        .foregroundStyle(theme.primaryText)
+        .focused($myNameFocused)
+        .onSubmit { commitMyName() }
+      if !myNameInput.isEmpty {
+        Button {
+          myNameInput = ""
+          work.setMyName("")
+        } label: {
+          Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(theme.tertiaryText)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.standard)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.bottom, 10)
+    // 失焦即提交，避免输入后不点回车不生效。
+    .onChange(of: myNameFocused) { focused in
+      if !focused { commitMyName() }
+    }
+  }
+
+  private func commitMyName() {
+    work.setMyName(myNameInput)
+    myNameInput = work.myName
+  }
+
   // MARK: - 当日视图（班次/每人/我的）
   private var dayViewCard: some View {
     let dayShifts = work.shifts.filter { workLogKey($0.date) == workLogKey(selectedDate) }
@@ -548,8 +662,9 @@ struct ScheduleView: View {
               }
               Text(s.name).font(.system(size: 15, weight: .medium)).foregroundStyle(theme.primaryText)
             }
+            // 冲突行时间文本标红，与概览「已标红」文案一致（A10）。
             Text("\(WorkMath.timeText(s.startMinutes))–\(WorkMath.timeText(s.endMinutes)) · 记 \(s.recordedMinutes)分 · 休 \(s.restMinutes)分")
-              .font(.system(size: 12)).foregroundStyle(theme.tertiaryText)
+              .font(.system(size: 12)).foregroundStyle(conflict ? .red : theme.tertiaryText)
           }
           Spacer()
           VStack(alignment: .trailing, spacing: 2) {
@@ -589,9 +704,12 @@ struct ScheduleView: View {
         } else {
           ForEach(rows, id: \.name) { row in wageRow(row) }
         }
-        let totalMin = periodShifts.reduce(0) { $0 + $1.effectiveMinutes }
-        let totalSalary = periodShifts.reduce(0.0) { $0 + work.summary(for: $1.name).salary }
-        let missing = Set(periodShifts.filter { (work.wages[$0.name] ?? 0) <= 0 }.map { $0.name }).count
+        // 合计与每人行、总工时统一口径：summarize 内按姓名去重各算一次（A1）。
+        let period = periodShifts
+        let summary = WorkMath.summarize(period, wages: work.wages)
+        let totalMin = summary.minutes
+        let totalSalary = summary.salary
+        let missing = Set(period.filter { (work.wages[$0.name] ?? 0) <= 0 }.map { $0.name }).count
         VStack(alignment: .leading, spacing: 4) {
           Rectangle().fill(theme.hairline).frame(height: 0.5)
           HStack(alignment: .bottom) {
@@ -622,12 +740,14 @@ struct ScheduleView: View {
     .appearIn(delay: 0.08)
   }
 
-  private struct WageRow { let name: String; let minutes: Int; let salary: Double }
+  private struct WageRow { let name: String; let minutes: Int; let rest: Int; let salary: Double }
   private var sortedWageRows: [WageRow] {
-    let names = Set(periodShifts.map { $0.name })
+    let period = periodShifts
+    let names = Set(period.map { $0.name })
+    // 每人行只统计当前周期内该人的班次，与总工时/合计口径一致（A1）。
     let rows = names.map { n -> WageRow in
-      let s = work.summary(for: n)
-      return WageRow(name: n, minutes: s.minutes, salary: s.salary)
+      let s = WorkMath.summarize(period.filter { $0.name == n }, wages: work.wages)
+      return WageRow(name: n, minutes: s.minutes, rest: s.rest, salary: s.salary)
     }
     switch sortKey {
     case "hours": return rows.sorted { $0.minutes > $1.minutes }
@@ -646,7 +766,7 @@ struct ScheduleView: View {
           }.buttonStyle(.plain)
         }
         Spacer()
-        Text("\(WorkMath.hoursText(row.minutes)) · 休 \(WorkMath.hoursText(work.summary(for: row.name).rest))")
+        Text("\(WorkMath.hoursText(row.minutes)) · 休 \(WorkMath.hoursText(row.rest))")
           .font(.system(size: 12)).foregroundStyle(theme.secondaryText)
         Text(WorkMath.money(row.salary))
           .font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.accent)
@@ -686,14 +806,22 @@ struct ScheduleView: View {
     showToast("已复制本周排班文本，可粘贴到店长群 / 企微")
   }
 
+  /// 新增班次保存（A3：performSave 只负责新增；A6：记录工时钳制 + 非法时间 toast）。
   private func performSave(force: Bool) {
-    guard let s = WorkMath.toMinutes(start), let e = WorkMath.toMinutes(end) else { return }
-    let r = Int(recorded.trimmingCharacters(in: .whitespaces)) ?? (s < e ? e - s : e + 1440 - s)
+    guard let s = WorkMath.toMinutes(start), let e = WorkMath.toMinutes(end) else {
+      showToast("开始或结束时间格式不正确，请填 HH:mm")
+      return
+    }
+    let actual = s < e ? e - s : e + 1440 - s
+    let rawRecorded = Int(recorded.trimmingCharacters(in: .whitespaces))
+    // 留空按实际时长；非空钳制到 0...实际分钟（A6）。
+    let r = max(0, min(actual, rawRecorded ?? actual))
     let candidate = ShiftRecord(name: name.trimmingCharacters(in: .whitespaces), date: date,
                                 startMinutes: s, endMinutes: e, recordedMinutes: r, role: role)
     if !force {
       let conflicts = WorkLogic.conflicts(for: candidate, in: work.shifts)
       if !conflicts.isEmpty {
+        pendingSave = .new(candidate)
         conflictMessage = conflicts.map { $0.message }.joined(separator: "\n")
         return
       }
@@ -705,10 +833,16 @@ struct ScheduleView: View {
 
   private func importParsedText(_ text: String) {
     let year = Calendar.current.component(.year, from: Date())
-    let parsed = WorkLogic.parsePastedTable(text, year: year)
+    var hasDateHeader = false
+    let parsed = WorkLogic.parsePastedTable(text, year: year, dateHeaderFound: &hasDateHeader)
     guard !parsed.isEmpty else { showToast("未识别到班次，请检查格式"); return }
     let result = work.importShifts(parsed)
-    showToast("已导入 \(result.added) 条，合并重复 \(result.merged) 条")
+    if hasDateHeader {
+      showToast("已导入 \(result.added) 条，合并重复 \(result.merged) 条")
+    } else {
+      // 未定位到日期表头：明确提示已按今天记录，避免静默误区（A8）。
+      showToast("未识别到日期列，已按今天记录 \(result.added) 条；如需指定日期请在首行加 12/1 12/2 表头")
+    }
   }
 
   private func showToast(_ msg: String) {
@@ -785,38 +919,75 @@ struct ScheduleView: View {
       List {
         ForEach(work.templates, id: \.id) { tpl in
           HStack {
-            Button {
-              name = tpl.name; role = tpl.role
-              start = WorkMath.timeText(tpl.startMinutes)
-              end = WorkMath.timeText(tpl.endMinutes)
-              showTemplates = false; showAdd = true
-            } label: {
-              VStack(alignment: .leading) {
-                Text(tpl.name).foregroundStyle(theme.primaryText)
-                Text("\(WorkMath.timeText(tpl.startMinutes))–\(WorkMath.timeText(tpl.endMinutes)) \(tpl.role)")
-                  .font(.system(size: DesignToken.Typography.caption)).foregroundStyle(theme.tertiaryText)
-              }
+          Button {
+            // 模板只填时间/角色，不改录入表单的姓名，更不改 myName（A2/A9）。
+            role = tpl.role
+            start = WorkMath.timeText(tpl.startMinutes)
+            end = WorkMath.timeText(tpl.endMinutes)
+            showTemplates = false; showAdd = true
+          } label: {
+            VStack(alignment: .leading) {
+              Text(tpl.name).foregroundStyle(theme.primaryText)
+              Text("\(WorkMath.timeText(tpl.startMinutes))–\(WorkMath.timeText(tpl.endMinutes)) \(tpl.role)")
+                .font(.system(size: DesignToken.Typography.caption)).foregroundStyle(theme.tertiaryText)
             }
-            Spacer()
-            Button {
-              work.saveTemplate(WorkLogic.Template(name: tpl.name, startMinutes: tpl.startMinutes,
-                                                    endMinutes: tpl.endMinutes, role: tpl.role))
-            } label: { Image(systemName: "arrow.triangle.branch").foregroundStyle(theme.accent) }
-            .buttonStyle(.plain)
+          }
+          Spacer()
+          Button {
+            work.saveTemplate(WorkLogic.Template(name: tpl.name, startMinutes: tpl.startMinutes,
+                                                  endMinutes: tpl.endMinutes, role: tpl.role))
+          } label: { Image(systemName: "arrow.triangle.branch").foregroundStyle(theme.accent) }
+          .buttonStyle(.plain)
           }
         }
         .onDelete { work.deleteTemplates(at: $0) }
-        Section {
+        Section("新建模板") {
+          // 模板名独立，默认 "{开始}-{结束} {角色}"（A9），不再是员工姓名。
+          TextField("模板名称", text: $templateName)
           Button {
-            guard let s = WorkMath.toMinutes(start), let e = WorkMath.toMinutes(end),
-                  !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-            work.saveTemplate(WorkLogic.Template(name: name.trimmingCharacters(in: .whitespaces),
-                                                  startMinutes: s, endMinutes: e, role: role))
-          } label: { Label("用当前录入保存为模板", systemImage: "plus.circle.fill") }
+            guard let s = WorkMath.toMinutes(start), let e = WorkMath.toMinutes(end) else { return }
+            let defaultName = "\(WorkMath.timeText(s))-\(WorkMath.timeText(e))\(role.isEmpty ? "" : " \(role)")"
+            let finalName = templateName.trimmingCharacters(in: .whitespaces).isEmpty
+              ? defaultName : templateName.trimmingCharacters(in: .whitespaces)
+            work.saveTemplate(WorkLogic.Template(name: finalName, startMinutes: s, endMinutes: e, role: role))
+            templateName = ""
+          } label: { Label("用当前起止时间保存为模板", systemImage: "plus.circle.fill") }
         }
       }
       .navigationTitle("班次模板").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showTemplates = false } } }
+    }
+    .navigationViewStyle(.stack)
+  }
+
+  // MARK: - 自定义周期起止日期 sheet（A5）
+  private var customDatePickerSheet: some View {
+    NavigationView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text(customDatePickerIsStart ? "选择起始日期" : "选择结束日期")
+          .font(.system(size: DesignToken.Typography.footnote)).foregroundStyle(theme.secondaryText)
+        DatePicker(
+          customDatePickerIsStart ? "起始" : "结束",
+          selection: Binding<Date>(
+            get: { customDatePickerIsStart ? customStart : customEnd },
+            set: { newValue in
+              if customDatePickerIsStart {
+                customStart = min(newValue, customEnd)
+                selectedDate = customStart
+              } else {
+                customEnd = max(newValue, customStart)
+                selectedDate = customEnd
+              }
+            }
+          ),
+          displayedComponents: .date
+        )
+        .datePickerStyle(.graphical)
+        Spacer()
+      }
+      .padding(DesignToken.Layout.contentInset)
+      .navigationTitle("自定义周期").navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showCustomDatePicker = false } } }
     }
     .navigationViewStyle(.stack)
   }
@@ -901,32 +1072,61 @@ struct ScheduleView: View {
           }
         }
       }
-      .navigationTitle("换班记录").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle("班次一览").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showSwaps = false } } }
     }
     .navigationViewStyle(.stack)
   }
 
-  // MARK: - 编辑班次
+  // MARK: - 编辑班次（A3：冲突提示在 sheet 内部，确认后强制更新）
   private func editSheet(_ shift: ShiftRecord) -> some View {
-    EditShiftSheet(shift: shift, roles: roles, theme: theme) { updated in
-      let conflicts = WorkLogic.conflicts(for: updated, in: work.shifts, excludeId: updated.id)
-      if !conflicts.isEmpty {
-        conflictMessage = conflicts.map { $0.message }.joined(separator: "\n")
-      } else {
-        work.updateShift(updated); editingShift = nil; showToast("班次已更新")
-      }
-    } onCancel: { editingShift = nil }
+    EditShiftSheet(
+      shift: shift,
+      roles: roles,
+      theme: theme,
+      conflictText: { updated in
+        let conflicts = WorkLogic.conflicts(for: updated, in: work.shifts, excludeId: updated.id)
+        return conflicts.map { $0.message }.joined(separator: "\n")
+      },
+      onSave: { updated in
+        work.updateShift(updated)
+        editingShift = nil
+        showToast("班次已更新")
+      },
+      onForceSave: { updated in
+        work.updateShift(updated)
+        editingShift = nil
+        showToast("班次已更新")
+      },
+      onCancel: { editingShift = nil }
+    )
   }
 }
 
-/// 编辑班次弹层（自持输入状态）。
+/// 编辑班次弹层（自持输入状态）。A7：起止时间用 DatePicker(hourAndMinute) 避免退格被旧值还原。
 private struct EditShiftSheet: View {
   @State var shift: ShiftRecord
   let roles: [String]
   let theme: AppTheme
+  /// 返回冲突文案（空串表示无冲突），由 sheet 内部决定是否弹 alert（A3）。
+  let conflictText: (ShiftRecord) -> String
   let onSave: (ShiftRecord) -> Void
+  let onForceSave: (ShiftRecord) -> Void
   let onCancel: () -> Void
+
+  @State private var localConflict: String?
+
+  /// 分钟值 ↔ Date，供 DatePicker(hourAndMinute) 使用（iOS 15 兼容）。
+  private func timeDate(_ minutes: Int) -> Date {
+    var comps = DateComponents()
+    comps.hour = minutes / 60
+    comps.minute = minutes % 60
+    return Calendar.current.date(from: comps) ?? Date()
+  }
+  private func minutesFromDate(_ date: Date) -> Int {
+    let cal = Calendar.current
+    return cal.component(.hour, from: date) * 60 + cal.component(.minute, from: date)
+  }
 
   var body: some View {
     NavigationView {
@@ -937,14 +1137,14 @@ private struct EditShiftSheet: View {
             ForEach(roles, id: \.self) { r in Text(r.isEmpty ? "无" : r).tag(r) }
           }
           DatePicker("日期", selection: $shift.date, displayedComponents: .date)
-          TextField("开始 09:00", text: Binding(
-            get: { WorkMath.timeText(shift.startMinutes) },
-            set: { if let m = WorkMath.toMinutes($0) { shift.startMinutes = m } }
-          )).keyboardType(.numbersAndPunctuation)
-          TextField("结束 18:00", text: Binding(
-            get: { WorkMath.timeText(shift.endMinutes) },
-            set: { if let m = WorkMath.toMinutes($0) { shift.endMinutes = m } }
-          )).keyboardType(.numbersAndPunctuation)
+          DatePicker("开始", selection: Binding(
+            get: { timeDate(shift.startMinutes) },
+            set: { shift.startMinutes = minutesFromDate($0) }
+          ), displayedComponents: .hourAndMinute)
+          DatePicker("结束", selection: Binding(
+            get: { timeDate(shift.endMinutes) },
+            set: { shift.endMinutes = minutesFromDate($0) }
+          ), displayedComponents: .hourAndMinute)
           TextField("记录工时（分钟）", text: Binding(
             get: { String(shift.recordedMinutes) },
             set: { shift.recordedMinutes = Int($0.trimmingCharacters(in: .whitespaces)) ?? 0 }
@@ -955,12 +1155,31 @@ private struct EditShiftSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消", action: onCancel) }
         ToolbarItem(placement: .confirmationAction) {
-          Button("保存") { onSave(shift) }
+          Button("保存") { requestSave() }
             .disabled(shift.name.trimmingCharacters(in: .whitespaces).isEmpty)
         }
       }
+      // 编辑冲突在 sheet 内部弹，不依赖被 sheet 遮挡的父级 alert（A3）。
+      .alert("班次冲突", isPresented: Binding(
+        get: { localConflict != nil }, set: { if !$0 { localConflict = nil } }
+      )) {
+        Button("仍要保存", role: .destructive) {
+          onForceSave(shift)
+          localConflict = nil
+        }
+        Button("取消", role: .cancel) { localConflict = nil }
+      } message: { Text(localConflict ?? "") }
     }
     .navigationViewStyle(.stack)
     .environmentObject(theme)
+  }
+
+  private func requestSave() {
+    let text = conflictText(shift)
+    if text.isEmpty {
+      onSave(shift)
+    } else {
+      localConflict = text
+    }
   }
 }

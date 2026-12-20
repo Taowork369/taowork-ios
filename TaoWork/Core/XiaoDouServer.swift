@@ -262,7 +262,11 @@ final class XiaoDouServer: ObservableObject {
       let fields = ReportData.defaultFields.filter { !$0.isDivider }.map { f -> [String: Any] in
         ["key": f.id, "label": f.label, "placeholder": f.placeholder, "suffix": f.suffix]
       }
-      return Self.ok(["fields": fields])
+      // 自定义类目同步给小豆（G6），保持原 fields 不变。
+      let customFields = WorkStore.shared.customFields.map { c -> [String: Any] in
+        ["id": c.id, "label": c.label, "rule": c.rule, "base": c.base]
+      }
+      return Self.ok(["fields": fields, "customFields": customFields])
     }
     if method == "GET" && path == "/api/report/draft" {
       let list = WorkStore.shared.reportDrafts.map { e -> [String: Any] in

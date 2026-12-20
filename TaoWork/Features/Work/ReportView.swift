@@ -23,6 +23,8 @@ struct ReportView: View {
   /// 进入页面时的清空代次。若与 work.resetEpoch 不一致，说明数据已被一键清空，
   /// 本地 @State 镜像已失效，禁止在 willResignActive 写回（豆包 P0-2「数据复活」）。
   @State private var epoch: Int = 0
+  /// 外部报数填充代次（G1）：小豆 report_fill 写入后把仓库值同步到本地镜像。
+  @State private var externalEpoch: Int = 0
 
   private let fields = ReportData.defaultFields
 
@@ -75,6 +77,7 @@ struct ReportView: View {
     .overlay(alignment: .bottom) { toastView }
     .onAppear {
       epoch = work.resetEpoch
+      externalEpoch = work.externalReportEpoch
       store = work.storeName
       values = work.reportValues
       savedAt = work.saveReportAt
@@ -87,6 +90,15 @@ struct ReportView: View {
         store = ""
         savedAt = nil
       }
+    }
+    // 小豆 report_fill 外部填充：同步仓库值到本地镜像（G1）。
+    // 只在此处更新 externalEpoch，本地输入绑定不触碰它，避免写回循环。
+    .onReceive(work.$externalReportEpoch) { newEpoch in
+      guard newEpoch != externalEpoch else { return }
+      externalEpoch = newEpoch
+      values = work.reportValues
+      store = work.storeName
+      savedAt = work.saveReportAt
     }
     .sheet(isPresented: $showHistory) { historySheet }
     .sheet(isPresented: $showCustomEditor) { customEditorSheet }

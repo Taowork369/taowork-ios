@@ -4,6 +4,7 @@ import SwiftUI
 /// 交互逻辑对齐 cattv：点频道 → 若多线路则弹出线路选择 → 选中后系统播放器全屏播放。
 struct LiveView: View {
   @EnvironmentObject var theme: AppTheme
+  @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
 
   @State private var selectedGroup: String = ""
@@ -18,8 +19,15 @@ struct LiveView: View {
 
   private var groups: [LiveGroup] { tv.liveGroups }
   private var channels: [LiveChannel] {
-    guard !selectedGroup.isEmpty else { return groups.first?.channels ?? [] }
-    return groups.first { $0.name == selectedGroup }?.channels ?? []
+    guard !selectedGroup.isEmpty else { return filteredChannels(groups.first?.channels ?? []) }
+    return filteredChannels(groups.first { $0.name == selectedGroup }?.channels ?? [])
+  }
+
+  /// 小豆 live/search 关键词过滤当前分组频道（G5），忽略大小写。
+  private func filteredChannels(_ source: [LiveChannel]) -> [LiveChannel] {
+    let keyword = router.liveSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !keyword.isEmpty else { return source }
+    return source.filter { $0.name.localizedCaseInsensitiveContains(keyword) }
   }
 
   var body: some View {
@@ -33,6 +41,9 @@ struct LiveView: View {
           .padding(.top, 8)
           .padding(.bottom, 14)
 
+        if !router.liveSearchKeyword.isEmpty {
+          searchBanner
+        }
         if groups.isEmpty {
           emptyState
         } else {
@@ -66,6 +77,36 @@ struct LiveView: View {
       tv.loadLiveChannels { }
     }
     .hidesFloatingChrome()
+  }
+
+  // MARK: - 直播搜索提示条（小豆 live/search）
+
+  private var searchBanner: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(theme.accent)
+      Text("搜索：\(router.liveSearchKeyword)")
+        .font(.system(size: DesignToken.Typography.footnote, weight: .medium))
+        .foregroundStyle(theme.primaryText)
+        .lineLimit(1)
+      Spacer(minLength: 0)
+      Button {
+        router.liveSearchKeyword = ""
+      } label: {
+        Image(systemName: "xmark.circle.fill")
+          .font(.system(size: 15))
+          .foregroundStyle(theme.tertiaryText)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("清除直播搜索")
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .background(theme.accent.opacity(0.12))
+    .cornerRadius(DesignToken.Radius.standard)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.bottom, 12)
   }
 
   // MARK: - 分组横向 tab

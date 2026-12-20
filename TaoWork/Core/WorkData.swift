@@ -292,9 +292,11 @@ struct ShiftRecord: Identifiable, Codable, Hashable {
   }
 
   /// 休息时间：实际 − 记录 + 每满 4 小时补 10 分钟（v2 硬规则）。
+  /// 钳制到 0...actualMinutes，保证 effectiveMinutes 落在 0...actualMinutes（A6）。
   var restMinutes: Int {
     guard actualMinutes > 0 else { return 0 }
-    return actualMinutes - recordedMinutes + (actualMinutes / 240) * 10
+    let raw = actualMinutes - recordedMinutes + (actualMinutes / 240) * 10
+    return max(0, min(actualMinutes, raw))
   }
 
   /// 有效工时 = 实际 − 休息。
@@ -322,6 +324,21 @@ enum WorkMath {
 
   static func money(_ value: Double) -> String {
     String(format: "¥%.2f", value)
+  }
+
+  /// 按班次数组汇总（A1）：有效工时、休息、薪资。纯函数，不依赖任何全局状态。
+  /// 供周期统计使用，保证「总工时」「每人行」「合计」口径一致。
+  /// - shifts: 周期内的班次（已过滤）
+  /// - wages: 姓名 → 时薪
+  static func summarize(_ shifts: [ShiftRecord], wages: [String: Double]) -> (minutes: Int, rest: Int, salary: Double) {
+    let minutes = shifts.reduce(0) { $0 + $1.effectiveMinutes }
+    let rest = shifts.reduce(0) { $0 + $1.restMinutes }
+    var salary = 0.0
+    for name in Set(shifts.map { $0.name }) {
+      let personMinutes = shifts.filter { $0.name == name }.reduce(0) { $0 + $1.effectiveMinutes }
+      salary += Double(personMinutes) / 60.0 * (wages[name] ?? 0)
+    }
+    return (minutes, rest, salary)
   }
 }
 
@@ -416,6 +433,13 @@ enum WorkLogic {
   /// 每行：首列姓名，后续列含时间段（09:00-18:00 / 9点-18点 / 09:00~18:00）；
   /// 首行若为日期表头（如 12/1 12/2）则按列取日期。
   static func parsePastedTable(_ text: String, year: Int? = nil) -> [ShiftRecord] {
+    var found = false
+    return parsePastedTable(text, year: year, dateHeaderFound: &found)
+  }
+
+  /// 带「是否定位到日期表头」回传的解析（A8）：导入时据此给出 toast 而非静默记成今天。
+  static func parsePastedTable(_ text: String, year: Int? = nil,
+                               dateHeaderFound: inout Bool) -> [ShiftRecord] {
     let normalized = normalizeTableText(text)
     let lines = normalized.components(separatedBy: .newlines).filter {
       !$0.trimmingCharacters(in: .whitespaces).isEmpty
@@ -424,18 +448,22 @@ enum WorkLogic {
     let cal = Calendar.current
     let y = year ?? cal.component(.year, from: Date())
 
-    // 时间段正则：H:MM - H:MM（支持 : . 、~ 至 到 和中文"点"）
+    // 时间段正则（A8）：同时支持 9-18 / 9:00-18:00 / 9点-18点。
+    // 分钟段（第 2、4 组）可选，分隔符 : . 点 可选。
     var timeRegex: NSRegularExpression?
     do {
       timeRegex = try NSRegularExpression(
-        pattern: #"(\d{1,2})\s*[:.:点]\s*(\d{1,2})?\s*[-~至到—]\s*(\d{1,2})\s*[:.:点]\s*(\d{1,2})?"#)
+        pattern: #"(\d{1,2})\s*(?:[:.:点]\s*(\d{1,2}))?\s*[-~至到—]\s*(\d{1,2})\s*(?:[:.:点]\s*(\d{1,2}))?"#)
     } catch { return [] }
     guard let regex = timeRegex else { return [] }
 
-    // 日期表头：从首行提取所有 月/日 或 月.日
+    // 日期表头：从首行提取所有 月/日 或 月.日（A8）
     var columnDates: [Date?] = []
     if let first = lines.first, extractDates(first, year: y).count >= 1 {
       columnDates = extractDates(first, year: y)
+      dateHeaderFound = true
+    } else {
+      dateHeaderFound = false
     }
 
     var result: [ShiftRecord] = []
@@ -496,13 +524,14 @@ enum WorkLogic {
       .replacingOccurrences(of: "—", with: "-")
   }
 
-  /// 按 Tab 或连续 2+ 空格分列。
+  /// 按 Tab 或连续 2+ 空格分列（A8：保留空单元格占位，不压缩列索引）。
   private static func splitColumns(_ line: String) -> [String] {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     if trimmed.contains("\t") {
+      // 不 filter 空串：空单元格必须占位，日期才能按原始列下标映射。
       return trimmed.components(separatedBy: "\t").map {
         $0.trimmingCharacters(in: .whitespaces)
-      }.filter { !$0.isEmpty }
+      }
     }
     var parts: [String] = []
     var current = ""
@@ -581,6 +610,10 @@ final class WorkStore: ObservableObject {
   /// 持有 @State 镜像的页面（ReportView）据此判断数据已被清空，避免切后台写回旧值。
   @Published private(set) var resetEpoch: Int = 0
 
+  /// 外部报数填充代次（G1）：小豆 report_fill 每次成功写入递增，
+  /// ReportView 据此把 values/store/savedAt 从仓库同步到本地镜像，避免填充后页面不刷新。
+  @Published private(set) var externalReportEpoch: Int = 0
+
   private let shiftsKey = "work_shifts"
   private let wagesKey = "work_wages"
   private let reportKey = "work_report_values"
@@ -652,6 +685,12 @@ final class WorkStore: ObservableObject {
     Store.shared.setJSON(values, reportKey)
     Store.shared.setString(store, storeKey)
     saveReportAt = Date()
+  }
+
+  /// 外部（小豆 report_fill）写入：保存一次并只递增一次代次（G1）。
+  func applyExternalReport(values: [String: String], store: String) {
+    saveReport(values: values, store: store)
+    externalReportEpoch += 1
   }
 
   /// 自动暂存时间（对齐 v2 _lastSavedAt，概览卡显示"已自动保存 HH:mm"）。

@@ -25,6 +25,8 @@ final class XiaoDouRouter: ObservableObject {
   @Published var detailRequest: XiaoDouDetailRequest?
   @Published var mmTab = 0
   @Published var mmTabToken = 0
+  /// 直播频道筛选关键词（G5）：小豆 live/search 设置，LiveView 观察并过滤当前分组频道。
+  @Published var liveSearchKeyword = ""
   @Published var toast = ""
 
   /// 让调用方在无 UI 上下文时也能反馈执行结果。
@@ -40,6 +42,7 @@ final class XiaoDouRouter: ObservableObject {
     detailRequest = nil
     mmTab = 0
     mmTabToken += 1
+    liveSearchKeyword = ""
   }
 
   // MARK: - 指令入口
@@ -92,7 +95,8 @@ final class XiaoDouRouter: ObservableObject {
       openTV = true
       mmTab = 1
       mmTabToken += 1
-      if !keyword.isEmpty { search(keyword) }
+      // 不再调用 search() 跳到搜索 Tab；直播页自己观察该关键词过滤频道（G5）。
+      liveSearchKeyword = keyword
 
     default:
       break
@@ -123,7 +127,10 @@ final class XiaoDouRouter: ObservableObject {
       for (k, v) in clean {
         values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
       }
-      WorkStore.shared.autosave(values: values, store: Self.string(obj, "store") ?? WorkStore.shared.storeName)
+      WorkStore.shared.applyExternalReport(
+        values: values,
+        store: Self.string(obj, "store") ?? WorkStore.shared.storeName
+      )
       targetTab = 0
       notify("报数已填充")
 
@@ -142,10 +149,13 @@ final class XiaoDouRouter: ObservableObject {
         AppTheme.shared.mode = mode
         AppTheme.shared.applyAppearance()
       }
+      var portChanged = false
       if let port = Self.int(obj, "port"), port > 0 {
         UserDefaults.standard.set(min(max(port, 1), 65535), forKey: "xiaodou.port")
+        portChanged = true
       }
-      notify("设置已更新")
+      // 端口仅保存，XiaoDouServer 监听端口为 let，需重启 App 生效（G4）。
+      notify(portChanged ? "端口已保存，重启 App 后生效" : "设置已更新")
 
     default:
       break
@@ -218,23 +228,34 @@ final class XiaoDouRouter: ObservableObject {
       notify("班次已删除")
     case "shift_add", "shift_upsert", "shift_update":
       guard let s = Self.shift(obj) else { notify("班次参数不完整"); return }
-      if action == "shift_update" { work.updateShift(s) }
-      else if action == "shift_upsert" {
+      if action == "shift_update" {
+        guard work.shifts.contains(where: { $0.id == s.id }) else {
+          notify("未找到对应班次")
+          return
+        }
+        work.updateShift(s)
+        notify("班次已保存")
+      } else if action == "shift_upsert" {
         var updated = s
-        // 用日期键（yyyy-MM-dd）比较，而非 Date 精确相等：
-        // 小豆 JSON 的 "yyyy-MM-dd" 解析为 0 点，UI 创建的 Date 带时分秒，精确匹配会失败变新增。
-        if let matched = work.shifts.first(where: {
-          $0.id == s.id || ($0.name == s.name && WorkLogic.dateKey($0.date) == WorkLogic.dateKey(s.date))
-        }) {
+        // 匹配优先级（G3）：id → 姓名 + 日期(yyyy-MM-dd) + startMinutes 完全匹配。
+        // 同一人同一天两个不同时段应共存，不能再只按姓名+日期匹配。
+        let matched = work.shifts.first(where: { $0.id == s.id })
+          ?? work.shifts.first(where: {
+            $0.name == s.name
+              && WorkLogic.dateKey($0.date) == WorkLogic.dateKey(s.date)
+              && $0.startMinutes == s.startMinutes
+          })
+        if let matched {
           updated.id = matched.id
           work.updateShift(updated)
         } else {
           work.addShift(updated)
         }
+        notify("班次已保存")
       } else {
         work.addShift(s)
+        notify("班次已保存")
       }
-      notify("班次已保存")
     case "shift_import":
       let list = (obj["shifts"] as? [[String: Any]])?.compactMap(Self.shift) ?? []
       guard !list.isEmpty else { notify("没有可导入的班次"); return }
@@ -314,14 +335,27 @@ final class XiaoDouRouter: ObservableObject {
     }
     let start = int(obj, "startMinutes") ?? Self.minutes(string(obj, "start") ?? "09:00")
     let end = int(obj, "endMinutes") ?? Self.minutes(string(obj, "end") ?? "18:00")
-    let recorded = int(obj, "recordedMinutes") ?? Self.minutes(string(obj, "recorded") ?? "540")
+    // 跨 midnight 的实际时长，用作 recorded 缺省值与钳制上界（G2）。
+    var actual = end - start
+    if actual <= 0 { actual += 1440 }
+    actual = max(0, actual)
+    let recorded: Int
+    if let explicit = int(obj, "recordedMinutes") {
+      recorded = explicit
+    } else if let text = string(obj, "recorded"), !text.isEmpty {
+      // 纯数字按分钟；含冒号按 HH:mm；无法解析则回退实际时长（不能解析成 0）。
+      recorded = text.contains(":") ? Self.minutes(text) : (Int(text) ?? actual)
+    } else {
+      recorded = actual
+    }
+    let clamped = max(0, min(actual, recorded))
     return ShiftRecord(
       id: string(obj, "id") ?? UUID().uuidString,
       name: name,
       date: date,
       startMinutes: start,
       endMinutes: end,
-      recordedMinutes: recorded,
+      recordedMinutes: clamped,
       role: string(obj, "role") ?? "",
       staffId: string(obj, "staffId") ?? ""
     )
