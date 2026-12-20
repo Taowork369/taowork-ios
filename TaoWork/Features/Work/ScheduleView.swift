@@ -78,7 +78,7 @@ struct ScheduleView: View {
     }
     .hidesFloatingChrome()
     .onAppear { if name.isEmpty { name = work.myName } }
-    .onChange(of: name) { work.setMyName(name) }
+    .onChange(of: name) { newValue in work.setMyName(newValue) }
     .overlay(alignment: .bottom) { toastView }
     .sheet(isPresented: $showAdd) { addSheet }
     .sheet(isPresented: $showTemplates) { templatesSheet }

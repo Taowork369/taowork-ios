@@ -302,7 +302,7 @@ struct SourceManageView: View {
     .contentShape(Rectangle())
     .onTapGesture {
       if editMode {
-        if card.live { toggle(&$selectedLive, card.id) } else { toggle(&$selectedSources, card.id) }
+        if card.live { toggle($selectedLive, card.id) } else { toggle($selectedSources, card.id) }
       }
     }
   }
