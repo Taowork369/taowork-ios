@@ -399,7 +399,7 @@ struct DetailView: View {
   }
 
   private func toggleFavorite() {
-    let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+    var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
     if favorite { set.insert(item.id) } else { set.remove(item.id) }
     Store.shared.setString(set.joined(separator: ","), "tv.favorites")
   }
