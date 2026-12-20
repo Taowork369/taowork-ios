@@ -9,14 +9,6 @@ struct WorkView: View {
     // 已在 ContentView 的导航栈内，不再嵌 NavigationView，否则系统返回按钮被隐藏。
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        Text("工作")
-          .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
-          .foregroundStyle(theme.primaryText)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, DesignToken.Layout.contentInset)
-          .padding(.top, 8)
-          .padding(.bottom, 14)
-
         NavigationLink(destination: ReportView()) {
           entryCard(symbol: "doc.text.fill", title: "报数",
                     subtitle: "字段录入 · 实时预览 · 一键复制",

@@ -108,6 +108,15 @@ final class XiaoDouServer: ObservableObject {
     running = false
   }
 
+  /// 小豆下发新端口后立即重启监听，避免"端口已保存但连接仍失败"要重启 App。
+  func restart() {
+    let saved = UserDefaults.standard.integer(forKey: "xiaodou.port")
+    let newPort = UInt16(saved == 0 ? 8899 : min(max(saved, 1), 65535))
+    stop()
+    port = newPort
+    start()
+  }
+
   // MARK: - HTTP
 
   private func handle(_ connection: NWConnection) {

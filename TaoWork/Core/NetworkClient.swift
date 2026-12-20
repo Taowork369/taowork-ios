@@ -28,8 +28,14 @@ final class NetworkClient {
   private let lock = NSLock()
 
   /// 全局并发闸门：配置 / 直播 / 列表 / 详情 / 聚合共用，最多 8 个在飞。
-  /// 50-60 源时防止 80 个请求同时打满并一起超时，弱网下尤其关键。
-  private let gate = DispatchSemaphore(value: 8)
+  /// 用 OperationQueue 限制等待线程数，避免 50-60 源时 GCD 全局队列被 semaphore.wait 占满
+  /// 导致线程爆炸 / 主界面卡死闪退。
+  private let workerQueue: OperationQueue = {
+    let queue = OperationQueue()
+    queue.name = "com.taowork.network"
+    queue.maxConcurrentOperationCount = 8
+    return queue
+  }()
 
   /// 同 cacheKey（无 key 时按 url）正在请求的调用方列表：后续调用追加回调，不重复发请求。
   private struct InFlight {
@@ -105,18 +111,20 @@ final class NetworkClient {
     lock.unlock()
     guard shouldStart else { return }
 
-    DispatchQueue.global(qos: .utility).async { [weak self] in
+    workerQueue.addOperation { [weak self] in
       guard let self else { return }
-      self.gate.wait()
+      // 只在 OperationQueue 的 8 个工作线程上等待，网络回调结束即释放槽位。
+      let finished = DispatchSemaphore(value: 0)
       self.dataTask(url: url, attempt: 0) { data in
-        self.gate.signal()
         if let data, let key = cacheKey { self.remember(key, data) }
         var callbacks: [(Data?) -> Void] = []
         self.lock.lock()
         callbacks = self.inFlight.removeValue(forKey: flightKey)?.callbacks ?? []
         self.lock.unlock()
         for callback in callbacks { callback(data) }
+        finished.signal()
       }
+      finished.wait()
     }
   }
 

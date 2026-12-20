@@ -103,8 +103,13 @@ struct ContentView: View {
       tv.reload()
     case "source/add":
       if let name = jsonString(body, "name"), let input = jsonString(body, "input") {
-        // 批量接口带 reload：单条导入后也立即刷新内容。
-        tv.addSources([TVSource(name: name, input: input)], reload: true)
+        // 按内容探测：动态 m3u（.php/.nzk）也要存成直播源，否则直播页读不到。
+        tv.classifyAndAdd(name: name, input: input) { ok, _, message in
+          DispatchQueue.main.async {
+            if ok { tv.reloadAll() }
+            XiaoDouRouter.shared.notify("\(ok ? "已添加" : "添加失败") · \(message)")
+          }
+        }
       }
     case "source/add-many":
       if let arr = jsonArray(body, "sources") {
@@ -114,8 +119,21 @@ struct ContentView: View {
           guard !input.isEmpty else { return nil }
           return TVSource(name: name, input: input)
         }
-        tv.addSources(list, reload: false)
-        tv.reloadAll()  // 循环结束统一刷新一次，避免每条源各 reload 一次。
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var added = 0
+        for source in list {
+          group.enter()
+          tv.classifyAndAdd(name: source.name, input: source.input) { ok, _, _ in
+            lock.lock()
+            if ok { added += 1 }
+            lock.unlock()
+            group.leave()
+          }
+        }
+        group.notify(queue: .main) {
+          if added > 0 { tv.reloadAll() }
+        }
       }
     case "source/delete":
       if let input = jsonString(body, "input") { tv.removeSource(input: input) }
@@ -135,10 +153,9 @@ struct ContentView: View {
         }
       }
     case "source/clear":
-      tv.saveSources([])
+      // 走批量删除的内部清理：内存 items/sites 一起复位并回到引导态。
+      tv.removeSources(inputs: tv.savedSources().map(\.input))
       tv.saveLiveURLs([])
-      tv.clearCache()
-      tv.reload()
     case "source/select":
       if let input = jsonString(body, "input") {
         tv.setActiveSource(input)

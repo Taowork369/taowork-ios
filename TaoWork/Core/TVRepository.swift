@@ -375,11 +375,17 @@ final class TVRepository: ObservableObject {
   private var applyWork: DispatchWorkItem?
   /// 本轮已调度拉取的站点（静默刷新用于补拉新增站）。
   private var fetchedSiteAPIs: Set<String> = []
-  private var loadBaseline: [VodItem] = []
   /// 全源线路聚合缓存（按规范化片名，5 分钟）与请求代际。
+  /// 聚合详情顺带回传的主站元信息（简介 / 大封面），首包到达即可渐进显示。
+  struct AggregateMeta {
+    var content: String = ""
+    var pic: String = ""
+    var hasValue: Bool { !content.isEmpty || !pic.isEmpty }
+  }
   private struct AggregateCacheEntry {
     let at: Date
     let lines: [VodPlayLine]
+    let meta: AggregateMeta
   }
   private var aggregateCache: [String: AggregateCacheEntry] = [:]
   private var aggregateGeneration: UInt64 = 0
@@ -470,6 +476,8 @@ final class TVRepository: ObservableObject {
     if silent, !sites.isEmpty {
       fetchAllItems(silent: true, generation: gen)
     }
+    // 记下预拉阶段已覆盖的站点，配置解析后据此判断是否真的出现新站。
+    let prefetchedAPIs = fetchedSiteAPIs
     resolveAllConfigs(from: saved, generation: gen) { [weak self] in
       guard let strongSelf = self, strongSelf.loadGeneration == gen else { return }
       if strongSelf.sites.isEmpty && strongSelf.liveGroups.isEmpty {
@@ -479,9 +487,14 @@ final class TVRepository: ObservableObject {
         }
         return
       }
-      if silent && !strongSelf.fetchedSiteAPIs.isEmpty {
-        strongSelf.fetchAllItems(silent: true, generation: gen, additionalOnly: true)
-      } else {
+      // 已有预拉（旧站缓存）且配置解析出新站时，必须在新代际里做一次全量拉取：
+      // 旧代际回调会被 gen == loadGeneration 丢弃，避免两套 slotResults/baseline 并行互相覆盖。
+      let hasNewSites = strongSelf.sites.contains { !prefetchedAPIs.contains($0.api) }
+      if silent && !prefetchedAPIs.isEmpty && hasNewSites {
+        let gen2 = strongSelf.nextGeneration()
+        strongSelf.fetchAllItems(silent: true, generation: gen2)
+      } else if !silent || prefetchedAPIs.isEmpty {
+        // 冷启动没有预拉时仍需首次拉取；已有预拉且无新站时什么都不做。
         strongSelf.fetchAllItems(silent: silent, generation: gen)
       }
     }
@@ -595,7 +608,6 @@ final class TVRepository: ObservableObject {
     applyWork = nil
     pendingApply = nil
     fetchedSiteAPIs = []
-    loadBaseline = []
     failedSites.removeAll()
     aggregateCache.removeAll()
     categoryIndex = [:]
@@ -1292,7 +1304,6 @@ final class TVRepository: ObservableObject {
     done: @escaping () -> Void
   ) {
     let gen = generation ?? loadGeneration
-    let startedAt = Date()
     let group = DispatchGroup()
     let lock = NSLock()
     var allSites: [MaccmsSite] = []
@@ -1345,7 +1356,6 @@ final class TVRepository: ObservableObject {
       }
       strongSelf.mergeLiveGroups()
       strongSelf.persistCache()
-      print("[TV] 配置解析 \(sources.count) 源 / \(strongSelf.sites.count) 站点，耗时 \(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
 
       // P0-1：配置里 lives[].url 刚入库，直播并行后台加载，但绝不阻塞点播列表。
       // 慢直播源最多拖 6s（loadLiveChannels 内部总超时），点播这里立即 done()。
@@ -1553,14 +1563,11 @@ final class TVRepository: ObservableObject {
 
   private func fetchAllItems(
     silent: Bool = false,
-    generation: UInt64? = nil,
-    additionalOnly: Bool = false
+    generation: UInt64? = nil
   ) {
     let gen = generation ?? loadGeneration
     guard gen == loadGeneration else { return }
-    let startedAt = Date()
     let baseline = items
-    loadBaseline = baseline
     let lock = NSLock()
     if !silent {
       lock.lock(); failedSites.removeAll(); lock.unlock()
@@ -1568,11 +1575,9 @@ final class TVRepository: ObservableObject {
 
     // 覆盖用户导入的全部源（原 12 个上限导致导入 50-60 个源只用到 12 个，内容不完整）。
     // 实际并发由 NetworkClient 的 8 槽全局闸门控制，槽位顺序与增量合并顺序不变。
-    let allTargets = Array(sites.prefix(80))
-    let targets = additionalOnly
-      ? allTargets.filter { !fetchedSiteAPIs.contains($0.api) }
-      : allTargets
-    fetchedSiteAPIs.formUnion(targets.map { $0.api })
+    let targets = Array(sites.prefix(80))
+    let targetAPIs = Set(targets.map { $0.api })
+    fetchedSiteAPIs.formUnion(targetAPIs)
     guard !targets.isEmpty else {
       if !silent, items.isEmpty {
         state = .failed("未找到可用采集站，请到「我的 · 订阅源」添加")
@@ -1612,7 +1617,7 @@ final class TVRepository: ObservableObject {
       if let hit, Date().timeIntervalSince(hit.date) < cacheTTL {
         lock.lock()
         slotResults[index] = hit.items
-        let snapshot = mergedWithBaseline(merged(), baseline)
+        let snapshot = mergedWithBaseline(merged(), baseline, targetAPIs)
         lock.unlock()
         DispatchQueue.main.async { [weak self] in
           self?.applyIncremental(snapshot, silent: silent, generation: gen)
@@ -1646,7 +1651,7 @@ final class TVRepository: ObservableObject {
         lock.lock()
         strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
         slotResults[index] = parsed
-        let snapshot = strongSelf.mergedWithBaseline(merged(), baseline)
+        let snapshot = strongSelf.mergedWithBaseline(merged(), baseline, targetAPIs)
         lock.unlock()
         DispatchQueue.main.async { [weak self] in
           self?.applyIncremental(snapshot, silent: silent, generation: gen)
@@ -1660,8 +1665,8 @@ final class TVRepository: ObservableObject {
       strongSelf.applyWork?.cancel()
       strongSelf.applyWork = nil
       strongSelf.pendingApply = nil
-      let final = strongSelf.mergedWithBaseline(merged(), baseline)
-      let stable = strongSelf.restorePicQuality(final, from: baseline)
+      let final = strongSelf.mergedWithBaseline(merged(), baseline, targetAPIs)
+      let stable = strongSelf.restorePicQuality(final, from: baseline, allowedAPIs: targetAPIs)
       // 真实分类按 name 去重（保序），多源同名分类只保留一个。
       if !collectedCategories.isEmpty {
         var seenCat = Set<String>()
@@ -1672,7 +1677,6 @@ final class TVRepository: ObservableObject {
         strongSelf.assignItems(stable)
         strongSelf.persistCache()
       }
-      print("[TV] 列表拉取 \(targets.count) 站，成功 \(strongSelf.items.count) 条，耗时 \(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
       if !silent {
         strongSelf.state = strongSelf.items.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
       }
@@ -1703,8 +1707,13 @@ final class TVRepository: ObservableObject {
   /// 1) 站内按 (siteApi, vodId) 唯一，避免跨站撞号互相挤掉；
   /// 2) 跨站按规范化片名归并，封面非空优先，平手取槽位靠前；
   /// 3) 落选者记入 altSources，供详情页全源线路聚合；
-  /// 4) 本轮快照缺的 baseline 条目保留，无封面条目从 baseline 继承封面。
-  fileprivate func mergedWithBaseline(_ snapshot: [VodItem], _ baseline: [VodItem]) -> [VodItem] {
+  /// 4) baseline 只回补当前生效站点（或旧缓存空 siteApi）的条目，且按规范化片名判重，
+  ///    同名不再追加第二张卡片，只给已有条目补封面。
+  fileprivate func mergedWithBaseline(
+    _ snapshot: [VodItem],
+    _ baseline: [VodItem],
+    _ allowedAPIs: Set<String>
+  ) -> [VodItem] {
     var slots: [[VodItem]] = []
     var slotIndexByKey: [String: Int] = [:]
     var merged: [VodItem] = []
@@ -1753,14 +1762,33 @@ final class TVRepository: ObservableObject {
     // 上面的 append 顺序等价于原 snapshot 顺序；槽位号只用于稳定性判断。
     var result = merged
     var seen = Set(result.map { itemKey($0) })
-    for old in baseline where seen.insert(itemKey(old)).inserted {
+    var baselineNameIndex: [String: Int] = [:]
+    for (index, item) in result.enumerated() {
+      let norm = Self.normalizedTitle(item.name)
+      if !norm.isEmpty { baselineNameIndex[norm] = index }
+    }
+    for old in baseline {
+      // 已删除源 / 切单源后不在本轮 targets 里的条目绝不回补，避免被 persistCache 固化。
+      guard old.siteApi.isEmpty || allowedAPIs.contains(old.siteApi) else { continue }
+      guard seen.insert(itemKey(old)).inserted else { continue }
+      let norm = Self.normalizedTitle(old.name)
+      if !norm.isEmpty, let at = baselineNameIndex[norm] {
+        // 同名跨站只保留一条；仅在本轮条目缺封面时继承 baseline 封面。
+        if result[at].pic.isEmpty, !old.pic.isEmpty {
+          result[at] = result[at].withPic(old.pic)
+        }
+        continue
+      }
+      if !norm.isEmpty { baselineNameIndex[norm] = result.count }
       result.append(old)
     }
     return result.map { item in
       guard item.pic.isEmpty else { return item }
       if let good = baseline.first(where: { candidate in
-        !candidate.pic.isEmpty && (itemKey(candidate) == itemKey(item)
-          || Self.normalizedTitle(candidate.name) == Self.normalizedTitle(item.name))
+        (candidate.siteApi.isEmpty || allowedAPIs.contains(candidate.siteApi))
+          && !candidate.pic.isEmpty
+          && (itemKey(candidate) == itemKey(item)
+            || Self.normalizedTitle(candidate.name) == Self.normalizedTitle(item.name))
       }) {
         return item.withPic(good.pic)
       }
@@ -1781,15 +1809,34 @@ final class TVRepository: ObservableObject {
     return out.lowercased()
   }
 
-  /// 最终质量闸门：本轮有效封面数少于基线时，把基线的有封面条目补回再持久化。
-  private func restorePicQuality(_ current: [VodItem], from baseline: [VodItem]) -> [VodItem] {
+  /// 最终质量闸门：本轮有效封面数少于基线时，把仍生效站点的有封面条目补回再持久化。
+  /// 与 mergedWithBaseline 同样按生效站点过滤，并按规范化片名判重，避免删源后"复活"或重复卡片。
+  private func restorePicQuality(
+    _ current: [VodItem],
+    from baseline: [VodItem],
+    allowedAPIs: Set<String>
+  ) -> [VodItem] {
+    let eligible = baseline.filter { $0.siteApi.isEmpty || allowedAPIs.contains($0.siteApi) }
     let currentPics = current.filter { !$0.pic.isEmpty }.count
-    let baselinePics = baseline.filter { !$0.pic.isEmpty }.count
+    let baselinePics = eligible.filter { !$0.pic.isEmpty }.count
     guard currentPics < baselinePics else { return current }
     var out = current
     var seen = Set(out.map { itemKey($0) })
-    for old in baseline where !old.pic.isEmpty {
-      if seen.insert(itemKey(old)).inserted { out.append(old) }
+    var nameIndex: [String: Int] = [:]
+    for (index, item) in out.enumerated() {
+      let norm = Self.normalizedTitle(item.name)
+      if !norm.isEmpty { nameIndex[norm] = index }
+    }
+    for old in eligible where !old.pic.isEmpty {
+      let norm = Self.normalizedTitle(old.name)
+      if !norm.isEmpty, let at = nameIndex[norm] {
+        if out[at].pic.isEmpty { out[at] = out[at].withPic(old.pic) }
+        continue
+      }
+      if seen.insert(itemKey(old)).inserted {
+        if !norm.isEmpty { nameIndex[norm] = out.count }
+        out.append(old)
+      }
     }
     return out
   }
@@ -1967,32 +2014,43 @@ final class TVRepository: ObservableObject {
   /// - finished=false：还有站点在聚合；finished=true：全部结束。
   func aggregatedDetail(
     for item: VodItem,
-    onUpdate: @escaping (_ lines: [VodPlayLine], _ finished: Bool) -> Void
+    onUpdate: @escaping (_ lines: [VodPlayLine], _ meta: AggregateMeta, _ finished: Bool) -> Void
   ) {
     aggregateGeneration += 1
     let token = aggregateGeneration
     let key = Self.normalizedTitle(item.name)
     if let hit = aggregateCache[key],
        Date().timeIntervalSince(hit.at) < NetworkClient.TTL.detail {
-      DispatchQueue.main.async { onUpdate(hit.lines, true) }
+      DispatchQueue.main.async { onUpdate(hit.lines, hit.meta, true) }
       return
     }
 
-    let allSites = Array(sites.prefix(80))
-    let mainSite = allSites.first { $0.api == item.siteApi } ?? allSites.first
+    // 退避期内的站点不参与聚合；非主站最多再取 20 个，控制扇出。
+    let lock = NSLock()
+    let now = Date()
+    lock.lock()
+    let backoff = failedSites
+    lock.unlock()
+    let availableSites = sites.prefix(80).filter { site in
+      guard let until = backoff[site.api]?.addingTimeInterval(siteBackoff) else { return true }
+      return until <= now
+    }
+    let mainSite = availableSites.first { $0.api == item.siteApi } ?? availableSites.first
     var ordered: [MaccmsSite] = []
     if let mainSite { ordered.append(mainSite) }
-    ordered.append(contentsOf: allSites.filter { $0.api != mainSite?.api })
+    ordered.append(contentsOf: availableSites.filter { $0.api != mainSite?.api }.prefix(20))
     guard !ordered.isEmpty else {
-      DispatchQueue.main.async { onUpdate([], true) }
+      DispatchQueue.main.async { onUpdate([], AggregateMeta(), true) }
       return
     }
 
-    let lock = NSLock()
     var snapshots: [String: [VodPlayLine]] = [:]
+    var meta = AggregateMeta()
     let group = DispatchGroup()
 
     func emit(finished: Bool) {
+      // 字典遍历必须在锁内完成：回调线程上无锁读 snapshots 会与 finishSite 并发写崩溃。
+      lock.lock()
       var out: [VodPlayLine] = []
       var seen: Set<String> = []
       // 主站线路在最前，其余按 sites 槽位顺序；URL 完全相同的线路去重。
@@ -2004,11 +2062,13 @@ final class TVRepository: ObservableObject {
           out.append(line)
         }
       }
+      let metaSnapshot = meta
+      lock.unlock()
       DispatchQueue.main.async {
         guard token == self.aggregateGeneration else { return }
-        onUpdate(out, finished)
+        onUpdate(out, metaSnapshot, finished)
         if finished, !out.isEmpty {
-          self.aggregateCache[key] = AggregateCacheEntry(at: Date(), lines: out)
+          self.aggregateCache[key] = AggregateCacheEntry(at: Date(), lines: out, meta: metaSnapshot)
         }
       }
     }
@@ -2029,6 +2089,7 @@ final class TVRepository: ObservableObject {
       ) { [weak self] text in
         guard let self else { group.leave(); return }
         var lines: [VodPlayLine] = []
+        var siteMeta = AggregateMeta()
         let missingIDs: [String]
         if let text, !text.isEmpty {
           let result = self.parseAggregateRows(
@@ -2037,6 +2098,7 @@ final class TVRepository: ObservableObject {
           )
           lines = result.lines
           missingIDs = result.missingIDs
+          if isMain { siteMeta = AggregateMeta(content: result.content, pic: result.pic) }
         } else {
           missingIDs = []
         }
@@ -2044,6 +2106,10 @@ final class TVRepository: ObservableObject {
         func finishSite() {
           lock.lock()
           snapshots[site.api] = lines
+          if isMain {
+            if !siteMeta.content.isEmpty { meta.content = siteMeta.content }
+            if !siteMeta.pic.isEmpty { meta.pic = siteMeta.pic }
+          }
           lock.unlock()
           emit(finished: false)
           group.leave()
@@ -2070,6 +2136,10 @@ final class TVRepository: ObservableObject {
             guard let detail = parsed, self.nameMatches(detail.name, item.name) else { return }
             nestedLock.lock()
             lines.append(contentsOf: detail.lines)
+            if isMain {
+              if !detail.content.isEmpty { siteMeta.content = detail.content }
+              if !detail.pic.isEmpty { siteMeta.pic = detail.pic }
+            }
             nestedLock.unlock()
           }
         }
@@ -2084,6 +2154,8 @@ final class TVRepository: ObservableObject {
   private struct AggregateParseResult {
     var lines: [VodPlayLine] = []
     var missingIDs: [String] = []
+    var content: String = ""
+    var pic: String = ""
   }
 
   /// 解析聚合响应：JSON list 多允许多个同名条目；XML 用 detail 解析器。
@@ -2105,6 +2177,8 @@ final class TVRepository: ObservableObject {
         tagged.sourceName = sourceName
         return tagged
       }
+      result.content = detail.content
+      result.pic = Self.normalizePic(detail.pic, base: site.api)
       if !lines.isEmpty {
         result.lines = lines
       } else if !detail.id.isEmpty {
@@ -2119,6 +2193,14 @@ final class TVRepository: ObservableObject {
       guard nameMatches(title, expectedName) else { continue }
       let year = VodItem.firstString(row["vod_year"], row["year"])
       guard Self.yearCompatible(year, expectedYear) else { continue }
+      // 简介 / 大封面即使本行没有播放地址也要带回，主站命中后即可渐进显示。
+      let content = VodItem.firstString(row["vod_content"], row["content"])
+      if result.content.isEmpty, !content.isEmpty { result.content = content }
+      let rawPic = VodItem.firstString(row["vod_pic"], row["pic"], row["vod_pic_thumb"],
+                                       row["vod_pic_slide"], row["small_pic"])
+      if result.pic.isEmpty, !rawPic.isEmpty {
+        result.pic = Self.normalizePic(rawPic, base: site.api)
+      }
       let playText = VodItem.firstString(row["vod_play_url"], row["play_url"])
       if !playText.isEmpty {
         let parsed = Self.parseLines(

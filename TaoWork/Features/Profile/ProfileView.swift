@@ -154,9 +154,6 @@ struct ProfileView: View {
         navigationRow(symbol: "externaldrive.connected.to.line.below", title: "小豆连接设置") {
           XiaoDouSettingsView()
         }
-        navigationRow(symbol: "clock.arrow.circlepath", title: "工作（报数 · 工时）") {
-          WorkView()
-        }
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)

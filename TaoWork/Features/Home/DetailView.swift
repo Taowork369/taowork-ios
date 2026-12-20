@@ -512,10 +512,19 @@ struct DetailView: View {
     didStartLoad = true
     isLoading = true
     isAggregating = true
-    tv.aggregatedDetail(for: item) { lines, finished in
+    tv.aggregatedDetail(for: item) { lines, meta, finished in
       self.aggregatedLines = lines
       self.isAggregating = !finished
       self.isLoading = false
+      // 主站详情的简介 / 大封面随聚合首包渐进回传，不再等全部站点结束。
+      if meta.hasValue {
+        self.detail = VodDetail(
+          id: item.id, name: item.name,
+          pic: meta.pic.isEmpty ? item.pic : meta.pic,
+          content: meta.content, remarks: item.remarks, lines: []
+        )
+        if !meta.pic.isEmpty { self.heroPic = meta.pic }
+      }
       if self.selectedLineID.isEmpty || !lines.contains(where: { $0.id == self.selectedLineID }) {
         self.selectedLineID = lines.first?.id ?? ""
       }

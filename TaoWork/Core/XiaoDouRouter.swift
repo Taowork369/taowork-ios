@@ -154,8 +154,9 @@ final class XiaoDouRouter: ObservableObject {
         UserDefaults.standard.set(min(max(port, 1), 65535), forKey: "xiaodou.port")
         portChanged = true
       }
-      // 端口仅保存，XiaoDouServer 监听端口为 let，需重启 App 生效（G4）。
-      notify(portChanged ? "端口已保存，重启 App 后生效" : "设置已更新")
+      // 端口立即生效：重启本地监听，避免小豆按新端口连接一直失败。
+      if portChanged { XiaoDouServer.shared.restart() }
+      notify(portChanged ? "端口已更新，小豆可重新连接" : "设置已更新")
 
     default:
       break
