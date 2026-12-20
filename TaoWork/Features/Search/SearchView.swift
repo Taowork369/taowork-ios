@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 搜索页：搜索框 + 搜索历史 + 热门搜索 + 结果双列网格。
-/// 输入即本地即时筛选，回车/点搜索触发跨站网络搜索（TVRepository.search 并行多站）。
+/// 输入即本地即时筛选；回车/点搜索「提交」后才触发跨站网络搜索（TVRepository.search 并行多站）。
+/// committedQuery 区分「正在输入」与「已提交」；searchToken 作废过期请求，避免旧结果覆盖新词。
 /// HIG `search-fields.md` / `searching.md`：搜索框常驻可见，结果即时反馈。
 /// 美化：统一 Rounded 标题、continuous 圆角、卡片 stagger 进场、单强调色。
 struct SearchView: View {
@@ -11,7 +12,10 @@ struct SearchView: View {
 
   @State private var query: String = ""
   @State private var history: [String] = Store.shared.json([String].self, "search_history") ?? []
-  @State private var committed: Bool = false
+  /// 已提交的网络搜索词。为空表示当前只是输入态，只展示本地命中。
+  @State private var committedQuery: String = ""
+  /// 每次输入变化 / 提交 / 清空都换新，回调里校验，作废旧请求。
+  @State private var searchToken = UUID()
   @State private var remoteResults: [VodItem] = []
   @State private var isSearching = false
   @FocusState private var focused: Bool
@@ -23,14 +27,36 @@ struct SearchView: View {
     GridItem(.flexible(), spacing: 12),
   ]
 
-  private var results: [VodItem] {
-    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+  private var trimmedQuery: String {
+    query.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// 是否已提交且输入未再变化。
+  private var isCommitted: Bool {
+    !committedQuery.isEmpty && trimmedQuery == committedQuery
+  }
+
+  private var localHits: [VodItem] {
+    let q = trimmedQuery
     guard !q.isEmpty else { return [] }
-    // 先给即时本地反馈；本地无命中时展示跨站搜索结果。
-    let local = tv.items.filter {
+    return tv.items.filter {
       $0.name.localizedCaseInsensitiveContains(q) || $0.category.contains(q)
     }
-    return local.isEmpty ? remoteResults : local
+  }
+
+  private var results: [VodItem] {
+    let q = trimmedQuery
+    guard !q.isEmpty else { return [] }
+    let local = localHits
+    // 未提交：只给即时本地反馈，不展示任何远程结果。
+    guard isCommitted else { return local }
+    // 已提交：本地 + 远程按 id 去重，本地在前。本地有 1 条也不能吞掉远程多条。
+    var seen: Set<String> = []
+    var merged: [VodItem] = []
+    for item in local + remoteResults where seen.insert(item.id).inserted {
+      merged.append(item)
+    }
+    return merged
   }
 
   var body: some View {
@@ -38,7 +64,7 @@ struct SearchView: View {
       VStack(spacing: 0) {
         searchBar
         ScrollView(.vertical, showsIndicators: false) {
-          if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          if trimmedQuery.isEmpty {
             discoverView
           } else {
             resultView
@@ -52,10 +78,21 @@ struct SearchView: View {
     }
     .navigationViewStyle(.stack)
     .onAppear { tv.loadIfNeeded() }
-    // 小豆 search / find：填入关键词并立即执行跨站搜索。
+    // 输入变化：立即清空远程结果与加载态，并作废进行中的请求。
+    // query == committedQuery 说明是程序化提交（小豆 / 热门词），即将或已经 commitSearch，不在此处失效。
+    .onChange(of: query) { _ in
+      guard trimmedQuery != committedQuery else { return }
+      searchToken = UUID()
+      remoteResults = []
+      isSearching = false
+    }
+    // 小豆 search / find：填入关键词并走同一 commitSearch，保证输入框/历史/结果一致。
     .onReceive(router.$searchToken) { _ in
       guard router.searchToken > 0 else { return }
-      query = router.searchQuery
+      let q = router.searchQuery
+      // 先标记已提交，避免随后的 onChange 把刚发起的请求作废。
+      committedQuery = q
+      query = q
       commitSearch()
     }
   }
@@ -74,12 +111,7 @@ struct SearchView: View {
           .focused($focused)
           .onSubmit { commitSearch() }
         if !query.isEmpty {
-          Button {
-            query = ""
-            committed = false
-            remoteResults = []
-            isSearching = false
-          } label: {
+          Button { clearAll() } label: {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(theme.tertiaryText)
           }
@@ -177,7 +209,7 @@ struct SearchView: View {
   private var resultView: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Text("结果 · \(results.count)")
+        Text(isCommitted ? "共 \(results.count) 条结果" : "本地 \(results.count) 条 · 按搜索键搜索全网")
           .font(AppFont.callout(.semibold))
           .foregroundStyle(theme.tertiaryText)
         Spacer()
@@ -195,7 +227,7 @@ struct SearchView: View {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 32, weight: .regular))
             .foregroundStyle(theme.tertiaryText)
-          Text(isSearching ? "正在跨站搜索…" : "没有找到「\(query)」相关内容")
+          Text(emptyMessage)
             .font(AppFont.callout())
             .foregroundStyle(theme.secondaryText)
         }
@@ -216,6 +248,12 @@ struct SearchView: View {
       }
     }
     .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
+  }
+
+  private var emptyMessage: String {
+    if isSearching { return "正在跨站搜索…" }
+    if !isCommitted { return "按键盘搜索键搜索全网" }
+    return "没有找到「\(query)」相关内容"
   }
 
   /// 搜索结果封面必须与 CatalogView.gridCard / TVHomeView.posterCard 完全一致：
@@ -240,20 +278,38 @@ struct SearchView: View {
     }
   }
 
+  // MARK: - 动作
+
+  private func clearAll() {
+    query = ""
+    committedQuery = ""
+    searchToken = UUID()   // 作废进行中的搜索
+    remoteResults = []
+    isSearching = false
+  }
+
   private func commitSearch() {
-    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let q = trimmedQuery
     guard !q.isEmpty else { return }
-    committed = true
-    if !history.contains(q) {
-      history.insert(q, at: 0)
-      if history.count > 8 { history.removeLast() }
-      Store.shared.setJSON(history, "search_history")
-    }
+    committedQuery = q
+
+    // 历史：去重、最多 8 条、最新置顶。
+    history.removeAll { $0 == q }
+    history.insert(q, at: 0)
+    if history.count > 8 { history = Array(history.prefix(8)) }
+    Store.shared.setJSON(history, "search_history")
+
+    // 换新 token，回调只认本次请求；旧请求即使晚到也不会覆盖新词结果。
+    searchToken = UUID()
+    let token = searchToken
     remoteResults = []
     isSearching = true
     tv.search(keyword: q) { found in
-      self.remoteResults = found
-      self.isSearching = false
+      DispatchQueue.main.async {
+        guard token == self.searchToken else { return }
+        self.remoteResults = found
+        self.isSearching = false
+      }
     }
   }
 }
