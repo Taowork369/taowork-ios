@@ -364,9 +364,13 @@ final class TVRepository: ObservableObject {
   /// 代际 token：reload / reloadAll / 小豆 reload 不叠加，旧回调全部作废。
   private var loadGeneration: UInt64 = 0
   private var liveGeneration: UInt64 = 0
-  /// 失败站点内存退避 3 分钟；用户手动 reload 时清空。
+  /// 失败站点内存退避 60s + 0…30s 随机抖动；抖动在写入失败时刻固定，避免每次读取变化。
   private var failedSites: [String: Date] = [:]
-  private let siteBackoff: TimeInterval = 180
+  private let siteBackoff: TimeInterval = 60
+  /// 合并 / 持久化全部离开主线程；persistWork 做 1.5s 防抖，避免多源回调反复编码落盘。
+  private let computeQueue = DispatchQueue(label: "com.taowork.tv.compute", qos: .utility)
+  private let persistQueue = DispatchQueue(label: "com.taowork.tv.persist", qos: .utility)
+  private var persistWork: DispatchWorkItem?
   /// 分类过滤索引：items 变化时算一次，避免每次 items 变化全表 filter。
   private var categoryIndex: [String: [VodItem]] = [:]
   /// 增量快照节流：主线程 280ms 合并多次 apply，只写一次 items。
@@ -425,8 +429,13 @@ final class TVRepository: ObservableObject {
   func loadIfNeeded() {
     if case .idle = state {
       let hasCache = restoreCache()
-      state = hasCache ? .loaded : .loading
-      refreshIfStale(force: !hasCache)
+      if hasCache {
+        state = .loaded
+        refreshIfStale(force: false)
+      } else {
+        // 无缓存必须走非静默 reload：未导入源时落到明确的引导失败态，绝不停在 loading。
+        reload()
+      }
     }
   }
 
@@ -551,17 +560,28 @@ final class TVRepository: ObservableObject {
     return restored
   }
 
-  private func persistCache() {
-    let defaults = UserDefaults.standard
+  /// 持久化防抖：主线程只取值类型快照，1.5s 后在私有队列编码并写 UserDefaults。
+  /// 多源回调密集到达时只落一次盘，JSON 编解码绝不占主线程。
+  private func schedulePersist() {
     let config = CachedConfig(sites: sites, liveGroups: liveGroups, parses: parses,
                               sourceName: sourceName,
                               embeddedLiveGroups: embeddedLiveGroups,
                               manualLiveGroups: manualLiveGroups,
                               vodCategories: vodCategories)
-    if let data = try? JSONEncoder().encode(config) { defaults.set(data, forKey: configCacheKey) }
     let box = CachedItems(version: itemsCacheVersion, items: items)
-    if let data = try? JSONEncoder().encode(box) { defaults.set(data, forKey: itemsCacheKey) }
-    defaults.set(Date().timeIntervalSince1970, forKey: cacheTimeKey)
+    let stamp = Date().timeIntervalSince1970
+    persistWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.persistQueue.async {
+        let defaults = UserDefaults.standard
+        if let data = try? JSONEncoder().encode(config) { defaults.set(data, forKey: self.configCacheKey) }
+        if let data = try? JSONEncoder().encode(box) { defaults.set(data, forKey: self.itemsCacheKey) }
+        defaults.set(stamp, forKey: self.cacheTimeKey)
+      }
+    }
+    persistWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
   }
 
   /// 统一赋值入口：items 变化时同步重建分类索引，避免每次筛选全表 filter。
@@ -585,6 +605,8 @@ final class TVRepository: ObservableObject {
 
   /// 清空缓存（卸载源 / 一键清空时调用）。
   func clearCache() {
+    persistWork?.cancel()
+    persistWork = nil
     let defaults = UserDefaults.standard
     defaults.removeObject(forKey: configCacheKey)
     defaults.removeObject(forKey: itemsCacheKey)
@@ -606,6 +628,8 @@ final class TVRepository: ObservableObject {
     aggregateGeneration += 1
     applyWork?.cancel()
     applyWork = nil
+    persistWork?.cancel()
+    persistWork = nil
     pendingApply = nil
     fetchedSiteAPIs = []
     failedSites.removeAll()
@@ -964,7 +988,7 @@ final class TVRepository: ObservableObject {
         guard strongSelf.liveGeneration == gen else { done(); return }
         strongSelf.manualLiveGroups = result
         strongSelf.mergeLiveGroups()
-        strongSelf.persistCache()
+        strongSelf.schedulePersist()
         done()
       }
     }
@@ -1317,7 +1341,10 @@ final class TVRepository: ObservableObject {
       NetworkClient.shared.fetchData(
         source.input,
         cacheKey: "config|" + source.input,
-        ttl: NetworkClient.TTL.config
+        ttl: NetworkClient.TTL.config,
+        priority: .interactive,
+        timeout: 6,
+        retries: 0
       ) { [weak self] data in
         defer { group.leave() }
         guard let strongSelf = self, let data, !data.isEmpty else { return }
@@ -1355,7 +1382,7 @@ final class TVRepository: ObservableObject {
         strongSelf.sourceName = names.joined(separator: " · ")
       }
       strongSelf.mergeLiveGroups()
-      strongSelf.persistCache()
+      strongSelf.schedulePersist()
 
       // P0-1：配置里 lives[].url 刚入库，直播并行后台加载，但绝不阻塞点播列表。
       // 慢直播源最多拖 6s（loadLiveChannels 内部总超时），点播这里立即 done()。
@@ -1383,7 +1410,7 @@ final class TVRepository: ObservableObject {
         // V2 语义：配置里的 lives[].url 是 m3u 地址，存下来供直播页下载解析。
         for u in parsedLiveURLs { strongSelf.addLiveURL(u) }
         strongSelf.mergeLiveGroups()
-        if ok { strongSelf.persistCache() }
+        if ok { strongSelf.schedulePersist() }
         done(ok)
       }
     }
@@ -1510,7 +1537,11 @@ final class TVRepository: ObservableObject {
     categoryLoading.insert(categoryID)
     categoryCallbacks[categoryID, default: []].append(done)
 
-    let targets = Array(sites.prefix(8))
+    let now = Date()
+    let targets = sites.filter { site in
+      guard let until = failedSites[site.api]?.addingTimeInterval(siteBackoff) else { return true }
+      return until <= now
+    }.prefix(8).map { $0 }
     guard !targets.isEmpty else {
       finishCategory(categoryID, success: false)
       return
@@ -1524,7 +1555,10 @@ final class TVRepository: ObservableObject {
       NetworkClient.shared.fetchText(
         url.absoluteString,
         cacheKey: site.api + "|cat|" + categoryID + "|1",
-        ttl: NetworkClient.TTL.list
+        ttl: NetworkClient.TTL.list,
+        priority: .interactive,
+        timeout: 6,
+        retries: 0
       ) { [weak self] text in
         defer { group.leave() }
         guard let strongSelf = self, let text, !text.isEmpty else { return }
@@ -1532,7 +1566,10 @@ final class TVRepository: ObservableObject {
         let parsed = site.isXML
           ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
           : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
-        lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
+        lock.lock()
+        collected.append(contentsOf: parsed)
+        strongSelf.failedSites.removeValue(forKey: site.api)
+        lock.unlock()
       }
     }
     group.notify(queue: .main) { [weak self] in
@@ -1548,7 +1585,7 @@ final class TVRepository: ObservableObject {
         merged.append(item)
       }
       strongSelf.assignItems(merged)
-      strongSelf.persistCache()
+      strongSelf.schedulePersist()
       strongSelf.finishCategory(categoryID, success: true)
     }
   }
@@ -1569,12 +1606,7 @@ final class TVRepository: ObservableObject {
     guard gen == loadGeneration else { return }
     let baseline = items
     let lock = NSLock()
-    if !silent {
-      lock.lock(); failedSites.removeAll(); lock.unlock()
-    }
-
-    // 覆盖用户导入的全部源（原 12 个上限导致导入 50-60 个源只用到 12 个，内容不完整）。
-    // 实际并发由 NetworkClient 的 8 槽全局闸门控制，槽位顺序与增量合并顺序不变。
+    // 失败退避不再因非静默刷新整体清空：只由 clearCache/reset 或站点成功结果解除。
     let targets = Array(sites.prefix(80))
     let targetAPIs = Set(targets.map { $0.api })
     fetchedSiteAPIs.formUnion(targetAPIs)
@@ -1588,12 +1620,14 @@ final class TVRepository: ObservableObject {
     let group = DispatchGroup()
     var slotResults = [[VodItem]](repeating: [], count: targets.count)
     var collectedCategories: [VodCategory] = []
+    var dirty = false
+    var mergeWork: DispatchWorkItem?
 
     // 按站点索引稳定归并 + 去重，生成展示顺序。
-    func merged() -> [VodItem] {
+    func merged(from slots: [[VodItem]]) -> [VodItem] {
       var seen: Set<String> = []
       var out: [VodItem] = []
-      for slot in slotResults {
+      for slot in slots {
         // 站内唯一用 (siteApi, vodId)：不同站撞号不再互相挤掉。
         for item in slot where seen.insert(itemKey(item)).inserted {
           out.append(item)
@@ -1602,12 +1636,34 @@ final class TVRepository: ObservableObject {
       return out
     }
 
+    /// 每 280ms 最多合并一次；站点回调只写 slot + 标 dirty，合并全部离开主线程。
+    func scheduleMerge() {
+      lock.lock()
+      guard mergeWork == nil else { lock.unlock(); return }
+      let work = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        lock.lock()
+        mergeWork = nil
+        guard dirty, gen == self.loadGeneration else { lock.unlock(); return }
+        dirty = false
+        let slots = slotResults
+        lock.unlock()
+        let snapshot = self.mergedWithBaseline(merged(from: slots), baseline, targetAPIs)
+        DispatchQueue.main.async {
+          self.applyIncremental(snapshot, silent: silent, generation: gen)
+        }
+      }
+      mergeWork = work
+      lock.unlock()
+      computeQueue.asyncAfter(deadline: .now() + 0.28, execute: work)
+    }
+
     for (index, site) in targets.enumerated() {
       let now = Date()
       lock.lock()
       let backoffUntil = failedSites[site.api]?.addingTimeInterval(siteBackoff) ?? Date.distantPast
       lock.unlock()
-      if backoffUntil > now { continue }  // 失败站点 3 分钟内不再重试风暴。
+      if backoffUntil > now { continue }  // 退避期站点不参与本轮。
 
       guard let url = endpoint(site: site, params: ["ac": "list"]) else { continue }
       let cacheKey = site.api + "|home"
@@ -1615,26 +1671,28 @@ final class TVRepository: ObservableObject {
       let hit = cache[cacheKey]
       lock.unlock()
       if let hit, Date().timeIntervalSince(hit.date) < cacheTTL {
+        // 命中缓存也只收集到 slot，统一交给 computeQueue 合并一次。
         lock.lock()
         slotResults[index] = hit.items
-        let snapshot = mergedWithBaseline(merged(), baseline, targetAPIs)
+        dirty = true
         lock.unlock()
-        DispatchQueue.main.async { [weak self] in
-          self?.applyIncremental(snapshot, silent: silent, generation: gen)
-        }
+        scheduleMerge()
         continue
       }
       group.enter()
       NetworkClient.shared.fetchText(
         url.absoluteString,
         cacheKey: site.api + "|list",
-        ttl: NetworkClient.TTL.list
+        ttl: NetworkClient.TTL.list,
+        priority: .background,
+        timeout: 5,
+        retries: 0
       ) { [weak self] text in
         defer { group.leave() }
         guard let strongSelf = self, gen == strongSelf.loadGeneration else { return }
         guard let text, !text.isEmpty else {
           lock.lock()
-          strongSelf.failedSites[site.api] = Date()
+          strongSelf.failedSites[site.api] = Date().addingTimeInterval(Double.random(in: 0...30))
           lock.unlock()
           return
         }
@@ -1645,40 +1703,48 @@ final class TVRepository: ObservableObject {
         // 真实分类：与列表同一次 ac=list 响应里解析 class[]，按站点索引归并。
         let cats = strongSelf.parseCategories(data: data, isXML: site.isXML)
         lock.lock()
+        if !parsed.isEmpty {
+          strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
+          slotResults[index] = parsed
+          dirty = true
+          strongSelf.failedSites.removeValue(forKey: site.api)
+        }
         collectedCategories.append(contentsOf: cats)
         lock.unlock()
-        guard !parsed.isEmpty else { return }
-        lock.lock()
-        strongSelf.cache[cacheKey] = (date: Date(), items: parsed)
-        slotResults[index] = parsed
-        let snapshot = strongSelf.mergedWithBaseline(merged(), baseline, targetAPIs)
-        lock.unlock()
-        DispatchQueue.main.async { [weak self] in
-          self?.applyIncremental(snapshot, silent: silent, generation: gen)
-        }
+        scheduleMerge()
       }
     }
 
-    group.notify(queue: .main) { [weak self] in
+    group.notify(queue: computeQueue) { [weak self] in
       guard let strongSelf = self, gen == strongSelf.loadGeneration else { return }
-      // 结果立即应用，并取消尚在排队的节流任务，避免旧快照回写。
-      strongSelf.applyWork?.cancel()
-      strongSelf.applyWork = nil
-      strongSelf.pendingApply = nil
-      let final = strongSelf.mergedWithBaseline(merged(), baseline, targetAPIs)
+      lock.lock()
+      mergeWork?.cancel()
+      mergeWork = nil
+      let slots = slotResults
+      let cats = collectedCategories
+      lock.unlock()
+      // 最终合并 / 封面闸门 / 分类去重全部在后台队列完成。
+      let final = strongSelf.mergedWithBaseline(merged(from: slots), baseline, targetAPIs)
       let stable = strongSelf.restorePicQuality(final, from: baseline, allowedAPIs: targetAPIs)
-      // 真实分类按 name 去重（保序），多源同名分类只保留一个。
-      if !collectedCategories.isEmpty {
+      var unique: [VodCategory] = []
+      if !cats.isEmpty {
         var seenCat = Set<String>()
-        let unique = collectedCategories.filter { seenCat.insert($0.name).inserted }
-        strongSelf.vodCategories = unique
+        unique = cats.filter { seenCat.insert($0.name).inserted }
       }
-      if !stable.isEmpty {
-        strongSelf.assignItems(stable)
-        strongSelf.persistCache()
-      }
-      if !silent {
-        strongSelf.state = strongSelf.items.isEmpty ? .failed("暂时没有加载到内容，下拉重试") : .loaded
+      DispatchQueue.main.async {
+        guard gen == strongSelf.loadGeneration else { return }
+        // 结果立即应用，并取消尚在排队的节流任务，避免旧快照回写。
+        strongSelf.applyWork?.cancel()
+        strongSelf.applyWork = nil
+        strongSelf.pendingApply = nil
+        if !unique.isEmpty { strongSelf.vodCategories = unique }
+        if !stable.isEmpty { strongSelf.assignItems(stable) }
+        if strongSelf.items.isEmpty {
+          if !silent { strongSelf.state = .failed("暂时没有加载到内容，下拉重试") }
+        } else if case .loading = strongSelf.state {
+          strongSelf.state = .loaded
+        }
+        strongSelf.schedulePersist()
       }
     }
   }
@@ -1695,7 +1761,8 @@ final class TVRepository: ObservableObject {
       strongSelf.pendingApply = nil
       strongSelf.applyWork = nil
       strongSelf.assignItems(snapshot)
-      if !strongSelf.pendingApplySilent, case .loading = strongSelf.state {
+      // 兜底：只要已有内容且仍在 loading 就切 loaded，静默刷新也不再长时间卡在加载态。
+      if !strongSelf.items.isEmpty, case .loading = strongSelf.state {
         strongSelf.state = .loaded
       }
     }
@@ -1730,11 +1797,12 @@ final class TVRepository: ObservableObject {
         let winner = merged[at]
         let shouldReplace = winner.pic.isEmpty && !item.pic.isEmpty
         if shouldReplace {
-          // 好封面胜出，但保留胜出者的站点身份；落选者进入 altSources。
+          // 好封面胜出，但保留胜出者的站点身份；落选者进入 altSources（Set 去重 O(1)）。
           var refs = item.altSources
+          var refSet = Set(refs)
           if !winner.siteApi.isEmpty || !winner.id.isEmpty {
             let ref = VodSourceRef(siteApi: winner.siteApi, vodId: winner.id, siteName: winner.siteName)
-            if !refs.contains(ref) { refs.append(ref) }
+            if refSet.insert(ref).inserted { refs.append(ref) }
           }
           target = item.withAltSources(refs)
           merged[at] = target
@@ -1742,8 +1810,9 @@ final class TVRepository: ObservableObject {
           return
         }
         var refs = winner.altSources
+        var refSet = Set(refs)
         let ref = VodSourceRef(siteApi: item.siteApi, vodId: item.id, siteName: item.siteName)
-        if !refs.contains(ref) { refs.append(ref) }
+        if refSet.insert(ref).inserted { refs.append(ref) }
         merged[at] = winner.withAltSources(refs)
         return
       }
@@ -1782,17 +1851,21 @@ final class TVRepository: ObservableObject {
       if !norm.isEmpty { baselineNameIndex[norm] = result.count }
       result.append(old)
     }
+    // 一次性建两张 baseline 查表，替代结尾的 O(N×M) first(where:) 扫描。
+    var byKey: [String: String] = [:]
+    var byNorm: [String: String] = [:]
+    for old in baseline {
+      guard !old.pic.isEmpty, old.siteApi.isEmpty || allowedAPIs.contains(old.siteApi) else { continue }
+      byKey[itemKey(old)] = old.pic
+      let norm = Self.normalizedTitle(old.name)
+      if !norm.isEmpty, byNorm[norm] == nil { byNorm[norm] = old.pic }
+    }
     return result.map { item in
       guard item.pic.isEmpty else { return item }
-      if let good = baseline.first(where: { candidate in
-        (candidate.siteApi.isEmpty || allowedAPIs.contains(candidate.siteApi))
-          && !candidate.pic.isEmpty
-          && (itemKey(candidate) == itemKey(item)
-            || Self.normalizedTitle(candidate.name) == Self.normalizedTitle(item.name))
-      }) {
-        return item.withPic(good.pic)
-      }
-      return item
+      var good = byKey[itemKey(item)]
+      let norm = Self.normalizedTitle(item.name)
+      if good == nil, !norm.isEmpty { good = byNorm[norm] }
+      return good.map { item.withPic($0) } ?? item
     }
   }
 
@@ -1910,9 +1983,12 @@ final class TVRepository: ObservableObject {
   func search(keyword: String, done: @escaping ([VodItem]) -> Void) {
     let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !q.isEmpty else { done([]); return }
-    // sites 本身就是当前生效源（单源/全部）解析出的站点集合，直接搜全部即可，
-    // 不再用 prefix(8) 截断（F4）。并发由下面的分批 + NetworkClient 全局闸门双重限制。
-    let targets = sites
+    // sites 本身就是当前生效源（单源/全部）解析出的站点集合；退避期内的死源直接跳过。
+    let now = Date()
+    let targets = sites.filter { site in
+      guard let until = failedSites[site.api]?.addingTimeInterval(siteBackoff) else { return true }
+      return until <= now
+    }
     guard !targets.isEmpty else { done([]); return }
 
     // 分批：每批最多 8 个站点，批量完成后再发下一批，严格限制并发。
