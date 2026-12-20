@@ -18,6 +18,9 @@ struct EnhancedPlayerView: View {
   @State private var showEpisodes = false
   @State private var showLines = false
   @State private var lastTick = Date()
+  /// 正在拖动进度条：拖动中不让定时回写覆盖滑杆位置。
+  @State private var isSeeking = false
+  @State private var seekValue: Double = 0
 
   let url: URL
   let title: String
@@ -28,6 +31,15 @@ struct EnhancedPlayerView: View {
   let onProgress: (Double, Double) -> Void
 
   private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+  /// 真正的"下一集"：按选集列表顺序定位当前集，取其后的第一集（对齐 V2）。
+  private var nextEpisode: PlayerChoice? {
+    guard let idx = episodes.firstIndex(where: { $0.url == url }) else {
+      return episodes.first(where: { $0.url != url })
+    }
+    guard idx + 1 < episodes.count else { return nil }
+    return episodes[idx + 1]
+  }
 
   var body: some View {
     ZStack {
@@ -169,11 +181,27 @@ struct EnhancedPlayerView: View {
   private var bottomBar: some View {
     VStack(spacing: 8) {
       if controller.duration > 0 {
-        ProgressView(value: min(max(controller.progress, 0), controller.duration),
-                     total: controller.duration)
-          .progressViewStyle(.linear)
-          .tint(.white)
-          .padding(.horizontal, 4)
+        // 可拖动进度条：拖动时只更新本地 seekValue，松手才真正 seek（对齐 V2 的 seek 交互）。
+        Slider(
+          value: Binding(
+            get: { isSeeking ? seekValue : min(max(controller.progress, 0), controller.duration) },
+            set: { newValue in
+              seekValue = newValue
+              // 拖动过程中实时 seek 会卡顿，松手时在 onEditingChanged 里统一 seek。
+              if !isSeeking { controller.seek(to: newValue) }
+            }
+          ),
+          in: 0...controller.duration,
+          onEditingChanged: { editing in
+            isSeeking = editing
+            if !editing {
+              controller.seek(to: seekValue)
+              revealHUD()
+            }
+          }
+        )
+        .tint(.white)
+        .padding(.horizontal, 4)
       }
       HStack(spacing: 18) {
         Button { controller.togglePlay(); revealHUD() } label: {
@@ -190,7 +218,7 @@ struct EnhancedPlayerView: View {
 
         Spacer(minLength: 4)
 
-        if let next = episodes.first(where: { $0.url != url }) {
+        if let next = nextEpisode {
           Button { onSwitch(next) } label: {
             HStack(spacing: 5) {
               Text("下一集")

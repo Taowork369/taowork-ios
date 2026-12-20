@@ -15,13 +15,16 @@ struct FloatingChromeBar: UIViewRepresentable {
 
   let titles: [String]
   let symbols: [String]
+  /// TV 板块内嵌的 dock：主悬浮 chrome 被 mmDock 隐藏，这里强制可见且不响应隐藏通知。
+  var forceVisible: Bool = false
 
   func makeUIView(context: Context) -> FloatingChromeView {
     let view = FloatingChromeView(
       titles: titles, symbols: symbols,
       isDark: theme.isDark,
-      progress: chrome.collapseProgress,
-      visibility: chrome.chromeVisibility
+      progress: forceVisible ? 0 : chrome.collapseProgress,
+      visibility: forceVisible ? 0 : chrome.chromeVisibility,
+      forceVisible: forceVisible
     )
     view.onSelect = { [weak coordinator = context.coordinator] index in
       coordinator?.selected = index
@@ -77,6 +80,8 @@ final class FloatingChromeView: UIView {
   private var visibility: CGFloat
   private var selected: Int = 0
   private var playing = false
+  /// TV 板块内嵌：忽略全局 chrome 的隐藏通知，始终可见。
+  private let forceVisible: Bool
 
   /// iOS 26：容器玻璃 + 两个子玻璃，spacing 从 10pt 插值到 0pt，实现真正光学融合。
   private let backdrop = UIVisualEffectView(effect: nil)
@@ -108,12 +113,13 @@ final class FloatingChromeView: UIView {
   private var observers: [NSObjectProtocol] = []
 
   init(titles: [String], symbols: [String], isDark: Bool,
-       progress: CGFloat, visibility: CGFloat) {
+       progress: CGFloat, visibility: CGFloat, forceVisible: Bool = false) {
     self.titles = titles
     self.symbols = symbols
     self.isDark = isDark
+    self.forceVisible = forceVisible
     self.collapse = max(0, min(progress, 1))
-    self.visibility = max(0, min(visibility, 1))
+    self.visibility = forceVisible ? 0 : max(0, min(visibility, 1))
     super.init(frame: .zero)
     build()
     observeChrome()
@@ -248,12 +254,14 @@ final class FloatingChromeView: UIView {
       guard let self, let p = note.userInfo?["progress"] as? CGFloat else { return }
       self.settleCollapseProgress(p)
     })
-    observers.append(center.addObserver(
-      forName: .chromeVisibilityDidChange, object: AppChrome.shared, queue: .main
-    ) { [weak self] note in
-      guard let self, let v = note.userInfo?["visibility"] as? CGFloat else { return }
-      self.applyVisibility(v, animated: true)
-    })
+    if !forceVisible {
+      observers.append(center.addObserver(
+        forName: .chromeVisibilityDidChange, object: AppChrome.shared, queue: .main
+      ) { [weak self] note in
+        guard let self, let v = note.userInfo?["visibility"] as? CGFloat else { return }
+        self.applyVisibility(v, animated: true)
+      })
+    }
   }
 
   /// 逐帧跟手：禁用隐式动画，直接改 GPU 属性（transform / alpha / frame）。
