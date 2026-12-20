@@ -54,7 +54,9 @@ struct CoverImage: View {
 
   @MainActor
   private func load(_ key: String) async {
-    guard !key.isEmpty, let url = URL(string: key) else { return }
+    // 不用 URL(string:) 预校验：采集站封面常含中文/空格/@Referer= 内联头，
+    // 裸 URL(string:) 会解析失败导致封面永远加载不出来。MMPosterLoader 内部用 makeSafeURL 做百分号编码。
+    guard !key.isEmpty else { return }
     if let cached = ImageCache.shared.get(key, maxPixel: maxPixel) {
       image = cached
       loadedURL = key
@@ -62,7 +64,7 @@ struct CoverImage: View {
       return
     }
     let loaded = await ImageCache.shared.loadAsync(
-      key: key, url: url, maxPixel: maxPixel, priority: priority
+      key: key, maxPixel: maxPixel, priority: priority
     )
     guard let loaded else { return }
     image = loaded
@@ -178,20 +180,19 @@ final class ImageCache {
 
   func loadAsync(
     key: String,
-    url: URL,
     maxPixel: CGFloat,
     priority: CoverPriority
   ) async -> UIImage? {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
     let preferHighRes = maxPixel >= 900
-    guard let data = await byteData(key: key, url: url, priority: priority, preferHighRes: preferHighRes) else { return nil }
+    guard let data = await byteData(key: key, priority: priority, preferHighRes: preferHighRes) else { return nil }
     guard let image = Self.downsample(data: data, maxPixel: maxPixel) else { return nil }
     set(image, key: key, maxPixel: maxPixel)
     return image
   }
 
   /// 取原始字节：内存 → 磁盘 → 网络（按 URL 合并）。
-  private func byteData(key: String, url: URL, priority: CoverPriority, preferHighRes: Bool) async -> Data? {
+  private func byteData(key: String, priority: CoverPriority, preferHighRes: Bool) async -> Data? {
     let rawKey = key as NSString
     if let hit = rawMemory.object(forKey: rawKey) { return hit as Data }
 
@@ -237,13 +238,12 @@ final class ImageCache {
       guard let self = self else { return }
       for (index, key) in keys.enumerated() {
         if Task.isCancelled { return }
-        guard let url = URL(string: key) else { continue }
         if index < 12 {
           if self.get(key, maxPixel: maxPixel) == nil {
-            _ = await self.loadAsync(key: key, url: url, maxPixel: maxPixel, priority: .prefetch)
+            _ = await self.loadAsync(key: key, maxPixel: maxPixel, priority: .prefetch)
           }
         } else if self.rawMemory.object(forKey: key as NSString) == nil {
-          _ = await self.byteData(key: key, url: url, priority: .prefetch, preferHighRes: maxPixel >= 900)
+          _ = await self.byteData(key: key, priority: .prefetch, preferHighRes: maxPixel >= 900)
         }
       }
     }
