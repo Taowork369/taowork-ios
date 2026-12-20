@@ -148,52 +148,55 @@ struct HomeView: View {
 
   // MARK: - ② TV 板块入口（单一入口 → 完整影院板块）
 
-  /// 首页不再平铺剧集/电影/综艺/直播四类卡片，改成一个 TV 板块入口。
-  /// 点击进入 `TVHomeView`：MarcoMovie 风格全屏 hero + 海报墙 + 分类 + 直播的独立板块。
+  /// 「澳门的朋友」板块：与 Music 同构的横向卡片 shelf。
+  /// 每张卡都有明确落点：视频资源进原 TV 全屏板块，喜欢/历史/导入源/直播进对应页面。
   private var tvCategoryShelf: some View {
-    Button { router.openTV = true } label: {
-      ZStack(alignment: .bottomLeading) {
-        // 用真实海报做背景，无海报时回退极光渐变，不留白。
-        let cover = tv.cover(forEntry: "剧集")
-        if !cover.isEmpty {
-          CoverImage(urlString: cover, cornerRadius: 0)
-            .frame(height: 132)
-            .clipped()
-        } else {
-          LinearGradient(
-            colors: theme.aurora.map { $0.opacity(0.7) },
-            startPoint: .topLeading, endPoint: .bottomTrailing
-          )
-          .frame(height: 132)
-        }
-        LinearGradient(
-          colors: [Color.black.opacity(0.05), Color.black.opacity(0.72)],
-          startPoint: .top, endPoint: .bottom
+    Shelf(header: "澳门的朋友") {
+      Button { router.openTV = true } label: {
+        ContentCard(
+          title: "视频资源", subtitle: "剧集 · 电影 · 综艺", symbol: "play.rectangle.fill",
+          tint: Color(red: 0.62, green: 0.42, blue: 0.86),
+          imageURL: tv.cover(forEntry: "剧集"), badge: "TV"
         )
-        .frame(height: 132)
-
-        HStack {
-          VStack(alignment: .leading, spacing: 5) {
-            Text("TV 影院")
-              .font(.system(size: 22, weight: .bold, design: .rounded))
-              .foregroundStyle(.white)
-            Text("剧集 · 电影 · 综艺 · 直播")
-              .font(AppFont.callout(.medium))
-              .foregroundStyle(.white.opacity(0.82))
-          }
-          Spacer()
-          Image(systemName: "chevron.right.circle.fill")
-            .font(.system(size: 22, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.9))
-        }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 18)
       }
-      .frame(height: 132)
-      .cornerRadius(DesignToken.Radius.card)
-      .padding(.horizontal, DesignToken.Layout.contentInset)
+      .buttonStyle(PressableCard())
+
+      NavigationLink(destination: FavoritesView()) {
+        ContentCard(
+          title: "喜欢", subtitle: "我的收藏", symbol: "heart.fill",
+          tint: Color(red: 0.92, green: 0.38, blue: 0.52),
+          imageURL: "", badge: nil
+        )
+      }
+      .buttonStyle(PressableCard())
+
+      NavigationLink(destination: TVHistoryView()) {
+        ContentCard(
+          title: "播放历史", subtitle: "继续观看", symbol: "clock.arrow.circlepath",
+          tint: Color(red: 0.28, green: 0.62, blue: 0.82),
+          imageURL: "", badge: nil
+        )
+      }
+      .buttonStyle(PressableCard())
+
+      NavigationLink(destination: SourceManageView()) {
+        ContentCard(
+          title: "导入源", subtitle: "管理订阅", symbol: "square.and.arrow.down.fill",
+          tint: Color(red: 0.30, green: 0.72, blue: 0.56),
+          imageURL: "", badge: nil
+        )
+      }
+      .buttonStyle(PressableCard())
+
+      NavigationLink(destination: LiveView()) {
+        ContentCard(
+          title: "直播频道", subtitle: "m3u / txt", symbol: "antenna.radiowaves.left.and.right",
+          tint: Color(red: 0.94, green: 0.58, blue: 0.28),
+          imageURL: "", badge: nil
+        )
+      }
+      .buttonStyle(PressableCard())
     }
-    .buttonStyle(PressableCard())
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 

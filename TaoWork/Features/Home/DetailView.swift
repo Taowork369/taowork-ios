@@ -19,7 +19,12 @@ struct DetailView: View {
   /// 详情页接口往往返回比列表页更大 size 的封面，优先用它做全屏背景。
   @State private var heroPic: String = ""
   @State private var isLoading = true
-  @State private var selectedLine = 0
+  /// 全源聚合线路：主站先到先显示，其余站点渐进追加，每条带源名。
+  @State private var aggregatedLines: [VodPlayLine] = []
+  @State private var isAggregating = true
+  @State private var selectedLineID: String = ""
+  @State private var didStartLoad = false
+  @State private var didAutoPlay = false
   @State private var playURL: PlayableURL?
   @State private var showError = false
   @State private var playError = ""
@@ -35,8 +40,11 @@ struct DetailView: View {
   }
 
   private var currentLine: VodPlayLine? {
-    guard let detail = detail, !detail.lines.isEmpty else { return nil }
-    return detail.lines[min(selectedLine, detail.lines.count - 1)]
+    aggregatedLines.first { $0.id == selectedLineID } ?? aggregatedLines.first
+  }
+
+  private func lineLabel(_ line: VodPlayLine) -> String {
+    line.sourceName.isEmpty ? line.name : "\(line.sourceName) · \(line.name)"
   }
 
   private var orderedEpisodes: [VodEpisode] {
@@ -61,11 +69,11 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 0) {
           heroBackdrop
           infoBlock
-          if isLoading {
+          if !aggregatedLines.isEmpty {
+            lineChips()
+            episodeSection()
+          } else if isLoading || isAggregating {
             loadingView
-          } else if let detail = detail, !detail.lines.isEmpty {
-            lineChips(detail)
-            episodeSection(detail)
           } else {
             emptyView
           }
@@ -98,12 +106,14 @@ struct DetailView: View {
             enablePiP: Store.shared.bool("player.pip", default: true),
             controller: systemController,
             onProgress: { position, duration in recordProgress(position, duration) },
-            showsNativeControls: true
+            showsNativeControls: true,
+            sourceID: target.id.uuidString
           )
         } else {
           // 内置影院：自绘 HUD 是唯一控制层。
           EnhancedPlayerView(
             url: target.url,
+            sourceID: target.id.uuidString,
             title: item.name,
             lines: playerLines,
             episodes: playerEpisodes,
@@ -288,45 +298,53 @@ struct DetailView: View {
     return "播放 · \(item.name) · \(name)"
   }
 
-  // MARK: - 线路 chips
-  private func lineChips(_ detail: VodDetail) -> some View {
-    Group {
-      if detail.lines.count > 1 {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("线路").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.secondaryText)
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-              ForEach(detail.lines, id: \.id) { line in
-                let idx = detail.lines.firstIndex(of: line) ?? 0
-                Button {
-                  withAnimation(.easeInOut(duration: 0.2)) { selectedLine = idx; episodesAscending = true }
-                } label: {
-                  Text(line.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(idx == selectedLine ? .white : theme.secondaryText)
-                    .padding(.horizontal, 14).frame(height: 32)
-                    .background(Capsule().fill(idx == selectedLine ? theme.accent : theme.secondaryFill))
-                }
-                .buttonStyle(.plain)
+  // MARK: - 线路 chips（全源聚合，标注源名）
+  private func lineChips() -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("线路").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.secondaryText)
+        if isAggregating {
+          ProgressView().scaleEffect(0.65)
+          Text("正在聚合更多源…").font(.system(size: 12)).foregroundStyle(theme.tertiaryText)
+        } else {
+          Text("线路 (\(aggregatedLines.count))").font(.system(size: 12)).foregroundStyle(theme.tertiaryText)
+        }
+      }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(aggregatedLines, id: \.id) { line in
+            let active = line.id == selectedLineID
+            Button {
+              withAnimation(.easeInOut(duration: 0.2)) {
+                selectedLineID = line.id
+                episodesAscending = true
+                showAllEpisodes = false
               }
+            } label: {
+              Text(lineLabel(line))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(active ? .white : theme.secondaryText)
+                .lineLimit(1)
+                .padding(.horizontal, 14).frame(height: 32)
+                .background(Capsule().fill(active ? theme.accent : theme.secondaryFill))
             }
+            .buttonStyle(.plain)
           }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
       }
     }
+    .padding(.horizontal, 20)
+    .padding(.top, 18)
   }
 
   // MARK: - 选集区
-  private func episodeSection(_ detail: VodDetail) -> some View {
+  private func episodeSection() -> some View {
     let episodes = orderedEpisodes
     let total = episodes.count
     let shown = showAllEpisodes ? episodes : Array(episodes.prefix(60))
     return VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
-        Text("第 1 季").font(.system(size: 16, weight: .bold)).foregroundStyle(theme.primaryText)
-        Image(systemName: "chevron.down").font(.system(size: 11)).foregroundStyle(theme.tertiaryText)
+        Text("剧集").font(.system(size: 16, weight: .bold)).foregroundStyle(theme.primaryText)
         Spacer()
         // 正序/倒序
         Button {
@@ -403,55 +421,59 @@ struct DetailView: View {
     (ep.url as NSString).lastPathComponent
   }
 
-  // MARK: - 播放（对齐 V2 多线路选路）
-  private func play(episode: VodEpisode) {
-    guard PlaybackSupport.supports(episode.url) else {
+  // MARK: - 播放（点哪集就播当前选中线路的该集，不再自动探测换源）
+  private func play(episode: VodEpisode, line: VodPlayLine? = nil) {
+    guard let selected = line ?? currentLine else { return }
+    guard PlaybackSupport.supports(episode.url), let target = URL(string: episode.url) else {
       playError = PlaybackSupport.reason(episode.url)
       showError = true
       return
     }
     WatchHistory.shared.record(item)
+    rebuildPlayerChoices(url: target, line: selected)
+    playURL = PlayableURL(url: target)
+  }
 
-    var candidates: [String] = [episode.url]
-    if let detail = detail {
-      for line in detail.lines {
-        for alt in line.episodes where alt.name == episode.name && alt.url != episode.url {
-          if PlaybackSupport.supports(alt.url), !candidates.contains(alt.url) { candidates.append(alt.url) }
-        }
-      }
+  /// 播放器内「换线路 / 换集 / 重试」：按选择 URL 定位聚合线路，同步详情页选中态。
+  private func reopen(with choice: PlayerChoice) {
+    if let line = aggregatedLines.first(where: { line in
+      line.episodes.contains { $0.url == choice.url.absoluteString }
+    }) {
+      selectedLineID = line.id
+      rebuildPlayerChoices(url: choice.url, line: line)
     }
-    let urls = candidates.compactMap { URL(string: $0) }
-    guard !urls.isEmpty else { return }
+    playURL = PlayableURL(url: choice.url)
+  }
 
-    var lineNameByURL: [String: String] = [:]
-    if let detail = detail {
-      for line in detail.lines {
-        for alt in line.episodes where alt.name == episode.name { lineNameByURL[alt.url] = line.name }
+  /// 换线路候选：同名集优先，其次同序号；名称带源前缀，便于识别坏线路。
+  private func rebuildPlayerChoices(url: URL, line: VodPlayLine? = nil) {
+    let selected = line ?? currentLine
+    let currentEp = selected?.episodes.first { $0.url == url.absoluteString }
+    let epName = currentEp?.name
+    let epIndex = selected?.episodes.firstIndex(where: { $0.url == url.absoluteString })
+
+    var choices: [PlayerChoice] = []
+    for candidate in aggregatedLines {
+      var episode: VodEpisode? = nil
+      if let epName { episode = candidate.episodes.first(where: { $0.name == epName }) }
+      if episode == nil, let epIndex, epIndex < candidate.episodes.count {
+        episode = candidate.episodes[epIndex]
       }
+      guard let episode, let u = URL(string: episode.url),
+            PlaybackSupport.supports(episode.url) else { continue }
+      choices.append(PlayerChoice(
+        id: "\(candidate.id)|\(episode.url)",
+        name: lineLabel(candidate), url: u
+      ))
     }
-    playerLines = urls.enumerated().map { offset, u in
-      PlayerChoice(id: "\(offset)-\(u.absoluteString)",
-                   name: lineNameByURL[u.absoluteString] ?? "线路 \(offset + 1)", url: u)
-    }
-    playerEpisodes = (currentLine?.episodes ?? []).compactMap { ep in
+    choices.removeAll { $0.url == url }
+    choices.insert(PlayerChoice(id: "current|\(url.absoluteString)",
+                                name: "当前线路", url: url), at: 0)
+    playerLines = choices
+    playerEpisodes = (selected?.episodes ?? []).compactMap { ep in
       guard let u = URL(string: ep.url), PlaybackSupport.supports(ep.url) else { return nil }
       return PlayerChoice(id: "\(ep.id)-\(ep.url)", name: ep.name, url: u)
     }
-
-    if urls.count == 1 {
-      playURL = PlayableURL(url: urls[0])
-    } else {
-      NetworkClient.shared.probeFastest(urls) { best in
-        DispatchQueue.main.async { self.playURL = PlayableURL(url: best ?? urls[0]) }
-      }
-    }
-  }
-
-  /// 换集 / 换线路：直接替换 playURL。PlayableURL.id 每次都是新 UUID，
-  /// SwiftUI 会据此把 fullScreenCover 里的 SystemPlayer 整体重建（AVPlayer 换源）。
-  /// 旧实现先置 nil 再 asyncAfter 重建，在 dismiss 动画期间 present 会被系统吞掉，导致"点了没反应"。
-  private func reopen(with choice: PlayerChoice) {
-    playURL = PlayableURL(url: choice.url)
   }
 
   private func toggleFavorite() {
@@ -461,17 +483,27 @@ struct DetailView: View {
   }
 
   private func load() {
-    guard detail == nil else { return }
+    guard !didStartLoad else { return }
+    didStartLoad = true
     isLoading = true
-    tv.detail(for: item.id) { result in
-      self.detail = result
-      if let pic = result?.pic, !pic.isEmpty { self.heroPic = pic }
+    isAggregating = true
+    tv.aggregatedDetail(for: item) { lines, finished in
+      self.aggregatedLines = lines
+      self.isAggregating = !finished
       self.isLoading = false
-      // 小豆直达播放：线路落地后自动选集并起播，不再要求用户手动找集。
-      if let requested = self.autoPlayEpisode, !requested.isEmpty,
-         let ep = result?.lines.first?.episodes.first(where: { $0.name == requested })
-                    ?? result?.lines.first?.episodes.first {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.play(episode: ep) }
+      if self.selectedLineID.isEmpty || !lines.contains(where: { $0.id == self.selectedLineID }) {
+        self.selectedLineID = lines.first?.id ?? ""
+      }
+      // 小豆直达播放：聚合出第一批线路后按集名匹配，找不到就取第一集。
+      guard !self.didAutoPlay, !lines.isEmpty,
+            let requested = self.autoPlayEpisode, !requested.isEmpty else { return }
+      self.didAutoPlay = true
+      let line = lines.first { $0.id == self.selectedLineID } ?? lines.first
+      guard let line,
+            let ep = line.episodes.first(where: { $0.name == requested })
+              ?? line.episodes.first else { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        self.play(episode: ep, line: line)
       }
     }
   }
@@ -490,7 +522,8 @@ struct DetailView: View {
       Image(systemName: "film").font(.system(size: 32)).foregroundStyle(theme.tertiaryText)
       Text("暂时没有找到可播放的线路").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
       Button {
-        detail = nil
+        didStartLoad = false
+        didAutoPlay = false
         load()
       } label: {
         Text("重新寻找").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)

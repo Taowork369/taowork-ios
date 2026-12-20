@@ -23,6 +23,8 @@ struct EnhancedPlayerView: View {
   @State private var seekValue: Double = 0
 
   let url: URL
+  /// 播放身份（同一 URL 重试也要真换源）。
+  let sourceID: String
   let title: String
   let lines: [PlayerChoice]
   let episodes: [PlayerChoice]
@@ -52,7 +54,8 @@ struct EnhancedPlayerView: View {
         controller: controller,
         onProgress: onProgress,
         // 本页唯一控制层：关掉 AVPlayerViewController 原生控件，避免两套 UI 重叠。
-        showsNativeControls: false
+        showsNativeControls: false,
+        sourceID: sourceID
       )
       .ignoresSafeArea()
 

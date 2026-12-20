@@ -44,7 +44,8 @@ struct VodSourceRef: Identifiable, Hashable, Codable {
 struct VodItem: Identifiable, Hashable, Codable {
   let id: String
   let name: String
-  let pic: String
+  /// 可变：解析时按站点补齐相对路径 / 从基线继承更好封面。
+  var pic: String
   let remarks: String
   let category: String
   let year: String
@@ -370,6 +371,13 @@ final class TVRepository: ObservableObject {
   /// 本轮已调度拉取的站点（静默刷新用于补拉新增站）。
   private var fetchedSiteAPIs: Set<String> = []
   private var loadBaseline: [VodItem] = []
+  /// 全源线路聚合缓存（按规范化片名，5 分钟）与请求代际。
+  private struct AggregateCacheEntry {
+    let at: Date
+    let lines: [VodPlayLine]
+  }
+  private var aggregateCache: [String: AggregateCacheEntry] = [:]
+  private var aggregateGeneration: UInt64 = 0
 
   // 持久化缓存：配置解析结果 + 影片列表落 UserDefaults，实现秒开 + 离线可见。
   private let configCacheKey = "tv3_config_cache"
@@ -563,10 +571,36 @@ final class TVRepository: ObservableObject {
     defaults.removeObject(forKey: cacheTimeKey)
     cache.removeAll()
     failedSites.removeAll()
+    aggregateCache.removeAll()
+    aggregateGeneration += 1
     NetworkClient.shared.clearCache()
     embeddedLiveGroups = []
     manualLiveGroups = []
     mergeLiveGroups()
+  }
+
+  /// 一键清空数据时调用：内存态与持久化一起复位，防止旧数据从内存"复活"。
+  func resetForDataClear() {
+    loadGeneration += 1
+    liveGeneration += 1
+    aggregateGeneration += 1
+    applyWork?.cancel()
+    applyWork = nil
+    pendingApply = nil
+    fetchedSiteAPIs = []
+    loadBaseline = []
+    failedSites.removeAll()
+    aggregateCache.removeAll()
+    categoryIndex = [:]
+    assignItems([])
+    sites = []
+    parses = []
+    vodCategories = []
+    sourceName = ""
+    embeddedLiveGroups = []
+    manualLiveGroups = []
+    mergeLiveGroups()
+    state = .idle
   }
 
   // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
@@ -1757,7 +1791,7 @@ final class TVRepository: ObservableObject {
     }
     group.notify(queue: .main) {
       var seen: Set<String> = []
-      done(collected.filter { seen.insert(itemKey($0)).inserted })
+      done(collected.filter { seen.insert(self.itemKey($0)).inserted })
     }
   }
 
@@ -1805,6 +1839,195 @@ final class TVRepository: ObservableObject {
       lock.unlock()
       if !hasResult { done(nil) }
     }
+  }
+
+  // MARK: - 全源线路聚合（详情页：所有源里同一部片的线路，标源名）
+
+  /// 渐进回调：主站线路先到先显示，其余站点按槽位顺序追加；失败 / 超时静默跳过。
+  /// - finished=false：还有站点在聚合；finished=true：全部结束。
+  func aggregatedDetail(
+    for item: VodItem,
+    onUpdate: @escaping (_ lines: [VodPlayLine], _ finished: Bool) -> Void
+  ) {
+    aggregateGeneration += 1
+    let token = aggregateGeneration
+    let key = Self.normalizedTitle(item.name)
+    if let hit = aggregateCache[key],
+       Date().timeIntervalSince(hit.at) < NetworkClient.TTL.detail {
+      DispatchQueue.main.async { onUpdate(hit.lines, true) }
+      return
+    }
+
+    let allSites = Array(sites.prefix(80))
+    let mainSite = allSites.first { $0.api == item.siteApi } ?? allSites.first
+    var ordered: [MaccmsSite] = []
+    if let mainSite { ordered.append(mainSite) }
+    ordered.append(contentsOf: allSites.filter { $0.api != mainSite?.api })
+    guard !ordered.isEmpty else {
+      DispatchQueue.main.async { onUpdate([], true) }
+      return
+    }
+
+    let lock = NSLock()
+    var snapshots: [String: [VodPlayLine]] = [:]
+    let group = DispatchGroup()
+
+    func emit(finished: Bool) {
+      var out: [VodPlayLine] = []
+      var seen: Set<String> = []
+      // 主站线路在最前，其余按 sites 槽位顺序；URL 完全相同的线路去重。
+      for site in ordered {
+        guard let lines = snapshots[site.api] else { continue }
+        for line in lines {
+          let signature = line.episodes.map { $0.url }.joined(separator: "|")
+          guard seen.insert(signature).inserted else { continue }
+          out.append(line)
+        }
+      }
+      DispatchQueue.main.async {
+        guard token == self.aggregateGeneration else { return }
+        onUpdate(out, finished)
+        if finished, !out.isEmpty {
+          self.aggregateCache[key] = AggregateCacheEntry(at: Date(), lines: out)
+        }
+      }
+    }
+
+    for site in ordered {
+      group.enter()
+      let isMain = site.api == mainSite?.api
+      let params: [String: String] = isMain && !item.id.isEmpty
+        ? ["ac": "detail", "ids": item.id]
+        : ["ac": "detail", "wd": item.name]
+      guard let url = endpoint(site: site, params: params) else {
+        group.leave()
+        continue
+      }
+      let cacheKey = site.api + "|agg|" + key + "|" + (isMain ? "ids" : "wd")
+      NetworkClient.shared.fetchText(
+        url.absoluteString, cacheKey: cacheKey, ttl: NetworkClient.TTL.detail
+      ) { [weak self] text in
+        guard let self else { group.leave(); return }
+        var lines: [VodPlayLine] = []
+        let missingIDs: [String]
+        if let text, !text.isEmpty {
+          let result = self.parseAggregateRows(
+            data: Data(text.utf8), site: site,
+            expectedName: item.name, expectedYear: item.year
+          )
+          lines = result.lines
+          missingIDs = result.missingIDs
+        } else {
+          missingIDs = []
+        }
+
+        func finishSite() {
+          lock.lock()
+          snapshots[site.api] = lines
+          lock.unlock()
+          emit(finished: false)
+          group.leave()
+        }
+
+        guard !missingIDs.isEmpty else { finishSite(); return }
+        // search 行只给了 id：用该行 id 在同站补一次 ac=detail&ids=。
+        let nestedGroup = DispatchGroup()
+        let nestedLock = NSLock()
+        for vid in missingIDs {
+          guard let nestedURL = self.endpoint(site: site, params: ["ac": "detail", "ids": vid]) else { continue }
+          nestedGroup.enter()
+          NetworkClient.shared.fetchText(
+            nestedURL.absoluteString,
+            cacheKey: site.api + "|detail|" + vid,
+            ttl: NetworkClient.TTL.detail
+          ) { nestedText in
+            defer { nestedGroup.leave() }
+            guard let nestedText, !nestedText.isEmpty else { return }
+            let data = Data(nestedText.utf8)
+            let parsed = site.isXML
+              ? self.parseDetailXML(data: data, fallbackID: vid, base: site.api, site: site)
+              : self.parseDetailJSON(data: data, fallbackID: vid, base: site.api, site: site)
+            guard let detail = parsed, self.nameMatches(detail.name, item.name) else { return }
+            nestedLock.lock()
+            lines.append(contentsOf: detail.lines)
+            nestedLock.unlock()
+          }
+        }
+        nestedGroup.notify(queue: .global(qos: .utility)) { finishSite() }
+      }
+    }
+    group.notify(queue: .main) {
+      emit(finished: true)
+    }
+  }
+
+  private struct AggregateParseResult {
+    var lines: [VodPlayLine] = []
+    var missingIDs: [String] = []
+  }
+
+  /// 解析聚合响应：JSON list 多允许多个同名条目；XML 用 detail 解析器。
+  private func parseAggregateRows(
+    data: Data,
+    site: MaccmsSite,
+    expectedName: String,
+    expectedYear: String
+  ) -> AggregateParseResult {
+    var result = AggregateParseResult()
+    let sourceName = Self.displaySiteName(site)
+    if site.isXML {
+      let parser = XMLDetailParser(fallbackID: "")
+      guard parser.parse(data), let detail = parser.detail,
+            nameMatches(detail.name, expectedName) else { return result }
+      let lines = detail.lines.map { line -> VodPlayLine in
+        var tagged = line
+        tagged.sourceApi = site.api
+        tagged.sourceName = sourceName
+        return tagged
+      }
+      if !lines.isEmpty {
+        result.lines = lines
+      } else if !detail.id.isEmpty {
+        result.missingIDs = [detail.id]
+      }
+      return result
+    }
+    guard let obj = try? JSONSerialization.jsonObject(with: data),
+          let dict = obj as? [String: Any] else { return result }
+    for row in VodItem.asList(dict["list"]) {
+      let title = VodItem.firstString(row["vod_name"], row["name"], row["title"])
+      guard nameMatches(title, expectedName) else { continue }
+      let year = VodItem.firstString(row["vod_year"], row["year"])
+      guard Self.yearCompatible(year, expectedYear) else { continue }
+      let playText = VodItem.firstString(row["vod_play_url"], row["play_url"])
+      if !playText.isEmpty {
+        let parsed = Self.parseLines(
+          from: VodItem.firstString(row["vod_play_from"], row["play_from"]),
+          text: playText, sourceApi: site.api, sourceName: sourceName
+        )
+        result.lines.append(contentsOf: parsed)
+      } else {
+        let vid = VodItem.firstString(row["vod_id"], row["id"])
+        if !vid.isEmpty { result.missingIDs.append(vid) }
+      }
+    }
+    return result
+  }
+
+  private func nameMatches(_ candidate: String, _ expected: String) -> Bool {
+    let a = Self.normalizedTitle(candidate)
+    let b = Self.normalizedTitle(expected)
+    return !a.isEmpty && a == b
+  }
+
+  private static func yearCompatible(_ candidate: String, _ expected: String) -> Bool {
+    guard !candidate.isEmpty, !expected.isEmpty else { return true }
+    return candidate == expected
+  }
+
+  private static func displaySiteName(_ site: MaccmsSite) -> String {
+    if !site.name.isEmpty { return site.name }
+    return URL(string: site.api)?.host ?? site.api
   }
 
   private func parseDetailJSON(

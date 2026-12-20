@@ -95,6 +95,14 @@ struct TVHomeView: View {
       chrome.setMMDock(true)
     }
     .onDisappear { chrome.setMMDock(false) }
+    .onReceive(NotificationCenter.default.publisher(for: Notification.Name("tv.data.didClear"))) { _ in
+      featured = []
+      heroIndex = 0
+      prefetchedCovers = []
+      prefetchWork?.cancel()
+      prefetchWork = nil
+      selectedChip = "全部"
+    }
     .onChange(of: tv.items) { newItems in
       updateFeatured(newItems)
     }

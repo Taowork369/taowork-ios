@@ -362,14 +362,15 @@ final class XiaoDouServer: ObservableObject {
     }
 
     // —— 缓存清理（仅清缓存，保留数据）——
+    // 服务器在后台 socket 队列处理请求，AppDataReset 会改 @Published 内存态，必须回主线程。
     if method == "POST" && (path == "/api/cache/clear" || path == "/api/clear") {
-      AppDataReset.clearCache()
+      Self.runOnMain { AppDataReset.clearCache() }
       return Self.ok(nil, "已清除缓存数据")
     }
 
     // —— 一键清空（内存态 + 持久化全清）——
     if method == "POST" && path == "/api/data/clear" {
-      AppDataReset.clearAll()
+      Self.runOnMain { AppDataReset.clearAll() }
       return Self.ok(nil, "已清空全部软件数据")
     }
 
@@ -388,6 +389,15 @@ final class XiaoDouServer: ObservableObject {
   }
 
   // MARK: - 应答构造
+
+  /// 小豆请求运行在后台 socket 队列；任何会改 @Published / UI 状态的清空动作必须主线程执行。
+  private static func runOnMain(_ work: () -> Void) {
+    if Thread.isMainThread {
+      work()
+    } else {
+      DispatchQueue.main.sync(execute: work)
+    }
+  }
 
   private static func ok(_ data: [String: Any]? = nil, _ message: String = "ok", _ extra: [String: Any]? = nil) -> RouteResult {
     var payload: [String: Any] = ["ok": true, "code": 0, "message": message]

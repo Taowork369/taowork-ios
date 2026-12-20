@@ -17,16 +17,16 @@ final class PlayerController: ObservableObject {
 
   func applyRate(_ value: Float) {
     rate = value
-    // defaultRate 必须同步改：否则暂停再播会被系统打回 1.0x。
-    player?.defaultRate = value
-    if isPlaying { player?.rate = value }
+    // defaultRate 是 iOS 16+ API；iOS 15 用 playImmediately(atRate:) 保持倍速。
+    if #available(iOS 16.0, *) { player?.defaultRate = value }
+    if isPlaying { player?.playImmediately(atRate: value) }
   }
 
   func togglePlay() {
     isPlaying.toggle()
     if isPlaying {
-      player?.defaultRate = rate
-      player?.play()
+      if #available(iOS 16.0, *) { player?.defaultRate = rate }
+      player?.playImmediately(atRate: rate)
     } else {
       player?.pause()
       flushProgress?()
@@ -61,6 +61,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
   var onProgress: ((Double, Double) -> Void)?
   /// 详情播放器由自绘 HUD 独占控制层时传 false；直播页不传，保持系统原生控件。
   var showsNativeControls: Bool = true
+  /// 播放身份：同一 URL 的「重试」也要重建 AVPlayerItem，不能只靠 URL 比较。
+  var sourceID: String? = nil
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
@@ -85,6 +87,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.controller = controller
     coordinator.onProgress = onProgress
     coordinator.currentURL = url
+    coordinator.currentSourceID = sourceID
     controller?.player = player
     controller?.errorMessage = nil
     controller?.flushProgress = { [weak coordinator] in
@@ -109,8 +112,9 @@ struct SystemPlayer: UIViewControllerRepresentable {
   /// 这样换集 / 换线路 / 重试不会因 fullScreenCover 重建而闪退或"点了没反应"。
   func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
     let coordinator = context.coordinator
-    guard coordinator.currentURL != url else { return }
+    guard coordinator.currentURL != url || coordinator.currentSourceID != sourceID else { return }
     coordinator.currentURL = url
+    coordinator.currentSourceID = sourceID
     coordinator.didRequestLandscape = false
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
@@ -128,8 +132,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.controller?.isPlaying = true
     if let player = vc.player {
       let rate = coordinator.controller?.rate ?? 1
-      player.defaultRate = rate
-      player.play()
+      if #available(iOS 16.0, *) { player.defaultRate = rate }
+      player.playImmediately(atRate: rate)
     }
     if let item = vc.player?.currentItem {
       coordinator.observeSize(item: item)
@@ -168,6 +172,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     weak var controller: PlayerController?
     var onProgress: ((Double, Double) -> Void)?
     var currentURL: URL?
+    var currentSourceID: String?
     private var lastProgressWrite = Date()
     var sizeObservation: NSKeyValueObservation?
     var statusObservation: NSKeyValueObservation?
