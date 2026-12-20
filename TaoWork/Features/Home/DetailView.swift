@@ -33,6 +33,8 @@ struct DetailView: View {
   @State private var episodesAscending = true
   @State private var favorite = false
   @State private var showAllEpisodes = false
+  /// 当前正在播放的集名（C4）：进度按集存储，兼容旧 key。
+  @State private var currentEpisodeName = ""
 
   private func isFavorite(_ id: String) -> Bool {
     let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
@@ -52,12 +54,30 @@ struct DetailView: View {
     return episodesAscending ? episodes : episodes.reversed()
   }
 
-  private var progressPosition: Double { Store.shared.double("playback.\(item.id).position") ?? 0 }
-  private var progressDuration: Double { Store.shared.double("playback.\(item.id).duration") ?? 0 }
+  /// 最近观看集：新用户读 lastEpisode，旧用户回退旧 key（C4，不归零）。
+  private var lastEpisodeName: String { Store.shared.string("playback.\(item.id).lastEpisode") ?? "" }
+
+  private var progressPosition: Double {
+    let ep = lastEpisodeName
+    if !ep.isEmpty {
+      let key = "playback.\(item.id).\(ep).position"
+      if let v = Store.shared.double(key) { return v }
+    }
+    return Store.shared.double("playback.\(item.id).position") ?? 0
+  }
+  private var progressDuration: Double {
+    let ep = lastEpisodeName
+    if !ep.isEmpty {
+      let key = "playback.\(item.id).\(ep).duration"
+      if let v = Store.shared.double(key) { return v }
+    }
+    return Store.shared.double("playback.\(item.id).duration") ?? 0
+  }
   private var watchedText: String? {
     guard progressPosition > 0, progressDuration > 0 else { return nil }
     let pct = Int(progressPosition / progressDuration * 100)
-    return "已观看 \(WorkMath.timeText(Int(progressPosition) / 60)) · \(pct)%"
+    let ep = lastEpisodeName.isEmpty ? "" : " · \(lastEpisodeName)"
+    return "已观看\(ep) \(WorkMath.timeText(Int(progressPosition) / 60)) · \(pct)%"
   }
 
   var body: some View {
@@ -128,8 +148,14 @@ struct DetailView: View {
   }
 
   private func recordProgress(_ position: Double, _ duration: Double) {
+    // 按集存储 + 维护 lastEpisode（C4）；同时写旧 key 兼容老版本与 TVHomeView 回退。
     Store.shared.setDouble(position, "playback.\(item.id).position")
     if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).duration") }
+    let ep = currentEpisodeName
+    guard !ep.isEmpty else { return }
+    Store.shared.setString(ep, "playback.\(item.id).lastEpisode")
+    Store.shared.setDouble(position, "playback.\(item.id).\(ep).position")
+    if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).\(ep).duration") }
   }
 
   // MARK: - 顶部悬浮栏
@@ -430,19 +456,29 @@ struct DetailView: View {
       return
     }
     WatchHistory.shared.record(item)
+    currentEpisodeName = episode.name
     rebuildPlayerChoices(url: target, line: selected)
-    playURL = PlayableURL(url: target)
+    playURL = PlayableURL(url: target, title: item.name)
   }
 
   /// 播放器内「换线路 / 换集 / 重试」：按选择 URL 定位聚合线路，同步详情页选中态。
   private func reopen(with choice: PlayerChoice) {
-    if let line = aggregatedLines.first(where: { line in
-      line.episodes.contains { $0.url == choice.url.absoluteString }
-    }) {
+    var matchedLine: VodPlayLine?
+    var matchedName = ""
+    for line in aggregatedLines {
+      if let ep = line.episodes.first(where: { $0.url == choice.url.absoluteString }) {
+        matchedLine = line
+        matchedName = ep.name
+        break
+      }
+    }
+    if let line = matchedLine {
       selectedLineID = line.id
+      // 同步选集/线路列表，确保播放器内「下一集」基于新线路（C3）。
       rebuildPlayerChoices(url: choice.url, line: line)
     }
-    playURL = PlayableURL(url: choice.url)
+    if !matchedName.isEmpty { currentEpisodeName = matchedName }
+    playURL = PlayableURL(url: choice.url, title: item.name)
   }
 
   /// 换线路候选：同名集优先，其次同序号；名称带源前缀，便于识别坏线路。

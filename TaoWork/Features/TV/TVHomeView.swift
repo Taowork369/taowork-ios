@@ -424,8 +424,17 @@ struct TVHomeView: View {
   }
 
   private func progress(for id: String) -> CGFloat {
-    let p = Store.shared.double("playback.\(id).position") ?? 0
-    let d = Store.shared.double("playback.\(id).duration") ?? 0
+    // 优先读最近观看集；读不到回退旧 key，避免老用户进度归零（C4）。
+    var p = 0.0, d = 0.0
+    let ep = Store.shared.string("playback.\(id).lastEpisode") ?? ""
+    if !ep.isEmpty {
+      p = Store.shared.double("playback.\(id).\(ep).position") ?? 0
+      d = Store.shared.double("playback.\(id).\(ep).duration") ?? 0
+    }
+    if d <= 0 {
+      p = Store.shared.double("playback.\(id).position") ?? 0
+      d = Store.shared.double("playback.\(id).duration") ?? 0
+    }
     guard d > 0 else { return 0 }
     return CGFloat(min(max(p / d, 0), 1))
   }

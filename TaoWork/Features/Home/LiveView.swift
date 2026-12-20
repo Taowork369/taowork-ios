@@ -11,6 +11,8 @@ struct LiveView: View {
   @State private var playingChannel: LiveChannel?
   @State private var showLines = false
   @State private var playURL: PlayableURL?
+  @State private var showPlayError = false
+  @State private var playErrorText = ""
 
   private let columns = [
     GridItem(.flexible(), spacing: 12),
@@ -65,13 +67,16 @@ struct LiveView: View {
     .fullScreenCover(item: $playURL) { item in
       SystemPlayer(
         url: item.url,
-        title: item.url.lastPathComponent,
+        title: item.title.isEmpty ? item.url.lastPathComponent : item.title,
         onClose: { playURL = nil },
         autoLandscape: true,
         enablePiP: Store.shared.bool("player.pip", default: true)
       )
       .ignoresSafeArea()
     }
+    .alert("无法播放", isPresented: $showPlayError) {
+      Button("知道了", role: .cancel) {}
+    } message: { Text(playErrorText) }
     .onAppear {
       // 进直播页即拉取已保存的 m3u/txt 直播源，解析出频道分组（对齐 V2 LivePage）。
       tv.loadLiveChannels { }
@@ -146,7 +151,7 @@ struct LiveView: View {
           playingChannel = channel
           if channel.urls.count == 1 {
             // 单线路直接播放。
-            play(url: channel.urls[0])
+            play(url: channel.urls[0], title: channel.name)
           } else {
             showLines = true
           }
@@ -214,7 +219,7 @@ struct LiveView: View {
         ForEach(0..<channel.urls.count, id: \.self) { idx in
           Button {
             showLines = false
-            play(url: channel.urls[idx])
+            play(url: channel.urls[idx], title: channel.name)
           } label: {
             HStack {
               Text("线路 \(idx + 1)")
@@ -233,9 +238,15 @@ struct LiveView: View {
   }
 
   /// 系统播放器全屏播放（用户已在线路 sheet 里选定线路）。
-  private func play(url: String) {
-    guard PlaybackSupport.supports(url), let u = URL(string: url) else { return }
-    playURL = PlayableURL(url: u)
+  private func play(url: String, title: String) {
+    guard let u = URL(string: url) else { return }
+    guard PlaybackSupport.supports(url) else {
+      // 不支持的格式明确提示原因，不再静默 return（C6）。
+      playErrorText = PlaybackSupport.reason(url)
+      showPlayError = true
+      return
+    }
+    playURL = PlayableURL(url: u, title: title)
   }
 
   private var emptyState: some View {
@@ -243,7 +254,7 @@ struct LiveView: View {
       Image(systemName: "antenna.radiowaves.left.and.right")
         .font(.system(size: 32, weight: .regular))
         .foregroundStyle(theme.tertiaryText)
-      Text("未加载到直播源，请到「我的 · 订阅源」添加 cattv 配置")
+      Text("未加载到直播源。请导入订阅配置内嵌的直播，或在「我的 · 订阅源」添加手动 m3u/txt 直播源")
         .font(.system(size: DesignToken.Typography.footnote))
         .foregroundStyle(theme.secondaryText)
         .multilineTextAlignment(.center)
@@ -268,6 +279,8 @@ struct LiveView: View {
 struct PlayableURL: Identifiable {
   let id = UUID()
   let url: URL
+  /// 展示标题：直播传频道名、点播传片名（C6）；默认回退文件名，保持旧调用兼容。
+  var title: String = ""
 }
 
 /// presentationDetents 只在 iOS 16+ 提供，低版本降级为默认 sheet。
