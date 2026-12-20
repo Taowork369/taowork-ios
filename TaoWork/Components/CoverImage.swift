@@ -174,7 +174,7 @@ final class ImageCache {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
 
     let taskKey = Self.memoryKey(key, maxPixel: maxPixel)
-    if let existing = stateQueue.sync({ inFlight[taskKey] }) {
+    if let existing = stateQueue.sync(execute: { inFlight[taskKey] }) {
       return await existing.task.value
     }
     let qos: TaskPriority = priority == .hero ? .userInitiated : (priority == .visible ? .utility : .background)

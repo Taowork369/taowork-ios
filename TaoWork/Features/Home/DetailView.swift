@@ -24,7 +24,7 @@ struct DetailView: View {
   @State private var showAllEpisodes = false
 
   private func isFavorite(_ id: String) -> Bool {
-    var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+    let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
     return set.contains(id)
   }
 
@@ -399,7 +399,7 @@ struct DetailView: View {
   }
 
   private func toggleFavorite() {
-    var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+    let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
     if favorite { set.insert(item.id) } else { set.remove(item.id) }
     Store.shared.setString(set.joined(separator: ","), "tv.favorites")
   }
