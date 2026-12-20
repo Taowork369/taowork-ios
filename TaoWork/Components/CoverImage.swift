@@ -90,6 +90,12 @@ enum CoverPriority {
 }
 
 /// 内存 NSCache + URLCache + 磁盘缓存 + 请求合并。
+/// Task 是值类型，不能用 `===` 比较；用引用包装做 in-flight 身份判定。
+private final class CoverLoadTask {
+  let task: Task<UIImage?, Never>
+  init(_ task: Task<UIImage?, Never>) { self.task = task }
+}
+
 final class ImageCache {
   static let shared = ImageCache()
 
@@ -115,9 +121,9 @@ final class ImageCache {
   }()
   private let diskQueue = DispatchQueue(label: "tw.cover.disk.write", qos: .utility)
   private let diskReadQueue = DispatchQueue(label: "tw.cover.disk.read", qos: .userInitiated)
-  private let stateLock = NSLock()
+  private let stateQueue = DispatchQueue(label: "tw.cover.state", qos: .utility)
   private let indexLock = NSLock()
-  private var inFlight: [String: Task<UIImage?, Never>] = [:]
+  private var inFlight: [String: CoverLoadTask] = [:]
   private var diskIndex: Set<String>?
 
   init() {
@@ -168,15 +174,12 @@ final class ImageCache {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
 
     let taskKey = Self.memoryKey(key, maxPixel: maxPixel)
-    let task: Task<UIImage?, Never>
-    stateLock.lock()
-    if let existing = inFlight[taskKey] {
-      stateLock.unlock()
-      return await existing.value
+    if let existing = stateQueue.sync({ inFlight[taskKey] }) {
+      return await existing.task.value
     }
     let qos: TaskPriority = priority == .hero ? .userInitiated : (priority == .visible ? .utility : .background)
-    let newTask = Task.detached(priority: qos) { [weak self] in
-      guard let self else { return nil }
+    let newTask = Task.detached(priority: qos) { [weak self] () -> UIImage? in
+      guard let self = self else { return nil }
       if let disk = await self.diskImage(key, maxPixel: maxPixel) {
         self.set(disk, key: key, maxPixel: maxPixel)
         return disk
@@ -185,13 +188,13 @@ final class ImageCache {
       self.set(image, key: key, maxPixel: maxPixel)
       return image
     }
-    inFlight[taskKey] = newTask
-    stateLock.unlock()
+    let wrapper = CoverLoadTask(newTask)
+    stateQueue.sync { inFlight[taskKey] = wrapper }
 
     let image = await newTask.value
-    stateLock.lock()
-    if inFlight[taskKey] === newTask { inFlight.removeValue(forKey: taskKey) }
-    stateLock.unlock()
+    stateQueue.sync {
+      if inFlight[taskKey] === wrapper { inFlight.removeValue(forKey: taskKey) }
+    }
     return image
   }
 
@@ -203,7 +206,7 @@ final class ImageCache {
     }.prefix(24))
     guard !keys.isEmpty else { return }
     Task.detached(priority: .background) { [weak self] in
-      guard let self else { return }
+      guard let self = self else { return }
       for key in keys {
         if Task.isCancelled { return }
         guard let url = URL(string: key), self.get(key, maxPixel: maxPixel) == nil else { continue }
@@ -213,11 +216,12 @@ final class ImageCache {
   }
 
   func clearCache() {
-    stateLock.lock()
-    let tasks = inFlight
-    inFlight.removeAll()
-    stateLock.unlock()
-    tasks.values.forEach { $0.cancel() }
+    let tasks = stateQueue.sync { () -> [CoverLoadTask] in
+      let all = Array(inFlight.values)
+      inFlight.removeAll()
+      return all
+    }
+    tasks.forEach { $0.task.cancel() }
     memory.removeAllObjects()
     urlCache.removeAllCachedResponses()
     indexLock.lock()
@@ -265,7 +269,7 @@ final class ImageCache {
   private func writeDisk(_ data: Data, key: String) {
     guard let path = diskPath(key) else { return }
     diskQueue.async { [weak self] in
-      guard let self else { return }
+      guard let self = self else { return }
       try? data.write(to: path, options: [.atomic])
       self.indexLock.lock()
       self.diskIndex?.insert(path.lastPathComponent)
