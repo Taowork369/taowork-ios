@@ -17,20 +17,31 @@ struct ReportView: View {
   @State private var quickCopied = false
   @State private var showFullPreview = false
   @State private var showClearConfirm = false
-  @State private var stampScale: CGFloat = 0.5
-  @State private var stampOpacity: Double = 0
+  @State private var stampProgress: CGFloat = 0
   @State private var toast: String = ""
   @State private var savedAt: Date?
 
   private let fields = ReportData.defaultFields
 
+  /// 与 V2 一致的字段分组：基础数据 / 自动计算 / 其他数据。
+  private let basicFields = ["comps", "fp", "sales", "adt", "at", "posAdt", "mopAdt"]
+  private let calcFields = ["sr", "foodUsd", "foodStore"]
+  private let otherFields = ["mer", "bevApu", "cupMix", "mopScan", "ext", "lto"]
+
   var body: some View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        header
         overviewCard
-        inputCard
+        trendCard
+        storeCard
+        sectionHeader("基础数据")
+        basicCard
+        sectionHeader("自动计算", trailing: "手填值 ÷ 基数 × 1000")
+        calcCard
+        sectionHeader("其他数据")
+        otherCard
         customCard
+        sectionHeader("复制效果预览")
         previewCard
       }
       .padding(.bottom, 32)
@@ -38,6 +49,24 @@ struct ReportView: View {
     .background(theme.canvas.ignoresSafeArea())
     .navigationTitle("报数")
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItemGroup(placement: .navigationBarTrailing) {
+        Button {
+          copyQuickSummary()
+        } label: {
+          Image(systemName: quickCopied ? "checkmark.circle.fill" : "bolt.fill")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(theme.accent)
+        }
+        .accessibilityLabel("复制快速摘要")
+        Button { showClearConfirm = true } label: {
+          Image(systemName: "eraser")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(theme.secondaryText)
+        }
+        .accessibilityLabel("清空表单")
+      }
+    }
     .hidesFloatingChrome()
     .overlay(alignment: .center) { stampOverlay }
     .overlay(alignment: .bottom) { toastView }
@@ -61,35 +90,22 @@ struct ReportView: View {
     }
   }
 
-  // MARK: - 头部
-  private var header: some View {
+  // MARK: - 分区标题（对齐 v2 SectionTitle）
+  private func sectionHeader(_ title: String, trailing: String? = nil) -> some View {
     HStack {
-      Text("报数")
-        .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
+      Text(title)
+        .font(.system(size: DesignToken.Typography.sectionTitle, weight: .semibold))
         .foregroundStyle(theme.primaryText)
       Spacer()
-      Button {
-        copyQuickSummary()
-      } label: {
-        Image(systemName: quickCopied ? "checkmark.circle.fill" : "bolt.fill")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(theme.accent)
-          .frame(width: DesignToken.Layout.minTouchTarget, height: DesignToken.Layout.minTouchTarget)
+      if let trailing = trailing {
+        Text(trailing)
+          .font(.system(size: DesignToken.Typography.caption))
+          .foregroundStyle(theme.tertiaryText)
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("复制快速摘要")
-      Button { showClearConfirm = true } label: {
-        Image(systemName: "eraser")
-          .font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(theme.secondaryText)
-          .frame(width: DesignToken.Layout.minTouchTarget, height: DesignToken.Layout.minTouchTarget)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("清空表单")
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 8)
-    .padding(.bottom, 14)
+    .padding(.top, DesignToken.Layout.sectionSpacing)
+    .padding(.bottom, 8)
     .appearIn(delay: 0.02)
   }
 
@@ -185,43 +201,232 @@ struct ReportView: View {
                   cal.component(.hour, from: d), cal.component(.minute, from: d))
   }
 
-  // MARK: - 字段录入
-  private var inputCard: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      labeledField("门店", text: Binding(get: { store }, set: { store = $0; scheduleAutosave() }), placeholder: "如 星巴克XX店")
-
-      ForEach(fields, id: \.id) { field in
-        if field.isDivider {
-          HStack(spacing: 8) {
-            Rectangle().fill(theme.hairline).frame(height: 1)
-            Text("计算项").font(.system(size: DesignToken.Typography.caption))
+  // MARK: - V2 FieldRow：标签与数值同一行（flex 5:5，右对齐等宽数字）
+  private func fieldRow(_ label: String, text: Binding<String>, placeholder: String,
+                        suffix: String = "", numeric: Bool = true, showDivider: Bool = true) -> some View {
+    VStack(spacing: 0) {
+      HStack(alignment: .center, spacing: 8) {
+        Text(label)
+          .font(.system(size: 15))
+          .foregroundStyle(theme.primaryText)
+          .lineLimit(2)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 4) {
+          TextField(placeholder, text: text)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(theme.primaryText)
+            .keyboardType(numeric ? .decimalPad : .default)
+            .multilineTextAlignment(.trailing)
+            .textFieldStyle(.plain)
+            .frame(maxWidth: .infinity)
+          if !suffix.isEmpty {
+            Text(suffix)
+              .font(.system(size: 14))
               .foregroundStyle(theme.tertiaryText)
-            Rectangle().fill(theme.hairline).frame(height: 1)
           }
-          .padding(.vertical, 4)
-        } else if field.rule == "ratio" {
-          HStack(spacing: 8) {
-            labeledField(field.label + " ①", text: binding(for: "bev1"), placeholder: "分子")
-            labeledField("②", text: binding(for: "bev2"), placeholder: "分母")
-          }
-        } else {
-          HStack(spacing: 6) {
-            labeledField(field.label, text: binding(for: field.id), placeholder: field.placeholder)
-            if !field.suffix.isEmpty {
-              Text(field.suffix)
-                .font(.system(size: DesignToken.Typography.footnote))
-                .foregroundStyle(theme.tertiaryText)
-                .frame(width: 20)
-            }
-          }
+        }
+        .frame(maxWidth: .infinity)
+      }
+      .frame(minHeight: 52)
+      if showDivider {
+        Rectangle().fill(theme.hairline).frame(height: 0.5)
+      }
+    }
+  }
+
+  /// 自动计算行：标签左、计算值右（等宽数字，强调色）。
+  private func calcRow(_ field: ReportField, showDivider: Bool) -> some View {
+    let val = ReportData.display(field, values: values)
+    return VStack(spacing: 0) {
+      HStack {
+        Text(field.label)
+          .font(.system(size: 15))
+          .foregroundStyle(theme.primaryText)
+          .lineLimit(2)
+        Spacer()
+        Text(val.isEmpty ? "—" : val)
+          .font(.system(size: 17, weight: .medium).monospacedDigit())
+          .foregroundStyle(theme.accent)
+          .lineLimit(1)
+      }
+      .frame(minHeight: 52)
+      if showDivider { Rectangle().fill(theme.hairline).frame(height: 0.5) }
+    }
+  }
+
+  private func field(for id: String) -> ReportField? {
+    fields.first { $0.id == id }
+  }
+
+  // MARK: - 门店卡（对齐 v2 门店卡：门店名称 + 清空表单）
+  private var storeCard: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Text("门店").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
+        Spacer()
+        Button { showClearConfirm = true } label: {
+          Text("清空表单").font(.system(size: 12)).foregroundStyle(theme.accent)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.bottom, 4)
+      fieldRow("门店名称", text: Binding(get: { store }, set: { store = $0; scheduleAutosave() }),
+               placeholder: "填写门店", numeric: false, showDivider: false)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.panel)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .appearIn(delay: 0.03)
+  }
+
+  // MARK: - 基础数据卡
+  private var basicCard: some View {
+    VStack(spacing: 0) {
+      ForEach(basicFields.indices, id: \.self) { i in
+        let id = basicFields[i]
+        if let f = field(for: id) {
+          fieldRow(f.label, text: binding(for: id), placeholder: f.placeholder,
+                   suffix: f.suffix, showDivider: i != basicFields.count - 1)
         }
       }
     }
-    .padding(16)
+    .padding(.horizontal, 16)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.panel)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .appearIn(delay: 0.04)
+  }
+
+  // MARK: - 自动计算卡
+  private var calcCard: some View {
+    VStack(spacing: 0) {
+      ForEach(calcFields.indices, id: \.self) { i in
+        if let f = field(for: calcFields[i]) {
+          calcRow(f, showDivider: i != calcFields.count - 1)
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 2)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.panel)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .appearIn(delay: 0.05)
+  }
+
+  // MARK: - 其他数据卡（Bev apu 只读 + 可填项）
+  private var otherCard: some View {
+    VStack(spacing: 0) {
+      // Bev apu = bev1 ÷ bev2（v2 StatRow emphasize）
+      HStack {
+        Text("Bev apu").font(.system(size: 15)).foregroundStyle(theme.primaryText)
+        Spacer()
+        Text(ReportData.ratio(values["bev1"] ?? "", values["bev2"] ?? ""))
+          .font(.system(size: 17, weight: .semibold).monospacedDigit())
+          .foregroundStyle(theme.accent)
+      }
+      .frame(minHeight: 52)
+      Rectangle().fill(theme.hairline).frame(height: 0.5)
+      // bev1 / bev2 两数相除
+      fieldRow("Bev 数值1", text: binding(for: "bev1"), placeholder: "如 21")
+      fieldRow("Bev 数值2", text: binding(for: "bev2"), placeholder: "如 1")
+      ForEach(otherFields.indices, id: \.self) { i in
+        let id = otherFields[i]
+        if let f = field(for: id) {
+          fieldRow(f.label, text: binding(for: id), placeholder: f.placeholder,
+                   suffix: f.suffix, showDivider: i != otherFields.count - 1)
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 2)
     .background(theme.panel)
     .cornerRadius(DesignToken.Radius.panel)
     .padding(.horizontal, DesignToken.Layout.contentInset)
     .appearIn(delay: 0.06)
+  }
+
+  // MARK: - 经营趋势卡（对齐 v2 TrendCard，惊喜功能）
+  @State private var trendMetric = 0
+  private let trendKeys = ["sales", "adt", "at", "foodStore"]
+  private let trendLabels = ["Sales", "ADT", "AT", "food"]
+
+  private var trendCard: some View {
+    let series = trendSeries(trendKeys[trendMetric])
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Image(systemName: "chart.line.uptrend.xyaxis")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(theme.accent)
+        Text("经营趋势").font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.primaryText)
+        Spacer()
+        if series.count >= 2 {
+          let last = series[series.count - 1], prev = series[series.count - 2]
+          let pct = prev != 0 ? (last - prev) / prev * 100 : 0
+          HStack(spacing: 3) {
+            Image(systemName: pct >= 0 ? "arrow.up.right" : "arrow.down.right")
+            Text(String(format: "%.1f%%", abs(pct)))
+          }
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(pct >= 0 ? Color.red : Color.green) // 国内习惯：涨红跌绿
+        }
+      }
+      Picker("", selection: $trendMetric) {
+        ForEach(trendLabels.indices, id: \.self) { i in Text(trendLabels[i]).tag(i) }
+      }
+      .pickerStyle(.segmented)
+      if series.isEmpty {
+        Text("存 2 次以上历史后，这里会画出 \(trendLabels[trendMetric]) 走势")
+          .font(.system(size: 12)).foregroundStyle(theme.tertiaryText)
+          .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+          .padding(.vertical, 14)
+      } else {
+        trendBars(series)
+      }
+    }
+    .padding(.horizontal, 16).padding(.vertical, 14)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.panel)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, 10)
+    .appearIn(delay: 0.04)
+  }
+
+  private func trendSeries(_ key: String) -> [Double] {
+    var out: [Double] = []
+    for entry in Array(work.reportHistory.prefix(7)) {
+      let t = (entry.values[key] ?? "").trimmingCharacters(in: .whitespaces)
+      guard let v = Double(t), v > 0 else { continue }
+      out.append(v)
+    }
+    return out.reversed()
+  }
+
+  private func trendBars(_ series: [Double]) -> some View {
+    let maxV = series.max() ?? 1
+    return HStack(alignment: .bottom, spacing: 8) {
+      ForEach(series.indices, id: \.self) { i in
+        VStack(spacing: 4) {
+          Rectangle()
+            .fill(theme.accent.opacity(0.35 + 0.65 * CGFloat(i + 1) / CGFloat(series.count)))
+            .frame(maxWidth: 26)
+            .frame(height: max(6, 70 * CGFloat(series[i] / maxV)))
+            .cornerRadius(4)
+          Text(trendFmt(series[i]))
+            .font(.system(size: 9)).foregroundStyle(theme.tertiaryText)
+        }
+        .frame(maxWidth: .infinity)
+      }
+    }
+    .frame(height: 96)
+  }
+
+  private func trendFmt(_ v: Double) -> String {
+    if v >= 10000 { return String(format: "%.1fw", v / 10000) }
+    if v >= 1000 { return String(format: "%.1fk", v / 1000) }
+    return v.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(v))" : String(format: "%.1f", v)
   }
 
   // MARK: - 自定义类目
@@ -247,12 +452,10 @@ struct ReportView: View {
       } else {
         ForEach(work.customFields, id: \.id) { field in
           if field.rule == "ratio" {
-            HStack(spacing: 8) {
-              labeledField(field.label + " ①", text: binding(for: field.id + "1"), placeholder: "分子")
-              labeledField("②", text: binding(for: field.id + "2"), placeholder: "分母")
-            }
+            fieldRow(field.label + " ①", text: binding(for: field.id + "1"), placeholder: "分子")
+            fieldRow(field.label + " ②", text: binding(for: field.id + "2"), placeholder: "分母")
           } else {
-            labeledField(field.label, text: binding(for: field.id), placeholder: ruleHint(field))
+            fieldRow(field.label, text: binding(for: field.id), placeholder: ruleHint(field))
           }
         }
       }
@@ -396,12 +599,24 @@ struct ReportView: View {
   private func openWeCom() {
     UIPasteboard.general.string = previewText
     work.autosave(values: values, store: store)
-    if let url = URL(string: "weixin://"), UIApplication.shared.canOpenURL(url) {
-      UIApplication.shared.open(url, options: [:]) { _ in }
-      showToast("已复制，粘贴到企微即可发送")
-    } else {
-      showToast("未检测到企业微信，内容已复制")
+    // 对齐 V2 NativeBridge：先企业微信 wxwork://，再微信 weixin://（顺序不能反）。
+    let candidates = ["wxwork://", "weixin://"]
+    for scheme in candidates {
+      if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
+        UIApplication.shared.open(url, options: [:]) { ok in
+          DispatchQueue.main.async {
+            if ok {
+              self.showToast("已跳转，粘贴到企微即可发送")
+              self.playStamp()
+            } else {
+              self.showToast("已复制，请手动打开企微粘贴")
+            }
+          }
+        }
+        return
+      }
     }
+    showToast("未检测到企业微信，内容已复制到剪贴板")
   }
 
   private func clearAllData() {
@@ -420,54 +635,29 @@ struct ReportView: View {
     Binding(get: { values[key] ?? "" }, set: { values[key] = $0; scheduleAutosave() })
   }
 
-  private func labeledField(_ label: String, text: Binding<String>, placeholder: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(label)
-        .font(.system(size: DesignToken.Typography.caption, weight: .semibold))
-        .foregroundStyle(theme.secondaryText)
-      TextField(placeholder, text: text)
-        .font(.system(size: DesignToken.Typography.body))
-        .foregroundStyle(theme.primaryText)
-        .keyboardType(.decimalPad)
-        .textFieldStyle(.roundedBorder)
-    }
-  }
-
   private var previewText: String {
     ReportData.buildTextWithEmoji(store: store.isEmpty ? "门店" : store,
                                   fields: fields, custom: work.customFields,
                                   values: values, showEmoji: showEmoji)
   }
 
-  // MARK: - 盖章彩蛋
+  // MARK: - 盖章彩蛋（V2 星巴克印章 1:1）
   private func playStamp() {
-    stampScale = 0.4; stampOpacity = 0
-    withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
-      stampScale = 1.0; stampOpacity = 1
+    stampProgress = 0
+    // V2 节奏：入场 0.36 → 停留至 0.87 → 淡出到 1.0，总时长约 1.15s。
+    withAnimation(.linear(duration: 1.15)) {
+      stampProgress = 1
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-      withAnimation(.easeOut(duration: 0.3)) { stampOpacity = 0 }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+      stampProgress = 0
     }
   }
 
   private var stampOverlay: some View {
-    ZStack {
-      if stampOpacity > 0 {
-        VStack(spacing: 6) {
-          Image(systemName: "checkmark.seal.fill")
-            .font(.system(size: 76, weight: .bold))
-            .foregroundStyle(.green)
-          Text("已盖章")
-            .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(.green)
-        }
-        .padding(24)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .scaleEffect(stampScale)
-        .opacity(stampOpacity)
-        .allowsHitTesting(false)
-      }
-    }
+    StarbucksStamp(progress: stampProgress, isDark: theme.isDark)
+      .frame(width: 300, height: 300)
+      .allowsHitTesting(false)
+      .opacity(stampProgress > 0 ? 1 : 0)
   }
 
   private func showToast(_ msg: String) {

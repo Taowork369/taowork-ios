@@ -574,6 +574,8 @@ final class WorkStore: ObservableObject {
   @Published var reportHistory: [ReportEntry] = []
   @Published var reportDrafts: [ReportEntry] = []
   @Published var templates: [WorkLogic.Template] = []
+  /// 本人姓名（对齐 v2 AppState.myName，key = my_name），用于「当日视图 · 我的」。
+  @Published var myName: String = ""
 
   private let shiftsKey = "work_shifts"
   private let wagesKey = "work_wages"
@@ -583,6 +585,7 @@ final class WorkStore: ObservableObject {
   private let historyKey = "work_report_history"
   private let draftsKey = "work_report_drafts"
   private let templatesKey = "work_shift_templates"
+  private let myNameKey = "my_name"
 
   private init() {
     shifts = Store.shared.json([ShiftRecord].self, shiftsKey) ?? []
@@ -593,6 +596,7 @@ final class WorkStore: ObservableObject {
     reportHistory = Store.shared.json([ReportEntry].self, historyKey) ?? []
     reportDrafts = Store.shared.json([ReportEntry].self, draftsKey) ?? []
     templates = Store.shared.json([WorkLogic.Template].self, templatesKey) ?? []
+    myName = Store.shared.string(myNameKey) ?? ""
     if let t = Store.shared.double(reportSaveTimeKey) { saveReportAt = Date(timeIntervalSince1970: t) }
   }
 
@@ -604,6 +608,13 @@ final class WorkStore: ObservableObject {
     shifts.removeAll { $0.id == id }
     Store.shared.setJSON(shifts, shiftsKey)
   }
+  func setMyName(_ value: String) {
+    let v = value.trimmingCharacters(in: .whitespaces)
+    guard v != myName else { return }
+    myName = v
+    Store.shared.setString(v, myNameKey)
+  }
+
   func setWage(_ value: Double, for name: String) {
     var w = wages
     if value <= 0 { w.removeValue(forKey: name) } else { w[name] = value }
