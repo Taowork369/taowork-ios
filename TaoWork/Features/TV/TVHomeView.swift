@@ -390,8 +390,8 @@ struct TVHomeView: View {
           }
         }
         .padding(.top, 18)
+        .id("shelf-\(entry)")
       }
-      .id("shelf-\(entry)")
     }
   }
 
