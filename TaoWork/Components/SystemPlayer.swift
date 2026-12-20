@@ -61,6 +61,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
   var onProgress: ((Double, Double) -> Void)?
   /// 详情播放器由自绘 HUD 独占控制层时传 false；直播页不传，保持系统原生控件。
   var showsNativeControls: Bool = true
+  /// 播放身份：同一 URL 的「重试」也要重建 AVPlayerItem，不能只靠 URL 比较。
+  var sourceID: String? = nil
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
@@ -85,6 +87,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.controller = controller
     coordinator.onProgress = onProgress
     coordinator.currentURL = url
+    coordinator.currentSourceID = sourceID
     controller?.player = player
     controller?.errorMessage = nil
     controller?.flushProgress = { [weak coordinator] in
@@ -109,8 +112,9 @@ struct SystemPlayer: UIViewControllerRepresentable {
   /// 这样换集 / 换线路 / 重试不会因 fullScreenCover 重建而闪退或"点了没反应"。
   func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
     let coordinator = context.coordinator
-    guard coordinator.currentURL != url else { return }
+    guard coordinator.currentURL != url || coordinator.currentSourceID != sourceID else { return }
     coordinator.currentURL = url
+    coordinator.currentSourceID = sourceID
     coordinator.didRequestLandscape = false
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
@@ -168,6 +172,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     weak var controller: PlayerController?
     var onProgress: ((Double, Double) -> Void)?
     var currentURL: URL?
+    var currentSourceID: String?
     private var lastProgressWrite = Date()
     var sizeObservation: NSKeyValueObservation?
     var statusObservation: NSKeyValueObservation?

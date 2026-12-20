@@ -24,6 +24,10 @@ enum AppDataReset {
     tv.saveLiveURLs([])
     tv.resetActiveSources()
     tv.clearCache()
+    // 3b. 清 TV 内存态（items / sites / 解析结果 / 分类 / 聚合缓存 / state），
+    //     否则清空后旧片源仍在内存中"复活"。
+    tv.resetForDataClear()
+    NotificationCenter.default.post(name: Notification.Name("tv.data.didClear"), object: nil)
 
     // 4. 外观复位为跟随系统（先复位内存态，避免 didSet 又写回旧值）
     AppTheme.shared.mode = .system
