@@ -600,7 +600,8 @@ final class TVRepository: ObservableObject {
     embeddedLiveGroups = []
     manualLiveGroups = []
     mergeLiveGroups()
-    state = .idle
+    // 清空后回到明确的"未导入"引导态，而不是 .idle 空转。
+    state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
   }
 
   // MARK: - 订阅源管理（我的 · 订阅源 页面调用）
@@ -608,15 +609,19 @@ final class TVRepository: ObservableObject {
   /// 已保存的订阅源。兼容三种历史格式：新数组、v2 的 tv_source_registry、v2 的 tv_maccms_sites。
   func savedSources() -> [TVSource] {
     let defaults = UserDefaults.standard
-    // 1) 新格式：[{name,input}]
-    if let raw = defaults.string(forKey: registryKey),
-       let data = raw.data(using: .utf8),
-       let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-      let list = arr.compactMap { d -> TVSource? in
-        guard let input = d["input"] as? String, !input.isEmpty else { return nil }
-        return TVSource(name: (d["name"] as? String) ?? "订阅源", input: input)
+    // 1) 新格式：[{name,input}]。新键一旦存在就以它为准：解析为 [] 表示用户已删空，
+    //    绝不能回退到旧格式把"已删除"的源又读回来（删空后旧缓存/旧键复活的根因）。
+    if let raw = defaults.string(forKey: registryKey) {
+      if let data = raw.data(using: .utf8),
+         let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        let list = arr.compactMap { d -> TVSource? in
+          guard let input = d["input"] as? String, !input.isEmpty else { return nil }
+          return TVSource(name: (d["name"] as? String) ?? "订阅源", input: input)
+        }
+        return list
       }
-      if !list.isEmpty { return list }
+      // 新键有值但解析失败：同样不回退，避免脏数据触发旧源复活。
+      return []
     }
     // 2) v2 旧格式：tv_source_registry 里 [{input}]，或 tv_maccms_sites 里的站点 api
     if let raw = defaults.string(forKey: legacyKey),
@@ -1084,6 +1089,9 @@ final class TVRepository: ObservableObject {
       sourceName = ""
       clearCache()
       state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
+    } else {
+      // 仍有源：刷新内容，移除已删源的影片；不要在界面上残留旧列表。
+      reloadAll()
     }
   }
 
@@ -1124,6 +1132,13 @@ final class TVRepository: ObservableObject {
         done(false, "能连接，但未解析到频道")
       }
     }
+  }
+
+  /// 批量追加源。reload=true 时保存后统一刷新一次；批量导入可传 false，由调用方最后 reloadAll，
+  /// 避免逐条 addSource 触发多次 reload 风暴。
+  func addSources(_ sources: [TVSource], reload: Bool = true) {
+    for s in sources { addSource(name: s.name, input: s.input) }
+    if reload { reloadAll() }
   }
 
   /// 追加一个源并立即刷新（不覆盖已有源）。保留兼容入口，新导入走 addSource + reloadAll。

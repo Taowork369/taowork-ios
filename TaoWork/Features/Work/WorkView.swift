@@ -6,37 +6,36 @@ struct WorkView: View {
   @EnvironmentObject var theme: AppTheme
 
   var body: some View {
-    NavigationView {
-      ScrollView(.vertical, showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 0) {
-          Text("工作")
-            .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
-            .foregroundStyle(theme.primaryText)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, DesignToken.Layout.contentInset)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+    // 已在 ContentView 的导航栈内，不再嵌 NavigationView，否则系统返回按钮被隐藏。
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 0) {
+        Text("工作")
+          .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
+          .foregroundStyle(theme.primaryText)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, DesignToken.Layout.contentInset)
+          .padding(.top, 8)
+          .padding(.bottom, 14)
 
-          NavigationLink(destination: ReportView()) {
-            entryCard(symbol: "doc.text.fill", title: "报数",
-                      subtitle: "字段录入 · 实时预览 · 一键复制",
-                      tint: theme.reportGradient)
-          }
-          .buttonStyle(PressableCard())
-
-          NavigationLink(destination: ScheduleView()) {
-            entryCard(symbol: "clock.fill", title: "工时",
-                      subtitle: "班次记录 · 休息规则 · 工资结算",
-                      tint: theme.shiftGradient)
-          }
-          .buttonStyle(PressableCard())
+        NavigationLink(destination: ReportView()) {
+          entryCard(symbol: "doc.text.fill", title: "报数",
+                    subtitle: "字段录入 · 实时预览 · 一键复制",
+                    tint: theme.reportGradient)
         }
-        .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
+        .buttonStyle(PressableCard())
+
+        NavigationLink(destination: ScheduleView()) {
+          entryCard(symbol: "clock.fill", title: "工时",
+                    subtitle: "班次记录 · 休息规则 · 工资结算",
+                    tint: theme.shiftGradient)
+        }
+        .buttonStyle(PressableCard())
       }
-      .background(theme.canvas.ignoresSafeArea())
-      .navigationBarHidden(true)
+      .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
     }
-    .navigationViewStyle(.stack)
+    .background(theme.canvas.ignoresSafeArea())
+    .navigationTitle("工作")
+    .navigationBarTitleDisplayMode(.inline)
   }
 
   private func entryCard(symbol: String, title: String, subtitle: String,

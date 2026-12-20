@@ -128,7 +128,20 @@ struct TVHomeView: View {
       prefetchWork = work
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
-    .sheet(isPresented: $showSources) { SourceManageView() }
+    .sheet(isPresented: $showSources) {
+      NavigationView {
+        SourceManageView()
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+              Button("完成") { showSources = false }
+            }
+          }
+      }
+      .navigationViewStyle(.stack)
+      .environmentObject(theme)
+      .environmentObject(router)
+    }
     .sheet(isPresented: $showSearch) { SearchView() }
   }
 

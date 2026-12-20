@@ -27,6 +27,8 @@ struct ScheduleView: View {
   @State private var renamingPerson: String?
   @State private var renameText = ""
   @State private var toast: String = ""
+  /// 导出 sheet 内的复制反馈：sheet 会遮挡父级 toast，必须在 sheet 内可见。
+  @State private var copiedKind: String = ""
 
   // 周期
   @State private var periodMode: PeriodMode = .period
@@ -714,6 +716,14 @@ struct ScheduleView: View {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) { toast = "" }
   }
 
+  /// sheet 内的复制反馈：1.5 秒后恢复按钮原文案。
+  private func markCopied(_ kind: String) {
+    copiedKind = kind
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+      if copiedKind == kind { copiedKind = "" }
+    }
+  }
+
   private var toastView: some View {
     Group {
       if !toast.isEmpty {
@@ -819,13 +829,23 @@ struct ScheduleView: View {
           .font(.system(size: DesignToken.Typography.footnote)).foregroundStyle(theme.secondaryText)
         Button {
           UIPasteboard.general.string = WorkLogic.exportText(periodShifts)
-          showToast("已复制本周排班文本")
-        } label: { Label("复制本周排班（可发店长群）", systemImage: "doc.on.doc").frame(maxWidth: .infinity).padding().background(theme.secondaryFill).cornerRadius(DesignToken.Radius.standard).foregroundStyle(theme.primaryText) }
+          markCopied("text")
+        } label: {
+          Label(copiedKind == "text" ? "已复制 ✓" : "复制本周排班（可发店长群）",
+                systemImage: copiedKind == "text" ? "checkmark.circle.fill" : "doc.on.doc")
+            .frame(maxWidth: .infinity).padding().background(theme.secondaryFill)
+            .cornerRadius(DesignToken.Radius.standard).foregroundStyle(theme.primaryText)
+        }
         .buttonStyle(.plain)
         Button {
           UIPasteboard.general.string = WorkLogic.exportCSV(periodShifts)
-          showToast("已复制 CSV 排班表")
-        } label: { Label("复制 CSV（可粘贴到表格软件）", systemImage: "tablecells").frame(maxWidth: .infinity).padding().background(theme.secondaryFill).cornerRadius(DesignToken.Radius.standard).foregroundStyle(theme.primaryText) }
+          markCopied("csv")
+        } label: {
+          Label(copiedKind == "csv" ? "已复制 ✓" : "复制 CSV（可粘贴到表格软件）",
+                systemImage: copiedKind == "csv" ? "checkmark.circle.fill" : "tablecells")
+            .frame(maxWidth: .infinity).padding().background(theme.secondaryFill)
+            .cornerRadius(DesignToken.Radius.standard).foregroundStyle(theme.primaryText)
+        }
         .buttonStyle(.plain)
         Spacer()
       }

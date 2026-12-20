@@ -103,21 +103,36 @@ struct ContentView: View {
       tv.reload()
     case "source/add":
       if let name = jsonString(body, "name"), let input = jsonString(body, "input") {
-        tv.addSource(name: name, input: input)
+        // 批量接口带 reload：单条导入后也立即刷新内容。
+        tv.addSources([TVSource(name: name, input: input)], reload: true)
       }
     case "source/add-many":
       if let arr = jsonArray(body, "sources") {
-        for item in arr {
+        let list = arr.compactMap { item -> TVSource? in
           let name = (item["name"] as? String) ?? ""
           let input = (item["input"] as? String) ?? ""
-          if !input.isEmpty { tv.addSource(name: name, input: input) }
+          guard !input.isEmpty else { return nil }
+          return TVSource(name: name, input: input)
         }
+        tv.addSources(list, reload: false)
+        tv.reloadAll()  // 循环结束统一刷新一次，避免每条源各 reload 一次。
       }
     case "source/delete":
       if let input = jsonString(body, "input") { tv.removeSource(input: input) }
     case "source/delete-many":
-      if let arr = jsonStringArray(body, "inputs") {
-        for input in arr { tv.removeSource(input: input) }
+      if let arr = jsonStringArray(body, "inputs"), !arr.isEmpty {
+        tv.removeSources(inputs: arr)  // 批量删除内部只 reload 一次。
+      }
+    case "source/test":
+      if let input = jsonString(body, "input") {
+        tv.testSource(input: input) { ok, message in
+          let text = "\(ok ? "可用" : "不可用") · \(message)"
+          if Thread.isMainThread {
+            XiaoDouRouter.shared.notify(text)
+          } else {
+            DispatchQueue.main.async { XiaoDouRouter.shared.notify(text) }
+          }
+        }
       }
     case "source/clear":
       tv.saveSources([])

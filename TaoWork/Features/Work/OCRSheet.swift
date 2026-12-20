@@ -8,6 +8,7 @@ import UIKit
 /// 用 PHPickerViewController（iOS 14+）而非 PhotosPicker（iOS16+），兼容部署目标 iOS 15。
 struct OCRSheet: View {
   @EnvironmentObject var theme: AppTheme
+  @Environment(\.presentationMode) private var presentationMode
   @State private var recognizedText = ""
   @State private var recognizing = false
   @State private var status = "从相册选择一张排班表照片，自动识别文字"
@@ -69,20 +70,27 @@ struct OCRSheet: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("关闭") { recognizedText = "" }
+          Button("关闭") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("导入") {
-            if !recognizedText.isEmpty {
-              onRecognized(recognizedText)
-              recognizedText = ""
-            }
+            guard !recognizedText.isEmpty else { return }
+            let text = recognizedText
+            recognizedText = ""
+            // 先回调让父页解析并弹 toast，再关闭 sheet；结果提示由父页 toast 呈现。
+            onRecognized(text)
+            dismiss()
           }
           .disabled(recognizedText.isEmpty)
         }
       }
     }
     .navigationViewStyle(.stack)
+  }
+
+  private func dismiss() {
+    recognizedText = ""
+    presentationMode.wrappedValue.dismiss()
   }
 
   private func recognize(image: UIImage) {

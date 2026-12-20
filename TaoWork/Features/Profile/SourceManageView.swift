@@ -19,6 +19,8 @@ struct SourceManageView: View {
   @State private var searchText = ""
   @State private var filterFavorites = false
   @State private var favorites: Set<String> = []
+  /// 批量删除确认：先弹 alert 告知将删除 N 个源，确认后才真正执行。
+  @State private var showDeleteConfirm = false
 
   private let favoritesKey = "tv.favorite.sources"
 
@@ -89,6 +91,22 @@ struct SourceManageView: View {
       }
     }
     .onAppear { loadFavorites() }
+    .alert("删除订阅源", isPresented: $showDeleteConfirm) {
+      Button("取消", role: .cancel) { }
+      Button("删除", role: .destructive) { performBatchDelete() }
+    } message: {
+      Text("将删除选中的 \(selectedSources.count + selectedLive.count) 个源，已缓存的影片也会一并清除。")
+    }
+  }
+
+  /// 真正执行批量删除（仅在确认 alert 后调用）。
+  private func performBatchDelete() {
+    tv.removeSources(inputs: Array(selectedSources))
+    tv.removeLiveSources(urls: Array(selectedLive))
+    let removed = selectedSources.union(selectedLive)
+    favorites.subtract(removed); saveFavorites()
+    selectedSources.removeAll(); selectedLive.removeAll()
+    editMode = false; message = "已删除所选源"; importOK = true
   }
 
   // MARK: - 导入卡片（V2 主入口）
@@ -186,7 +204,7 @@ struct SourceManageView: View {
     group.notify(queue: .main) {
       importing = false; importOK = added > 0
       let liveNote = liveAdded > 0 ? " · 直播 \(liveAdded)" : ""
-      message = "成功 \(added) 个\(liveNote)\(failed > 0 ? " · 待验证 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
+      message = "成功 \(added) 个\(liveNote)\(failed > 0 ? " · 失败 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
       if added > 0 { urlText = ""; tv.reloadAll() }
     }
   }
@@ -264,12 +282,7 @@ struct SourceManageView: View {
         }
         if editMode {
           Button(role: .destructive) {
-            tv.removeSources(inputs: Array(selectedSources))
-            tv.removeLiveSources(urls: Array(selectedLive))
-            let removed = selectedSources.union(selectedLive)
-            favorites.subtract(removed); saveFavorites()
-            selectedSources.removeAll(); selectedLive.removeAll()
-            editMode = false; message = "已删除所选源"; importOK = true
+            showDeleteConfirm = true
           } label: {
             HStack {
               Image(systemName: "trash")

@@ -27,6 +27,8 @@ enum AppDataReset {
     // 3b. 清 TV 内存态（items / sites / 解析结果 / 分类 / 聚合缓存 / state），
     //     否则清空后旧片源仍在内存中"复活"。
     tv.resetForDataClear()
+    // 海报/封面内存+磁盘缓存一并清掉，清空后旧海报不再复活。
+    ImageCache.shared.clearCache()
     NotificationCenter.default.post(name: Notification.Name("tv.data.didClear"), object: nil)
 
     // 4. 外观复位为跟随系统（先复位内存态，避免 didSet 又写回旧值）
@@ -44,5 +46,6 @@ enum AppDataReset {
   /// 仅清缓存：保留订阅源与所有业务数据。
   static func clearCache() {
     TVRepository.shared.clearCache()
+    ImageCache.shared.clearCache()
   }
 }
