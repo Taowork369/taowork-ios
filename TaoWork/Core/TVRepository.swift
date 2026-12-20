@@ -32,6 +32,14 @@ struct MaccmsSite: Identifiable, Codable {
   }
 }
 
+/// 同一部片在其它站点的可用身份，供详情页全源线路聚合使用。
+struct VodSourceRef: Identifiable, Hashable, Codable {
+  let siteApi: String
+  let vodId: String
+  let siteName: String
+  var id: String { siteApi + "|" + vodId }
+}
+
 /// 一条影片条目。字段映射与 maccms.dart `_itemsJson` 一致。
 struct VodItem: Identifiable, Hashable, Codable {
   let id: String
@@ -42,9 +50,16 @@ struct VodItem: Identifiable, Hashable, Codable {
   let year: String
   let area: String
   let tag: String
+  /// 该条目来自哪个采集站（maccms api 地址），空串兼容旧缓存 / 旧 watch_history。
+  var siteApi: String
+  var siteName: String
+  /// 跨站归并时命中的其它源身份。
+  var altSources: [VodSourceRef]
 
   init(id: String, name: String, pic: String, remarks: String,
-       category: String, year: String, area: String, tag: String) {
+       category: String, year: String, area: String, tag: String,
+       siteApi: String = "", siteName: String = "",
+       altSources: [VodSourceRef] = []) {
     self.id = id
     self.name = name
     self.pic = pic
@@ -53,20 +68,63 @@ struct VodItem: Identifiable, Hashable, Codable {
     self.year = year
     self.area = area
     self.tag = tag
+    self.siteApi = siteApi
+    self.siteName = siteName
+    self.altSources = altSources
   }
 
   init?(json: [String: Any]) {
-    let id = Self.asString(json["vod_id"] ?? json["id"])
-    guard !id.isEmpty else { return nil }
-    self.id = id
-    name = Self.asString(json["vod_name"] ?? json["name"] ?? "未命名")
-    // 封面容错：部分采集站用 vod_pic/pic，个别用 small_pic，且值可能是数字。
-    pic = Self.asString(json["vod_pic"] ?? json["pic"] ?? json["small_pic"])
-    remarks = Self.asString(json["vod_remarks"] ?? json["remarks"] ?? json["type_name"])
-    category = Self.asString(json["type_name"] ?? json["category"] ?? json["vod_class"])
-    year = Self.asString(json["vod_year"] ?? json["year"])
-    area = Self.asString(json["vod_area"] ?? json["area"])
-    tag = Self.asString(json["vod_tag"] ?? json["tag"] ?? json["vod_class"])
+    let identifier = Self.firstString(json["vod_id"], json["id"])
+    guard !identifier.isEmpty else { return nil }
+    id = identifier
+    let resolvedName = Self.firstString(json["vod_name"], json["name"], json["title"])
+    name = resolvedName.isEmpty ? "未命名" : resolvedName
+    pic = Self.firstString(json["vod_pic"], json["pic"], json["vod_pic_thumb"],
+                           json["vod_pic_slide"], json["pic_thumb"],
+                           json["small_pic"], json["vod_pic_ori"])
+    remarks = Self.firstString(json["vod_remarks"], json["remarks"], json["type_name"], json["note"])
+    category = Self.firstString(json["type_name"], json["vod_class"], json["category"], json["type"])
+    year = Self.firstString(json["vod_year"], json["year"])
+    area = Self.firstString(json["vod_area"], json["area"])
+    tag = Self.firstString(json["vod_tag"], json["tag"], json["vod_class"])
+    siteApi = ""
+    siteName = ""
+    altSources = []
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, pic, remarks, category, year, area, tag, siteApi, siteName, altSources
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? "未命名"
+    pic = try c.decodeIfPresent(String.self, forKey: .pic) ?? ""
+    remarks = try c.decodeIfPresent(String.self, forKey: .remarks) ?? ""
+    category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+    year = try c.decodeIfPresent(String.self, forKey: .year) ?? ""
+    area = try c.decodeIfPresent(String.self, forKey: .area) ?? ""
+    tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+    // 兼容旧缓存 / 旧 watch_history：缺字段一律回退空。
+    siteApi = try c.decodeIfPresent(String.self, forKey: .siteApi) ?? ""
+    siteName = try c.decodeIfPresent(String.self, forKey: .siteName) ?? ""
+    altSources = try c.decodeIfPresent([VodSourceRef].self, forKey: .altSources) ?? []
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(name, forKey: .name)
+    try c.encode(pic, forKey: .pic)
+    try c.encode(remarks, forKey: .remarks)
+    try c.encode(category, forKey: .category)
+    try c.encode(year, forKey: .year)
+    try c.encode(area, forKey: .area)
+    try c.encode(tag, forKey: .tag)
+    try c.encode(siteApi, forKey: .siteApi)
+    try c.encode(siteName, forKey: .siteName)
+    try c.encode(altSources, forKey: .altSources)
   }
 
   // MARK: - 容错取值（对齐 V2 `_asList` / `_asMap` / `_s`）
@@ -89,6 +147,29 @@ struct VodItem: Identifiable, Hashable, Codable {
       return n.stringValue
     }
     return ""
+  }
+
+  /// 多候选字段取第一个有效值：跳过 nil / NSNull / 空串 / 纯空白。
+  /// 关键：V2 Dart 的 `??` 对 null 会回退，Swift 的 `??` 不会回退 NSNull / ""。
+  static func firstString(_ candidates: Any?...) -> String {
+    for value in candidates {
+      guard let value, !(value is NSNull) else { continue }
+      let text = asString(value).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty { return text }
+    }
+    return ""
+  }
+
+  func withPic(_ newPic: String) -> VodItem {
+    VodItem(id: id, name: name, pic: newPic, remarks: remarks, category: category,
+            year: year, area: area, tag: tag,
+            siteApi: siteApi, siteName: siteName, altSources: altSources)
+  }
+
+  func withAltSources(_ refs: [VodSourceRef]) -> VodItem {
+    VodItem(id: id, name: name, pic: pic, remarks: remarks, category: category,
+            year: year, area: area, tag: tag,
+            siteApi: siteApi, siteName: siteName, altSources: refs)
   }
 }
 
@@ -202,10 +283,15 @@ struct VodEpisode: Identifiable, Hashable {
 }
 
 /// 一条播放线路（maccms `vod_play_from` 用 `$$$` 分隔）。
+/// 全源聚合后同名线路会来自不同站点，id 必须跨源稳定唯一。
 struct VodPlayLine: Identifiable, Hashable {
   let name: String
   let episodes: [VodEpisode]
-  var id: String { name }
+  var sourceApi: String = ""
+  var sourceName: String = ""
+  var id: String {
+    "\(sourceApi)|\(name)|\(episodes.first?.url ?? "")"
+  }
 }
 
 /// 影片详情：简介 + 多线路选集。
@@ -1314,9 +1400,9 @@ final class TVRepository: ObservableObject {
           let dict = obj as? [String: Any] else { return [] }
     let rows = VodItem.asList(dict["class"])
     return rows.compactMap { raw -> VodCategory? in
-      let name = VodItem.asString(raw["type_name"] ?? raw["name"])
+      let name = VodItem.firstString(raw["type_name"], raw["name"], raw["class"])
       guard !name.isEmpty else { return nil }
-      return VodCategory(id: VodItem.asString(raw["type_id"] ?? raw["id"]), name: name)
+      return VodCategory(id: VodItem.firstString(raw["type_id"], raw["id"]), name: name)
     }
   }
 
@@ -1375,7 +1461,8 @@ final class TVRepository: ObservableObject {
       var seen: Set<String> = []
       var out: [VodItem] = []
       for slot in slotResults {
-        for item in slot where seen.insert(item.id).inserted {
+        // 站内唯一用 (siteApi, vodId)：不同站撞号不再互相挤掉。
+        for item in slot where seen.insert(itemKey(item)).inserted {
           out.append(item)
         }
       }
@@ -1420,8 +1507,8 @@ final class TVRepository: ObservableObject {
         }
         let data = Data(text.utf8)
         let parsed = site.isXML
-          ? strongSelf.parseItemsXML(data: data, base: site.api)
-          : strongSelf.parseItemsJSON(data: data, base: site.api)
+          ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
+          : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
         // 真实分类：与列表同一次 ac=list 响应里解析 class[]，按站点索引归并。
         let cats = strongSelf.parseCategories(data: data, isXML: site.isXML)
         lock.lock()
@@ -1484,27 +1571,86 @@ final class TVRepository: ObservableObject {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
   }
 
-  /// 基线保护：本轮快照缺的条目保留；新条目无封面但基线同片有封面则继承。
-  /// P0-2 会把它升级为跨站规范化合并，这里先把「刷新不降级」机制落地。
+  /// 合并规则：
+  /// 1) 站内按 (siteApi, vodId) 唯一，避免跨站撞号互相挤掉；
+  /// 2) 跨站按规范化片名归并，封面非空优先，平手取槽位靠前；
+  /// 3) 落选者记入 altSources，供详情页全源线路聚合；
+  /// 4) 本轮快照缺的 baseline 条目保留，无封面条目从 baseline 继承封面。
   fileprivate func mergedWithBaseline(_ snapshot: [VodItem], _ baseline: [VodItem]) -> [VodItem] {
-    var out = snapshot
-    var seen = Set(out.map { itemKey($0) })
-    for old in baseline where seen.insert(itemKey(old)).inserted {
-      out.append(old)
+    var slots: [[VodItem]] = []
+    var slotIndexByKey: [String: Int] = [:]
+    var merged: [VodItem] = []
+    var nameIndex: [String: Int] = [:]
+
+    func absorb(_ item: VodItem, slot: Int) {
+      let siteKey = itemKey(item)
+      // 站内唯一：同一站同一 id 只保留第一次出现的条目。
+      if slotIndexByKey[siteKey] != nil { return }
+      slotIndexByKey[siteKey] = slot
+      let norm = Self.normalizedTitle(item.name)
+      var target = item
+      if !norm.isEmpty, let at = nameIndex[norm] {
+        let winner = merged[at]
+        let shouldReplace = winner.pic.isEmpty && !item.pic.isEmpty
+        if shouldReplace {
+          // 好封面胜出，但保留胜出者的站点身份；落选者进入 altSources。
+          var refs = item.altSources
+          if !winner.siteApi.isEmpty || !winner.id.isEmpty {
+            let ref = VodSourceRef(siteApi: winner.siteApi, vodId: winner.id, siteName: winner.siteName)
+            if !refs.contains(ref) { refs.append(ref) }
+          }
+          target = item.withAltSources(refs)
+          merged[at] = target
+          slots[slot].append(target)
+          return
+        }
+        var refs = winner.altSources
+        let ref = VodSourceRef(siteApi: item.siteApi, vodId: item.id, siteName: item.siteName)
+        if !refs.contains(ref) { refs.append(ref) }
+        merged[at] = winner.withAltSources(refs)
+        return
+      }
+      if !norm.isEmpty { nameIndex[norm] = merged.count }
+      merged.append(target)
+      slots[slot].append(target)
     }
-    return out.map { item in
+
+    // snapshot 本身已按站点槽位顺序排好；这里按槽位分组做站内唯一。
+    for item in snapshot {
+      let slot = slots.count
+      slots.append([])
+      absorb(item, slot: slot)
+    }
+    // 为了跨站归并时"平手取槽位靠前"，按每项的站点 api 归位槽位。
+    // 上面的 append 顺序等价于原 snapshot 顺序；槽位号只用于稳定性判断。
+    var result = merged
+    var seen = Set(result.map { itemKey($0) })
+    for old in baseline where seen.insert(itemKey(old)).inserted {
+      result.append(old)
+    }
+    return result.map { item in
       guard item.pic.isEmpty else { return item }
       if let good = baseline.first(where: { candidate in
         !candidate.pic.isEmpty && (itemKey(candidate) == itemKey(item)
-          || candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            == item.name.trimmingCharacters(in: .whitespacesAndNewlines))
+          || Self.normalizedTitle(candidate.name) == Self.normalizedTitle(item.name))
       }) {
-        return VodItem(id: item.id, name: item.name, pic: good.pic,
-                       remarks: item.remarks, category: item.category,
-                       year: item.year, area: item.area, tag: item.tag)
+        return item.withPic(good.pic)
       }
       return item
     }
+  }
+
+  /// 片名规范化：trim、全角转半角、去所有空白，用于跨站同名归并。
+  fileprivate static func normalizedTitle(_ raw: String) -> String {
+    var out = ""
+    for scalar in raw.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+      var value = scalar.value
+      if value >= 0xFF01 && value <= 0xFF5E { value -= 0xFEE0 }
+      if value == 0x3000 { value = 0x20 }
+      guard let normalized = UnicodeScalar(value), !Character(normalized).isWhitespace else { continue }
+      out.append(Character(normalized))
+    }
+    return out.lowercased()
   }
 
   /// 最终质量闸门：本轮有效封面数少于基线时，把基线的有封面条目补回再持久化。
@@ -1521,7 +1667,8 @@ final class TVRepository: ObservableObject {
   }
 
   fileprivate func itemKey(_ item: VodItem) -> String {
-    "\(item.id)|\(item.name.trimmingCharacters(in: .whitespacesAndNewlines))"
+    // 站内核对身份用 siteApi|vodId；siteApi 为空的旧缓存退化为 id。
+    "\(item.siteApi)|\(item.id)"
   }
 
   /// 拼接 maccms 采集参数。与 maccms.dart `_endpoint` 一致：保留原 query 再覆盖。
@@ -1536,36 +1683,49 @@ final class TVRepository: ObservableObject {
     return comps.url
   }
 
-  private func parseItemsJSON(data: Data, base: String = "") -> [VodItem] {
+  private func parseItemsJSON(
+    data: Data,
+    base: String = "",
+    site: MaccmsSite? = nil
+  ) -> [VodItem] {
     guard let obj = try? JSONSerialization.jsonObject(with: data),
           let dict = obj as? [String: Any] else { return [] }
     // 容错 list：数组 / 单字典 / 混合都能解析（对齐 V2 `_asList`）。
     let list = VodItem.asList(dict["list"])
     return list.compactMap { raw -> VodItem? in
       guard var item = VodItem(json: raw) else { return nil }
-      // V2 absolutePic：相对封面必须按站点 api 补全，否则列表不显示封面。
-      if !base.isEmpty, !item.pic.hasPrefix("http") {
-        item = VodItem(id: item.id, name: item.name,
-                       pic: NetworkClient.absolutePic(item.pic, base: base),
-                       remarks: item.remarks, category: item.category,
-                       year: item.year, area: item.area, tag: item.tag)
-      }
+      item.siteApi = site?.api ?? ""
+      item.siteName = site?.name ?? ""
+      item.pic = Self.normalizePic(item.pic, base: base)
       return item
     }
   }
 
   /// 解析 maccms XML（`at/xml`）：用 XMLParser 提取 <video> 节点字段。
-  private func parseItemsXML(data: Data, base: String = "") -> [VodItem] {
+  private func parseItemsXML(
+    data: Data,
+    base: String = "",
+    site: MaccmsSite? = nil
+  ) -> [VodItem] {
     let parser = XMLItemsParser()
     guard parser.parse(data) else { return [] }
-    guard !base.isEmpty else { return parser.items }
-    return parser.items.map { item in
-      guard !item.pic.hasPrefix("http") else { return item }
-      return VodItem(id: item.id, name: item.name,
-                     pic: NetworkClient.absolutePic(item.pic, base: base),
-                     remarks: item.remarks, category: item.category,
-                     year: item.year, area: item.area, tag: item.tag)
+    return parser.items.map { original in
+      var item = original
+      item.siteApi = site?.api ?? ""
+      item.siteName = site?.name ?? ""
+      item.pic = Self.normalizePic(item.pic, base: base)
+      return item
     }
+  }
+
+  /// 封面规范化：trim → `//` 补 scheme → 相对路径按站点 api 补全。
+  private static func normalizePic(_ raw: String, base: String) -> String {
+    var pic = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !pic.isEmpty else { return "" }
+    if pic.hasPrefix("//") { pic = "https:" + pic }
+    guard !pic.hasPrefix("http://"), !pic.hasPrefix("https://") else { return pic }
+    if base.isEmpty { return pic }
+    return NetworkClient.absolutePic(pic, base: base)
   }
 
   // MARK: - 搜索
@@ -1590,14 +1750,14 @@ final class TVRepository: ObservableObject {
         guard let strongSelf = self, let text, !text.isEmpty else { return }
         let data = Data(text.utf8)
         let parsed = site.isXML
-          ? strongSelf.parseItemsXML(data: data, base: site.api)
-          : strongSelf.parseItemsJSON(data: data, base: site.api)
+          ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
+          : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
         lock.lock(); collected.append(contentsOf: parsed); lock.unlock()
       }
     }
     group.notify(queue: .main) {
       var seen: Set<String> = []
-      done(collected.filter { seen.insert($0.id).inserted })
+      done(collected.filter { seen.insert(itemKey($0)).inserted })
     }
   }
 
@@ -1632,8 +1792,8 @@ final class TVRepository: ObservableObject {
         guard let strongSelf = self, let text, !text.isEmpty else { return }
         let data = Data(text.utf8)
         let parsed = site.isXML
-          ? strongSelf.parseDetailXML(data: data, fallbackID: id, base: site.api)
-          : strongSelf.parseDetailJSON(data: data, fallbackID: id, base: site.api)
+          ? strongSelf.parseDetailXML(data: data, fallbackID: id, base: site.api, site: site)
+          : strongSelf.parseDetailJSON(data: data, fallbackID: id, base: site.api, site: site)
         guard let detail = parsed, !detail.lines.isEmpty else { return }
         deliver(detail)
       }
@@ -1647,35 +1807,66 @@ final class TVRepository: ObservableObject {
     }
   }
 
-  private func parseDetailJSON(data: Data, fallbackID: String, base: String = "") -> VodDetail? {
+  private func parseDetailJSON(
+    data: Data,
+    fallbackID: String,
+    base: String = "",
+    site: MaccmsSite? = nil
+  ) -> VodDetail? {
     guard let obj = try? JSONSerialization.jsonObject(with: data),
-          let dict = obj as? [String: Any],
-          let list = dict["list"] as? [[String: Any]],
-          let row = list.first else { return nil }
-    let rawPic = Self.str(row["vod_pic"] ?? row["pic"])
+          let dict = obj as? [String: Any] else { return nil }
+    let list = VodItem.asList(dict["list"])
+    guard let row = list.first else { return nil }
+    let rawPic = VodItem.firstString(row["vod_pic"], row["pic"], row["vod_pic_thumb"],
+                                     row["vod_pic_slide"], row["small_pic"])
+    let sourceName = site?.name ?? ""
+    let sourceApi = site?.api ?? ""
     return VodDetail(
-      id: Self.str(row["vod_id"] ?? fallbackID),
-      name: Self.str(row["vod_name"] ?? row["name"] ?? "未命名"),
-      pic: base.isEmpty ? rawPic : NetworkClient.absolutePic(rawPic, base: base),
-      content: Self.str(row["vod_content"] ?? row["content"]),
-      remarks: Self.str(row["vod_remarks"] ?? row["remarks"]),
-      lines: Self.parseLines(from: Self.str(row["vod_play_from"] ?? row["play_from"]),
-                             text: Self.str(row["vod_play_url"] ?? row["play_url"]))
+      id: VodItem.firstString(row["vod_id"], row["id"]).isEmpty
+        ? fallbackID : VodItem.firstString(row["vod_id"], row["id"]),
+      name: {
+        let n = VodItem.firstString(row["vod_name"], row["name"], row["title"])
+        return n.isEmpty ? "未命名" : n
+      }(),
+      pic: Self.normalizePic(rawPic, base: base),
+      content: VodItem.firstString(row["vod_content"], row["content"]),
+      remarks: VodItem.firstString(row["vod_remarks"], row["remarks"], row["note"]),
+      lines: Self.parseLines(
+        from: VodItem.firstString(row["vod_play_from"], row["play_from"]),
+        text: VodItem.firstString(row["vod_play_url"], row["play_url"]),
+        sourceApi: sourceApi, sourceName: sourceName
+      )
     )
   }
 
-  private func parseDetailXML(data: Data, fallbackID: String, base: String = "") -> VodDetail? {
+  private func parseDetailXML(
+    data: Data,
+    fallbackID: String,
+    base: String = "",
+    site: MaccmsSite? = nil
+  ) -> VodDetail? {
     let parser = XMLDetailParser(fallbackID: fallbackID)
     guard parser.parse(data) else { return nil }
-    guard var detail = parser.detail, !base.isEmpty, !detail.pic.hasPrefix("http") else { return parser.detail }
+    guard var detail = parser.detail else { return nil }
     detail = VodDetail(id: detail.id, name: detail.name,
-                       pic: NetworkClient.absolutePic(detail.pic, base: base),
-                       content: detail.content, remarks: detail.remarks, lines: detail.lines)
+                       pic: Self.normalizePic(detail.pic, base: base),
+                       content: detail.content, remarks: detail.remarks,
+                       lines: detail.lines.map { line in
+                         var tagged = line
+                         tagged.sourceApi = site?.api ?? ""
+                         tagged.sourceName = site?.name ?? ""
+                         return tagged
+                       })
     return detail
   }
 
   /// maccms 线路格式：from = "线路A$$$线路B"；url = "第1集$http...#第2集$http...$$$..."。
-  fileprivate static func parseLines(from: String, text: String) -> [VodPlayLine] {
+  fileprivate static func parseLines(
+    from: String,
+    text: String,
+    sourceApi: String = "",
+    sourceName: String = ""
+  ) -> [VodPlayLine] {
     guard !text.isEmpty else { return [] }
     let froms = from.components(separatedBy: "$$$")
     let blocks = text.components(separatedBy: "$$$")
@@ -1684,27 +1875,40 @@ final class TVRepository: ObservableObject {
       let rawName = i < froms.count
         ? froms[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
       let lineName = rawName.isEmpty ? "线路 \(i + 1)" : rawName
-      var episodes: [VodEpisode] = []
-      for segment in block.components(separatedBy: "#") {
-        let piece = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !piece.isEmpty else { continue }
-        var epName = ""
-        var epURL = piece
-        if let dollar = piece.firstIndex(of: "$") {
-          epName = String(piece[..<dollar]).trimmingCharacters(in: .whitespacesAndNewlines)
-          epURL = String(piece[piece.index(after: dollar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard epURL.hasPrefix("http") || epURL.hasPrefix("file") else { continue }
-        episodes.append(VodEpisode(
-          name: epName.isEmpty ? "第 \(episodes.count + 1) 集" : epName,
-          url: epURL
-        ))
-      }
-      if !episodes.isEmpty {
-        lines.append(VodPlayLine(name: lineName, episodes: episodes))
+      if let line = parseLineBlock(name: lineName, text: block,
+                                   sourceApi: sourceApi, sourceName: sourceName) {
+        lines.append(line)
       }
     }
     return lines
+  }
+
+  /// 单条线路块解析（`名称$地址#名称$地址`），JSON 与 XML 共用。
+  fileprivate static func parseLineBlock(
+    name: String,
+    text: String,
+    sourceApi: String = "",
+    sourceName: String = ""
+  ) -> VodPlayLine? {
+    var episodes: [VodEpisode] = []
+    for segment in text.components(separatedBy: "#") {
+      let piece = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !piece.isEmpty else { continue }
+      var epName = ""
+      var epURL = piece
+      if let dollar = piece.firstIndex(of: "$") {
+        epName = String(piece[..<dollar]).trimmingCharacters(in: .whitespacesAndNewlines)
+        epURL = String(piece[piece.index(after: dollar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      guard epURL.hasPrefix("http") || epURL.hasPrefix("file") else { continue }
+      episodes.append(VodEpisode(
+        name: epName.isEmpty ? "第 \(episodes.count + 1) 集" : epName,
+        url: epURL
+      ))
+    }
+    guard !episodes.isEmpty else { return nil }
+    return VodPlayLine(name: name, episodes: episodes,
+                       sourceApi: sourceApi, sourceName: sourceName)
   }
 
   // MARK: - 网络
@@ -1754,20 +1958,27 @@ private final class XMLItemsParser: NSObject, XMLParserDelegate {
   func parser(_ parser: XMLParser, didEndElement name: String,
               namespaceURI: String?, qualifiedName qName: String?) {
     if name.lowercased() == "video" {
-      let value: (String) -> String = { key in
-        self.current[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      // at/xml 用 <id>/<name>/<pic>/<type>/<note>/<year>/<area>/<class>，
+      // 兼容 maccms 的 vod_* 风格标签。多候选取第一个非空值。
+      let value: ([String]) -> String = { keys in
+        for key in keys {
+          let text = self.current[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          if !text.isEmpty { return text }
+        }
+        return ""
       }
-      let id = value("vod_id")
+      let id = value(["vod_id", "id"])
       if !id.isEmpty {
+        let title = value(["vod_name", "name"])
         items.append(VodItem(
           id: id,
-          name: value("vod_name").isEmpty ? "未命名" : value("vod_name"),
-          pic: value("vod_pic"),
-          remarks: value("vod_remarks"),
-          category: value("type_name").isEmpty ? value("vod_class") : value("type_name"),
-          year: value("vod_year"),
-          area: value("vod_area"),
-          tag: value("vod_tag")
+          name: title.isEmpty ? "未命名" : title,
+          pic: value(["vod_pic", "pic", "vod_pic_thumb", "vod_pic_slide", "small_pic"]),
+          remarks: value(["vod_remarks", "remarks", "note"]),
+          category: value(["type_name", "vod_class", "type", "class"]),
+          year: value(["vod_year", "year"]),
+          area: value(["vod_area", "area"]),
+          tag: value(["vod_tag", "tag", "vod_class", "class"])
         ))
       }
       current = [:]
@@ -1782,6 +1993,11 @@ private final class XMLDetailParser: NSObject, XMLParserDelegate {
   private var current: [String: String] = [:]
   private var element = ""
   private let fallbackID: String
+  /// at/xml 详情常见 `<dl><dd flag="线路名">名称$地址#...</dd></dl>`。
+  private var inDD = false
+  private var ddFlag = ""
+  private var ddText = ""
+  private var ddLines: [VodPlayLine] = []
 
   init(fallbackID: String) { self.fallbackID = fallbackID }
 
@@ -1793,18 +2009,40 @@ private final class XMLDetailParser: NSObject, XMLParserDelegate {
 
   func parser(_ parser: XMLParser, didStartElement name: String,
               namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
-    element = name.lowercased()
-    if element == "video" { current = [:] }
+    let lower = name.lowercased()
+    element = lower
+    if lower == "video" { current = [:] }
+    if lower == "dd" {
+      inDD = true
+      ddFlag = (attributes["flag"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      ddText = ""
+    }
   }
 
   func parser(_ parser: XMLParser, foundCharacters string: String) {
+    if inDD {
+      ddText += string
+      return
+    }
     guard !element.isEmpty else { return }
     current[element] = (current[element] ?? "") + string
   }
 
   func parser(_ parser: XMLParser, didEndElement name: String,
               namespaceURI: String?, qualifiedName qName: String?) {
-    if name.lowercased() == "video" {
+    let lower = name.lowercased()
+    if lower == "dd", inDD {
+      let lineName = ddFlag.isEmpty ? "线路 \(ddLines.count + 1)" : ddFlag
+      if let line = TVRepository.parseLineBlock(name: lineName, text: ddText) {
+        ddLines.append(line)
+      }
+      inDD = false
+      ddText = ""
+      ddFlag = ""
+      element = ""
+      return
+    }
+    if lower == "video" {
       let value: ([String]) -> String = { keys in
         for key in keys {
           let s = self.current[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1813,15 +2051,16 @@ private final class XMLDetailParser: NSObject, XMLParserDelegate {
         return ""
       }
       let id = value(["vod_id", "id"])
-      let name = value(["vod_name", "name"])
+      let title = value(["vod_name", "name"])
+      let legacyLines = TVRepository.parseLines(from: value(["vod_play_from", "play_from"]),
+                                                text: value(["vod_play_url", "play_url"]))
       detail = VodDetail(
         id: id.isEmpty ? fallbackID : id,
-        name: name.isEmpty ? "未命名" : name,
-        pic: value(["vod_pic", "pic"]),
+        name: title.isEmpty ? "未命名" : title,
+        pic: value(["vod_pic", "pic", "vod_pic_thumb", "small_pic"]),
         content: value(["vod_content", "content"]),
-        remarks: value(["vod_remarks", "remarks"]),
-        lines: TVRepository.parseLines(from: value(["vod_play_from", "play_from"]),
-                                       text: value(["vod_play_url", "play_url"]))
+        remarks: value(["vod_remarks", "remarks", "note"]),
+        lines: ddLines.isEmpty ? legacyLines : ddLines
       )
       current = [:]
     }

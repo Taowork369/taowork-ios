@@ -8,6 +8,7 @@ struct ProfileView: View {
   @ObservedObject private var server = XiaoDouServer.shared
   @ObservedObject private var history = WatchHistory.shared
   @State private var pipEnabled: Bool = Store.shared.bool("player.pip", default: true)
+  @State private var playerMode: PlayerMode = PlayerMode.current
   @State private var showClearConfirm = false
   @State private var toast: String = ""
 
@@ -157,6 +158,7 @@ struct ProfileView: View {
       sectionTitle("偏好与数据")
       groupedCard {
         appearanceRow
+        playerModeRow
         pipRow
         row(symbol: "trash", title: "清除缓存") {
           clearCacheAction()
@@ -204,6 +206,42 @@ struct ProfileView: View {
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
       .padding(.horizontal, 14)
       .padding(.vertical, 6)
+      Divider().padding(.leading, 52)
+    }
+  }
+
+  /// 视频播放器切换：内置影院 HUD / 系统原生控件，同一时刻只有一套控制层。
+  private var playerModeRow: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: "rectangle.on.rectangle")
+          .font(.system(size: 19, weight: .semibold))
+          .foregroundStyle(theme.brandTint)
+          .frame(width: 26)
+        Text("视频播放器")
+          .font(AppFont.body())
+          .foregroundStyle(theme.primaryText)
+        Spacer(minLength: 8)
+        Picker("", selection: $playerMode) {
+          ForEach(PlayerMode.allCases) { mode in
+            Text(mode.title).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 220)
+        .onChange(of: playerMode) { value in
+          PlayerMode.current = value
+        }
+      }
+      .frame(minHeight: DesignToken.Layout.minTouchTarget)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 6)
+      Text(playerMode.note)
+        .font(AppFont.micro())
+        .foregroundStyle(theme.tertiaryText)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 52)
+        .padding(.bottom, 8)
       Divider().padding(.leading, 52)
     }
   }

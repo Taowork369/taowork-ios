@@ -50,20 +50,24 @@ struct EnhancedPlayerView: View {
         autoLandscape: true,
         enablePiP: Store.shared.bool("player.pip", default: true),
         controller: controller,
-        onProgress: onProgress
+        onProgress: onProgress,
+        // 本页唯一控制层：关掉 AVPlayerViewController 原生控件，避免两套 UI 重叠。
+        showsNativeControls: false
       )
       .ignoresSafeArea()
 
-      // HUD 隐藏时点击画面唤出；不拦截系统播放器自身的单击/双击手势。
+      // 点击层常驻：HUD 隐藏时唤出，HUD 可见时由 Spacer 接住点击收起。
+      // 绝不穿透到播放器原生手势（原生控件已关闭）。
       Color.clear
         .contentShape(Rectangle())
         .onTapGesture { revealHUD() }
-        .allowsHitTesting(!showHUD)
 
       if showHUD {
         VStack(spacing: 0) {
           topBar
           Spacer(minLength: 0)
+            .contentShape(Rectangle())
+            .onTapGesture { hideHUD() }
           bottomBar
         }
         .transition(.opacity)
@@ -90,11 +94,24 @@ struct EnhancedPlayerView: View {
     }
   }
 
+  private func hideHUD() {
+    withAnimation(.easeOut(duration: 0.2)) { showHUD = false }
+  }
+
+  /// 换集 / 关闭前补写进度，再由 DetailView 决定是否重开播放器。
+  private func switchChoice(_ choice: PlayerChoice) {
+    controller.flushProgress?()
+    onSwitch(choice)
+  }
+
   // MARK: - 顶部信息层
 
   private var topBar: some View {
     HStack(alignment: .top, spacing: 12) {
-      Button(action: onClose) {
+      Button {
+        controller.flushProgress?()
+        onClose()
+      } label: {
         Image(systemName: "xmark")
           .font(.system(size: 17, weight: .bold))
           .foregroundStyle(.white)
@@ -126,6 +143,7 @@ struct EnhancedPlayerView: View {
       if lines.count > 1 {
         hudButton(icon: "server.rack", label: "线路") { showLines = true }
       }
+      playerModeMenu
       speedMenu
     }
     .padding(.horizontal, 12)
@@ -149,6 +167,36 @@ struct EnhancedPlayerView: View {
       .background(Capsule().fill(Color.black.opacity(0.34)))
     }
     .buttonStyle(.plain)
+  }
+
+  /// 播放器切换：与 MarcoMovie 的播放器偏好一致，切换后立刻用新控制层重开同一地址。
+  private var playerModeMenu: some View {
+    Menu {
+      ForEach(PlayerMode.allCases) { mode in
+        Button {
+          guard mode != PlayerMode.current else { return }
+          PlayerMode.current = mode
+          switchChoice(PlayerChoice(
+            id: "player-mode-\(mode.rawValue)-\(url.absoluteString)",
+            name: title, url: url
+          ))
+        } label: {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(mode.title)
+              Text(mode.note).font(AppFont.micro()).foregroundStyle(.secondary)
+            }
+            if mode == PlayerMode.current { Spacer(); Image(systemName: "checkmark") }
+          }
+        }
+      }
+    } label: {
+      Image(systemName: "rectangle.on.rectangle")
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(minWidth: 40, minHeight: 44)
+        .background(Capsule().fill(Color.black.opacity(0.34)))
+    }
   }
 
   private var speedMenu: some View {
@@ -219,7 +267,7 @@ struct EnhancedPlayerView: View {
         Spacer(minLength: 4)
 
         if let next = nextEpisode {
-          Button { onSwitch(next) } label: {
+          Button { switchChoice(next) } label: {
             HStack(spacing: 5) {
               Text("下一集")
               Image(systemName: "forward.end.fill")
@@ -261,7 +309,7 @@ struct EnhancedPlayerView: View {
       HStack(spacing: 12) {
         Button {
           controller.clearError()
-          onSwitch(PlayerChoice(id: url.absoluteString, name: title, url: url))
+          switchChoice(PlayerChoice(id: url.absoluteString, name: title, url: url))
         } label: {
           Text("重试")
             .font(AppFont.callout(.semibold))
@@ -283,7 +331,10 @@ struct EnhancedPlayerView: View {
               .background(Capsule().fill(Color.white.opacity(0.22)))
           }
         }
-        Button(action: onClose) {
+        Button {
+        controller.flushProgress?()
+        onClose()
+      } label: {
           Text("关闭")
             .font(AppFont.callout(.semibold))
             .foregroundStyle(.white)
@@ -304,7 +355,7 @@ struct EnhancedPlayerView: View {
     NavigationView {
       List(choices) { choice in
         Button {
-          onSwitch(choice)
+          switchChoice(choice)
           showEpisodes = false
           showLines = false
         } label: {

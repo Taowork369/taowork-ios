@@ -8,6 +8,8 @@ struct DetailView: View {
   @EnvironmentObject var theme: AppTheme
   @Environment(\.presentationMode) var presentationMode
   @ObservedObject private var tv = TVRepository.shared
+  /// 系统播放器模式下的进度通道（原生控件由 AVPlayerViewController 独占）。
+  @StateObject private var systemController = PlayerController()
 
   let item: VodItem
   /// 小豆「播放 / 找集」指令直达指定集数；nil 表示不自动播放。
@@ -85,20 +87,39 @@ struct DetailView: View {
       Button("知道了", role: .cancel) {}
     } message: { Text(playError) }
     .fullScreenCover(item: $playURL) { target in
-      EnhancedPlayerView(
-        url: target.url,
-        title: item.name,
-        lines: playerLines,
-        episodes: playerEpisodes,
-        onSwitch: { reopen(with: $0) },
-        onClose: { playURL = nil },
-        onProgress: { position, duration in
-          Store.shared.setDouble(position, "playback.\(item.id).position")
-          if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).duration") }
+      Group {
+        if PlayerMode.current == .system {
+          // 系统原生控制层：直播页同款，不叠加任何自绘 HUD。
+          SystemPlayer(
+            url: target.url,
+            title: item.name,
+            onClose: { playURL = nil },
+            autoLandscape: true,
+            enablePiP: Store.shared.bool("player.pip", default: true),
+            controller: systemController,
+            onProgress: { position, duration in recordProgress(position, duration) },
+            showsNativeControls: true
+          )
+        } else {
+          // 内置影院：自绘 HUD 是唯一控制层。
+          EnhancedPlayerView(
+            url: target.url,
+            title: item.name,
+            lines: playerLines,
+            episodes: playerEpisodes,
+            onSwitch: { reopen(with: $0) },
+            onClose: { playURL = nil },
+            onProgress: { position, duration in recordProgress(position, duration) }
+          )
         }
-      )
+      }
       .ignoresSafeArea()
     }
+  }
+
+  private func recordProgress(_ position: Double, _ duration: Double) {
+    Store.shared.setDouble(position, "playback.\(item.id).position")
+    if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).duration") }
   }
 
   // MARK: - 顶部悬浮栏
@@ -123,6 +144,7 @@ struct DetailView: View {
       .padding(.horizontal, 14).frame(height: 36)
       .background(.ultraThinMaterial, in: Capsule())
       Spacer()
+      playerModeMenu
       Button { favorite.toggle(); toggleFavorite() } label: {
         Image(systemName: favorite ? "heart.fill" : "heart")
           .font(.system(size: 16, weight: .semibold))
@@ -134,6 +156,32 @@ struct DetailView: View {
     .padding(.horizontal, 16)
     .padding(.top, max(8, ScreenMetrics.topSafeInset))
     .padding(.bottom, 8)
+  }
+
+  /// 播放器切换入口：进入播放前也能明确选择内置影院 / 系统播放器。
+  private var playerModeMenu: some View {
+    Menu {
+      ForEach(PlayerMode.allCases) { mode in
+        Button {
+          PlayerMode.current = mode
+        } label: {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(mode.title)
+              Text(mode.note).font(AppFont.micro()).foregroundStyle(.secondary)
+            }
+            if mode == PlayerMode.current { Spacer(); Image(systemName: "checkmark") }
+          }
+        }
+      }
+    } label: {
+      Image(systemName: "rectangle.on.rectangle")
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(width: 40, height: 40)
+        .background(.ultraThinMaterial, in: Circle())
+    }
+    .accessibilityLabel("切换播放器")
   }
 
   // MARK: - 全屏海报背景（hero）
