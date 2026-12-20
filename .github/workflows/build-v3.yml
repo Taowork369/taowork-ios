@@ -32,6 +32,16 @@ jobs:
           xcodebuild -version || true
           xcrun --sdk iphoneos --show-sdk-version || true
 
+      # 中继令牌只来自仓库 secret，构建期写入 Info.plist；不输出令牌内容。
+      - name: Inject relay token
+        env:
+          TW_RELAY_TOKEN: ${{ secrets.TW_RELAY_TOKEN }}
+        run: |
+          if [ -n "$TW_RELAY_TOKEN" ]; then
+            /usr/libexec/PlistBuddy -c "Add :TWRelayToken string $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist \
+              || /usr/libexec/PlistBuddy -c "Set :TWRelayToken $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist
+          fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

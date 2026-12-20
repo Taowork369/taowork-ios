@@ -1,0 +1,669 @@
+import Foundation
+import UIKit
+
+/// 小豆指令执行器：RelayClient 与本地 XiaoDouServer 共用同一套 V2 语义。
+/// 查询结果直接读现有模型；写动作落到真实仓库 / 路由，并在 data 中给出执行结果。
+final class XiaoDouCommand {
+  static let shared = XiaoDouCommand()
+  private init() {}
+
+  typealias CommandResult = [String: Any]
+
+  private func ok(_ message: String, _ data: [String: Any] = [:]) -> CommandResult {
+    ["code": 0, "message": message, "data": data]
+  }
+
+  private func fail(_ message: String, code: Int = 1) -> CommandResult {
+    ["code": code, "message": message, "data": [:]]
+  }
+
+  private func onMain(_ work: @escaping () -> Void) {
+    if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+  }
+
+  // MARK: - 参数兼容
+
+  private func str(_ p: [String: Any], _ keys: [String]) -> String {
+    for key in keys {
+      if let value = p[key] as? String, !value.isEmpty { return value }
+      if let value = p[key] as? NSNumber { return value.stringValue }
+    }
+    return ""
+  }
+
+  private func intValue(_ p: [String: Any], _ keys: [String]) -> Int? {
+    for key in keys {
+      if let value = p[key] as? Int { return value }
+      if let value = p[key] as? NSNumber { return value.intValue }
+      if let value = p[key] as? String, let parsed = Int(value) { return parsed }
+    }
+    return nil
+  }
+
+  private func boolValue(_ p: [String: Any], _ keys: [String]) -> Bool {
+    for key in keys {
+      if let value = p[key] as? Bool { return value }
+      if let value = p[key] as? NSNumber { return value.boolValue }
+      if let value = p[key] as? String {
+        return ["true", "1", "on", "yes", "开启", "是"].contains(value.lowercased())
+      }
+    }
+    return false
+  }
+
+  private func array(_ p: [String: Any], _ keys: [String]) -> [Any] {
+    for key in keys {
+      if let value = p[key] as? [Any] { return value }
+      if let value = p[key] as? [String] { return value }
+    }
+    return []
+  }
+
+  /// source/add 与 source/add-many 共用：兼容 input/source/sources/text 多种写法。
+  private func sourcePairs(_ p: [String: Any]) -> [(name: String, input: String)] {
+    var out: [(name: String, input: String)] = []
+    let name = str(p, ["name", "title"])
+    let single = str(p, ["input", "source", "url", "subscription"])
+    if !single.isEmpty {
+      out.append((name, single))
+      return out
+    }
+    for raw in array(p, ["sources", "items", "list"]) {
+      if let text = raw as? String {
+        if !text.isEmpty { out.append(("", text)) }
+      } else if let dict = raw as? [String: Any] {
+        let input = str(dict, ["input", "source", "url"])
+        if !input.isEmpty { out.append((str(dict, ["name", "title"]), input)) }
+      }
+    }
+    if out.isEmpty {
+      let text = str(p, ["text", "content", "body"])
+      for line in text.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+          out.append(("", trimmed))
+        }
+      }
+    }
+    return out
+  }
+
+  private func sourceInputs(_ p: [String: Any]) -> [String] {
+    var values = sourcePairs(p).map { $0.input }
+    for key in ["inputs", "ids", "id", "source", "input"] {
+      if let value = p[key] as? String, !value.isEmpty, !values.contains(value) { values.append(value) }
+      if let list = p[key] as? [String] {
+        for value in list where !value.isEmpty && !values.contains(value) { values.append(value) }
+      }
+    }
+    return values
+  }
+
+  // MARK: - 数据映射
+
+  private func itemDict(_ item: VodItem) -> [String: Any] {
+    [
+      "id": item.id, "name": item.name, "pic": item.pic,
+      "category": item.category, "remarks": item.remarks,
+      "year": item.year, "area": item.area,
+      "siteName": item.siteName, "siteApi": item.siteApi
+    ]
+  }
+
+  private func shiftDict(_ shift: ShiftRecord) -> [String: Any] {
+    [
+      "id": shift.id, "name": shift.name,
+      "date": WorkLogic.dateKey(shift.date),
+      "start": WorkMath.timeText(shift.startMinutes),
+      "end": WorkMath.timeText(shift.endMinutes),
+      "startMinutes": shift.startMinutes, "endMinutes": shift.endMinutes,
+      "recordedMinutes": shift.recordedMinutes, "role": shift.role,
+      "staffId": shift.staffId
+    ]
+  }
+
+  private func minutes(from text: String) -> Int {
+    let parts = text.components(separatedBy: ":")
+    if parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]) {
+      return hour * 60 + minute
+    }
+    return Int(text) ?? 0
+  }
+
+  private func date(from text: String) -> Date {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter.date(from: text) ?? Date()
+  }
+
+  private func shift(from dict: [String: Any], fallback: ShiftRecord? = nil) -> ShiftRecord? {
+    let name = str(dict, ["name", "person", "staff"])
+    guard !name.isEmpty || fallback != nil else { return nil }
+    let startText = str(dict, ["start", "startMinutes", "from"])
+    let endText = str(dict, ["end", "endMinutes", "to"])
+    let dateText = str(dict, ["date", "day"])
+    return ShiftRecord(
+      id: str(dict, ["id"]).isEmpty ? (fallback?.id ?? UUID().uuidString) : str(dict, ["id"]),
+      name: name.isEmpty ? (fallback?.name ?? "") : name,
+      date: dateText.isEmpty ? (fallback?.date ?? Date()) : date(from: dateText),
+      startMinutes: startText.isEmpty ? (fallback?.startMinutes ?? 0) : minutes(from: startText),
+      endMinutes: endText.isEmpty ? (fallback?.endMinutes ?? 0) : minutes(from: endText),
+      recordedMinutes: intValue(dict, ["recordedMinutes"]) ?? fallback?.recordedMinutes ?? 0,
+      role: str(dict, ["role"]).isEmpty ? (fallback?.role ?? "") : str(dict, ["role"]),
+      staffId: str(dict, ["staffId"]).isEmpty ? (fallback?.staffId ?? "") : str(dict, ["staffId"])
+    )
+  }
+
+  /// 保证异步动作只回调一次（8s 超时与真实回调竞争）。
+  private final class Once {
+    private let lock = NSLock()
+    private var fired = false
+    func fire(_ result: CommandResult, _ completion: @escaping (CommandResult) -> Void) {
+      lock.lock()
+      guard !fired else { lock.unlock(); return }
+      fired = true
+      lock.unlock()
+      completion(result)
+    }
+  }
+
+  // MARK: - 入口
+
+  func execute(action: String, params: [String: Any], completion: @escaping (CommandResult) -> Void) {
+    let tv = TVRepository.shared
+    let work = WorkStore.shared
+    let router = XiaoDouRouter.shared
+
+    switch action {
+    case "ping":
+      let data: [String: Any] = [
+        "app": "Tao work", "version": "3.0.0", "engine": "swiftui",
+        "relay": RelayClient.shared.state.label, "online": true,
+        "time": ISO8601DateFormatter().string(from: Date())
+      ]
+      completion(ok("pong", data))
+
+    case "status":
+      completion(ok("ok", [
+        "app": "Tao work", "version": "3.0.0", "engine": "swiftui",
+        "device": "ios", "port": Int(XiaoDouServer.shared.port),
+        "relay": RelayClient.shared.state.label,
+        "sourceCount": tv.savedSources().count + tv.savedLiveSources().count,
+        "itemCount": tv.items.count, "shiftCount": work.shifts.count
+      ]))
+
+    case "diagnostics":
+      completion(ok("ok", [
+        "app": "Tao work", "version": "3.0.0", "engine": "swiftui",
+        "device": "ios", "server": "relay+local",
+        "port": Int(XiaoDouServer.shared.port), "running": XiaoDouServer.shared.running,
+        "relayState": RelayClient.shared.state.label,
+        "commandsHandled": RelayClient.shared.commandsHandled,
+        "sourceCount": tv.savedSources().count, "liveSourceCount": tv.savedLiveSources().count,
+        "itemCount": tv.items.count, "liveGroupCount": tv.liveGroups.count
+      ]))
+
+    case "logs":
+      completion(ok("ok", [
+        "logs": [], "note": "v3 日志不落盘；诊断信息见 diagnostics"
+      ]))
+
+    case "report.schema":
+      let fields = ReportData.defaultFields.filter { !$0.isDivider }.map { field -> [String: Any] in
+        ["key": field.id, "label": field.label, "placeholder": field.placeholder, "suffix": field.suffix]
+      }
+      let custom = work.customFields.map { field -> [String: Any] in
+        ["key": field.id, "label": field.label, "rule": field.rule, "base": field.base]
+      }
+      completion(ok("ok", ["fields": fields, "customFields": custom]))
+
+    case "report.draft":
+      let rows = work.reportDrafts.map { entry -> [String: Any] in
+        ["id": entry.id, "createdAt": ISO8601DateFormatter().string(from: entry.createdAt),
+         "values": entry.values, "store": entry.store]
+      }
+      completion(ok("ok", ["draft": work.reportValues, "store": work.storeName, "history": rows]))
+
+    case "report.history":
+      let rows = work.reportHistory.suffix(30).reversed().map { entry -> [String: Any] in
+        ["id": entry.id, "createdAt": ISO8601DateFormatter().string(from: entry.createdAt),
+         "values": entry.values, "store": entry.store]
+      }
+      completion(ok("ok", ["history": rows]))
+
+    case "report.fill":
+      let allowed = Set(ReportData.defaultFields.filter { !$0.isDivider }.map { $0.id })
+        .union(work.customFields.map { $0.id })
+      let incoming = params["values"] as? [String: Any] ?? params
+      let unknown = incoming.keys.filter { $0 != "store" && !allowed.contains($0) }.sorted()
+      guard unknown.isEmpty else {
+        completion(fail("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))"))
+        return
+      }
+      var values = work.reportValues
+      for (key, value) in incoming where key != "store" {
+        values[key] = (value as? String) ?? (value as? NSNumber)?.stringValue ?? ""
+      }
+      let storeName = str(params, ["store"]).isEmpty ? work.storeName : str(params, ["store"])
+      onMain {
+        work.applyExternalReport(values: values, store: storeName)
+        router.notify("报数已填充")
+      }
+      completion(ok("报数已填充", ["count": values.count, "store": storeName]))
+
+    case "report.copy", "report.quickcopy":
+      let text = ReportData.quickSummary(store: work.storeName, values: work.reportValues, now: Date())
+      onMain {
+        UIPasteboard.general.string = text
+        router.notify("报数摘要已复制")
+      }
+      completion(ok("已复制报数摘要", ["text": text]))
+
+    case "report.clear":
+      onMain {
+        work.reportValues = [:]
+        Store.shared.setJSON([String: String](), "work_report_values")
+        router.notify("报数已清空")
+      }
+      completion(ok("报数已清空"))
+
+    case "shift.list", "shift.swap.list":
+      let rows = work.shifts.sorted { $0.date > $1.date }.map(shiftDict)
+      completion(ok("ok", ["shifts": rows, "count": rows.count]))
+
+    case "shift.summary":
+      let name = str(params, ["name", "person", "staff"])
+      if name.isEmpty {
+        let summary = WorkMath.summarize(work.shifts, wages: work.wages)
+        completion(ok("ok", ["minutes": summary.minutes, "rest": summary.rest,
+                             "salary": summary.salary, "count": work.shifts.count]))
+      } else {
+        let summary = work.summary(for: name)
+        completion(ok("ok", ["name": name, "minutes": summary.minutes,
+                             "rest": summary.rest, "salary": summary.salary]))
+      }
+
+    case "shift.conflicts":
+      var rows: [[String: Any]] = []
+      for shift in work.shifts {
+        let conflicts = WorkLogic.conflicts(for: shift, in: work.shifts, excludeId: shift.id)
+        for conflict in conflicts {
+          rows.append(["id": shift.id, "message": conflict.message])
+        }
+      }
+      completion(ok("ok", ["conflicts": rows, "count": rows.count]))
+
+    case "shift.export":
+      let text = WorkLogic.exportText(work.shifts)
+      completion(ok("已导出班次", ["text": text, "count": work.shifts.count]))
+
+    case "shift.add", "shift.upsert", "shift.update", "shift.import",
+         "shift.template.save", "shift.template.apply", "shift.template.delete",
+         "shift.swap.add", "shift.swap.update", "shift.swap.delete":
+      if action == "shift.template.delete" {
+        let wanted = str(params, ["id"])
+        if let found = work.templates.first(where: { $0.id == wanted }) {
+          onMain { work.deleteTemplate(found.id) }
+          completion(ok("模板已删除", ["id": found.id]))
+        } else {
+          completion(fail("未找到模板 id：\(wanted)"))
+        }
+        return
+      }
+      if action.hasPrefix("shift.template.") {
+        let tpl = WorkLogic.Template(
+          id: str(params, ["id"]).isEmpty ? UUID().uuidString : str(params, ["id"]),
+          name: str(params, ["name", "title"]),
+          startMinutes: intValue(params, ["startMinutes"]) ?? minutes(from: str(params, ["start"])),
+          endMinutes: intValue(params, ["endMinutes"]) ?? minutes(from: str(params, ["end"])),
+          role: str(params, ["role"])
+        )
+        guard !tpl.name.isEmpty else { completion(fail("缺少模板名称 name")); return }
+        onMain { work.saveTemplate(tpl) }
+        completion(ok("模板已保存", ["template": ["id": tpl.id, "name": tpl.name]]))
+        return
+      }
+      if action == "shift.import" {
+        let rawList = array(params, ["shifts", "items", "list"])
+        let rows = rawList.compactMap { $0 as? [String: Any] }.compactMap { shift(from: $0) }
+        guard !rows.isEmpty else { completion(fail("没有可导入的班次，请提供 shifts 数组")); return }
+        var result = (added: 0, merged: 0)
+        onMain { result = work.importShifts(rows) }
+        completion(ok("导入完成", ["added": result.added, "merged": result.merged]))
+        return
+      }
+      let raw = (params["shift"] as? [String: Any]) ?? params
+      let existingID = str(raw, ["id"])
+      let existing = work.shifts.first { $0.id == existingID }
+      guard var record = shift(from: raw, fallback: existing) else {
+        completion(fail("班次参数不足：需要 name / date / start / end"))
+        return
+      }
+      onMain {
+        if action == "shift.delete" || action == "shift.swap.delete" {
+          work.removeShift(record.id)
+        } else if action == "shift.update" || action == "shift.swap.update" {
+          work.updateShift(record)
+        } else {
+          if record.id.isEmpty { record.id = UUID().uuidString }
+          work.addShift(record)
+        }
+        router.notify("班次已更新")
+      }
+      completion(ok("班次已更新", ["shift": shiftDict(record)]))
+
+    case "tv.sources":
+      let pointcast = tv.savedSources().map { source -> [String: Any] in
+        ["name": source.name, "input": source.input]
+      }
+      let live = tv.savedLiveSources().map { source -> [String: Any] in
+        ["name": source.name, "url": source.url]
+      }
+      completion(ok("ok", ["sources": pointcast, "liveSources": live,
+                           "count": pointcast.count + live.count]))
+
+    case "tv.history":
+      let rows = WatchHistory.shared.entries.map { entry -> [String: Any] in
+        ["id": entry.id, "name": entry.name, "pic": entry.pic,
+         "siteApi": entry.siteApi, "siteName": entry.siteName]
+      }
+      completion(ok("ok", ["history": rows, "count": rows.count]))
+
+    case "tv.favorites":
+      let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+      let rows = tv.items.filter { ids.contains($0.id) }.map(itemDict)
+      completion(ok("ok", ["favorites": rows, "count": rows.count]))
+
+    case "tv.search", "tv.search.exact", "tv.search.fuzzy":
+      let keyword = str(params, ["keyword", "wd", "q", "query", "name"])
+      guard !keyword.isEmpty else { completion(fail("缺少 keyword")); return }
+      onMain { router.search(keyword) }
+      let once = Once()
+      let timer = DispatchWorkItem {
+        once.fire(self.fail("搜索超时（8 秒）")) { completion($0) }
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timer)
+      tv.search(keyword: keyword) { items in
+        timer.cancel()
+        let rows = items.map(self.itemDict)
+        once.fire(self.ok("搜索完成", ["items": rows, "count": rows.count])) { completion($0) }
+      }
+
+    case "tv.find":
+      let name = str(params, ["name", "keyword", "wd", "q", "title"])
+      let id = str(params, ["id", "vod_id"])
+      let siteKey = str(params, ["siteKey", "siteApi", "site"])
+      let pool = tv.items
+      let matched = pool.first { item in
+        (!id.isEmpty && item.id == id)
+          || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
+      } ?? pool.first { !name.isEmpty && $0.name == name }
+      guard let item = matched else {
+        completion(fail("未找到对应影片，请先用 tv.search 获取 id / siteApi / name"))
+        return
+      }
+      let once = Once()
+      let timer = DispatchWorkItem {
+        once.fire(self.fail("寻找片源超时（8 秒）")) { completion($0) }
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timer)
+      tv.aggregatedDetail(for: item) { lines, meta, finished in
+        guard finished else { return }
+        timer.cancel()
+        let rows = lines.map { line -> [String: Any] in
+          let playable = line.episodes.contains { PlaybackSupport.supports($0.url) }
+          return [
+            "name": line.name, "sourceName": line.sourceName, "sourceApi": line.sourceApi,
+            "episodeCount": line.episodes.count, "playable": playable,
+            "episodes": line.episodes.map { ["name": $0.name, "url": $0.url] }
+          ]
+        }
+        once.fire(self.ok("已找到 \(rows.count) 条线路", [
+          "item": self.itemDict(item), "lines": rows,
+          "content": meta.content, "pic": meta.pic
+        ])) { completion($0) }
+      }
+
+    case "tv.detail", "tv.episode":
+      let name = str(params, ["name", "keyword", "wd", "q", "title"])
+      let id = str(params, ["id", "vod_id"])
+      let siteKey = str(params, ["siteKey", "siteApi", "site"])
+      let matched = tv.items.first { item in
+        (!id.isEmpty && item.id == id)
+          || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
+      } ?? tv.items.first { !name.isEmpty && $0.name == name }
+      guard let item = matched else { completion(fail("未找到对应影片")); return }
+      let episode = str(params, ["episode", "ep", "title"])
+      onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
+      var data = itemDict(item)
+      data["episode"] = episode
+      completion(ok("已打开详情", data))
+
+    case "tv.play":
+      let name = str(params, ["name", "keyword", "wd", "q", "title"])
+      let id = str(params, ["id", "vod_id"])
+      let matched = tv.items.first { !id.isEmpty && $0.id == id }
+        ?? tv.items.first { !name.isEmpty && $0.name == name }
+      guard let item = matched else { completion(fail("未找到可播放影片")); return }
+      let episode = str(params, ["episode", "ep"])
+      onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
+      completion(ok("已打开播放器", ["item": itemDict(item), "episode": episode]))
+
+    case "tv.navigate":
+      let section = str(params, ["section", "target", "page"])
+      let target = section == "live" ? "tv" : (section.isEmpty ? "tv" : section)
+      onMain { router.navigate(target) }
+      completion(ok("已跳转", ["section": section, "target": target]))
+
+    case "tv.favorite":
+      let name = str(params, ["name", "keyword", "wd", "q"])
+      let id = str(params, ["id", "vod_id"])
+      let matched = tv.items.first { !id.isEmpty && $0.id == id }
+        ?? tv.items.first { !name.isEmpty && $0.name == name }
+      guard let item = matched else { completion(fail("未找到对应影片")); return }
+      var ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+      let added = !ids.contains(item.id)
+      if added { ids.insert(item.id) } else { ids.remove(item.id) }
+      Store.shared.setString(ids.joined(separator: ","), "tv.favorites")
+      onMain { router.notify(added ? "已收藏" : "已取消收藏") }
+      completion(ok(added ? "已收藏" : "已取消收藏", ["id": item.id, "favorited": added]))
+
+    case "tv.live.search":
+      let keyword = str(params, ["keyword", "wd", "q", "query"])
+      onMain {
+        router.liveSearchKeyword = keyword
+        router.openTV = true
+        router.mmTab = 1
+        router.mmTabToken += 1
+      }
+      completion(ok("直播搜索已设置", ["keyword": keyword]))
+
+    case "tv.refresh":
+      onMain {
+        tv.reload()
+        router.notify("片源已刷新")
+      }
+      completion(ok("片源刷新中"))
+
+    case "tv.ui":
+      let sub = str(params, ["action", "type", "sub"])
+      switch sub {
+      case "refresh":
+        onMain { tv.reload() }
+        completion(ok("片源刷新中"))
+      case "site", "switchSource":
+        let input = str(params, ["input", "source", "url"])
+        guard !input.isEmpty else { completion(fail("缺少 input")); return }
+        onMain { tv.setActiveSource(input) }
+        completion(ok("已切换片源", ["input": input]))
+      case "systemPlayer":
+        let mode: PlayerMode = boolValue(params, ["on", "enabled"]) ? .system : .cinema
+        PlayerMode.current = mode
+        completion(ok("播放器已切换", ["mode": mode.rawValue]))
+      case "scrollToTop", "scroll_top":
+        onMain { NotificationCenter.default.post(name: .xiaodouScrollTop, object: nil) }
+        completion(ok("已回到顶部"))
+      default:
+        completion(fail("V3 暂不支持 tv.ui 子动作：\(sub.isEmpty ? "(空)" : sub)"))
+      }
+
+    case "navigate":
+      let target = str(params, ["target", "page", "section"])
+      guard !target.isEmpty else { completion(fail("缺少 target")); return }
+      onMain { router.navigate(target) }
+      completion(ok("已跳转", ["target": target]))
+
+    case "settings.update", "theme.set", "emoji.set", "avatar.set":
+      var applied: [String: Any] = [:]
+      if action == "theme.set" || action == "emoji.set" || action == "avatar.set" {
+        let raw = str(params, ["theme", "mode", "appearance"])
+        if !raw.isEmpty {
+          let mode: AppearanceMode?
+          switch raw.lowercased() {
+          case "light", "1": mode = .light
+          case "dark", "2": mode = .dark
+          case "toggle": mode = AppTheme.shared.mode == .dark ? .light : .dark
+          default: mode = .system
+          }
+          if let mode { onMain { AppTheme.shared.mode = mode; AppTheme.shared.applyAppearance() } }
+          applied["theme"] = raw
+        }
+        if action == "emoji.set" {
+          let enabled = boolValue(params, ["on", "emojiOn", "enabled"])
+          Store.shared.setBool(enabled, "report.emoji")
+          applied["emojiOn"] = enabled
+        }
+        if action == "avatar.set" {
+          let avatar = str(params, ["avatar", "emoji"])
+          if !avatar.isEmpty { Store.shared.setString(avatar, "report.avatar"); applied["avatar"] = avatar }
+        }
+      } else {
+        if let raw = intValue(params, ["mode"]) ?? intValue(params, ["appearance"]),
+           let mode = AppearanceMode(rawValue: raw) {
+          onMain { AppTheme.shared.mode = mode; AppTheme.shared.applyAppearance() }
+          applied["mode"] = raw
+        } else {
+          let themeRaw = str(params, ["theme"])
+          if !themeRaw.isEmpty {
+            let mode: AppearanceMode
+            switch themeRaw.lowercased() {
+            case "light": mode = .light
+            case "dark": mode = .dark
+            case "toggle": mode = AppTheme.shared.mode == .dark ? .light : .dark
+            default: mode = .system
+            }
+            onMain { AppTheme.shared.mode = mode; AppTheme.shared.applyAppearance() }
+            applied["theme"] = themeRaw
+          }
+        }
+        if let port = intValue(params, ["port"]), port > 0 {
+          let safe = min(max(port, 1), 65535)
+          UserDefaults.standard.set(safe, forKey: "xiaodou.port")
+          onMain { XiaoDouServer.shared.restart() }
+          applied["port"] = safe
+        }
+        let nickname = str(params, ["nickname", "myName"])
+        if !nickname.isEmpty { onMain { work.setMyName(nickname) }; applied["nickname"] = nickname }
+        if params["emojiOn"] != nil {
+          let enabled = boolValue(params, ["emojiOn"])
+          Store.shared.setBool(enabled, "report.emoji")
+          applied["emojiOn"] = enabled
+        }
+        let avatar = str(params, ["avatar"])
+        if !avatar.isEmpty { Store.shared.setString(avatar, "report.avatar"); applied["avatar"] = avatar }
+      }
+      onMain { router.notify("设置已更新") }
+      completion(ok("设置已更新", applied))
+
+    case "cache.clear":
+      onMain { AppDataReset.clearCache(); router.notify("已清除缓存") }
+      completion(ok("已清除缓存"))
+
+    case "data.clear":
+      onMain {
+        AppDataReset.clearAll()
+        router.resetTransientState()
+        router.notify("已清空全部数据")
+      }
+      completion(ok("已清空全部数据"))
+
+    case "source/add", "source/add-many", "tv.source.add", "tv.source.add-many":
+      let pairs = sourcePairs(params)
+      guard !pairs.isEmpty else { completion(fail("缺少 input / sources / text")); return }
+      let group = DispatchGroup()
+      let lock = NSLock()
+      var added = 0
+      var failed = 0
+      for pair in pairs {
+        group.enter()
+        tv.classifyAndAdd(name: pair.name, input: pair.input) { ok, _, _ in
+          lock.lock()
+          if ok { added += 1 } else { failed += 1 }
+          lock.unlock()
+          group.leave()
+        }
+      }
+      group.notify(queue: .main) {
+        if added > 0 { tv.reloadAll() }
+        completion(self.ok("导入完成", ["added": added, "failed": failed]))
+      }
+
+    case "source/delete", "source/delete-many", "tv.source.delete", "tv.source.delete-many":
+      let inputs = sourceInputs(params)
+      guard !inputs.isEmpty else { completion(fail("缺少 input / inputs / id / ids")); return }
+      onMain {
+        tv.removeSources(inputs: inputs)
+        tv.removeLiveSources(urls: inputs)
+        router.notify("已删除 \(inputs.count) 个源")
+      }
+      completion(ok("已删除源", ["inputs": inputs]))
+
+    case "source/clear", "tv.source.clear":
+      onMain {
+        tv.removeSources(inputs: tv.savedSources().map { $0.input })
+        tv.removeLiveSources(urls: tv.savedLiveSources().map { $0.url })
+        tv.saveLiveURLs([])
+        router.notify("已清空订阅源")
+      }
+      completion(ok("已清空订阅源"))
+
+    case "source/test", "tv.source.test":
+      let input = str(params, ["input", "source", "url"])
+      guard !input.isEmpty, URL(string: input) != nil else {
+        completion(fail("缺少有效的 input"))
+        return
+      }
+      NetworkClient.shared.fetchData(
+        input, cacheKey: nil, ttl: NetworkClient.TTL.config,
+        priority: .interactive, timeout: 4, retries: 0
+      ) { data in
+        guard let data else { completion(self.fail("无法连接或源已失效")); return }
+        let text = NetworkClient.decode(data)
+        let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isConfig = stripped.hasPrefix("{") || stripped.hasPrefix("[")
+        let channels = TVRepository.parseM3UGroups(text).reduce(0) { $0 + $1.channels.count }
+        completion(self.ok("源可访问", [
+          "input": input, "bytes": data.count, "isConfig": isConfig,
+          "isLive": channels > 0 || TVRepository.isSingleStreamURL(input),
+          "channelCount": channels
+        ]))
+      }
+
+    case "shift.template.list":
+      let rows = work.templates.map { ["id": $0.id, "name": $0.name,
+                                       "startMinutes": $0.startMinutes,
+                                       "endMinutes": $0.endMinutes, "role": $0.role] }
+      completion(ok("ok", ["templates": rows]))
+
+    case "storage.restore":
+      completion(fail("V3 不支持"))
+
+    case "report.stamp", "openwecom":
+      completion(fail("V3 不支持 \(action)"))
+
+    default:
+      completion(fail("不支持的 action：\(action)"))
+    }
+  }
+}

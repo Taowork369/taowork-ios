@@ -14,7 +14,10 @@ struct TaoWorkApp: App {
         .environmentObject(theme)
         .environmentObject(chrome)
         .environmentObject(router)
-        .onAppear { XiaoDouServer.shared.start() }
+        .onAppear {
+          XiaoDouServer.shared.start()
+          RelayClient.shared.start()
+        }
     }
   }
 }
@@ -40,7 +43,12 @@ struct RootView: View {
         if theme.mode == .system { theme.applyAppearance() }
       }
       .onChange(of: scenePhase) { phase in
-        if phase == .active { theme.applyAppearance() }
+        if phase == .active {
+          theme.applyAppearance()
+          RelayClient.shared.reconnect()
+        } else if phase == .background || phase == .inactive {
+          RelayClient.shared.pause()
+        }
       }
   }
 }

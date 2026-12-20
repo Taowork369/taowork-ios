@@ -7,6 +7,7 @@ import Foundation
 struct XiaoDouSettingsView: View {
   @EnvironmentObject var theme: AppTheme
   @ObservedObject private var server = XiaoDouServer.shared
+  @ObservedObject private var relay = RelayClient.shared
   @State private var copied = ""
 
   private let token = ProcessInfo.processInfo.environment["TW_RELAY_TOKEN"] ?? "taowork-local"
@@ -15,6 +16,7 @@ struct XiaoDouSettingsView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 16) {
         statusSection
+        relaySection
         connectionSection
         apiSection
       }
@@ -46,6 +48,47 @@ struct XiaoDouSettingsView: View {
     .cornerRadius(DesignToken.Radius.panel)
     .padding(.horizontal, DesignToken.Layout.contentInset)
     .appearIn(delay: 0.02)
+  }
+
+  private var relaySection: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      sectionTitle("跨网中继")
+      HStack(spacing: 8) {
+        Circle()
+          .fill(relay.state == .online ? Color.green
+                : (relay.state == .offline ? Color.orange : Color.secondary))
+          .frame(width: 10, height: 10)
+        Text("状态：\(relay.state.label)")
+          .font(.system(size: DesignToken.Typography.body, weight: .semibold))
+          .foregroundStyle(theme.primaryText)
+      }
+      infoRow(title: "中继地址", value: "https://taowork-control-relay.app.workbuddy.host", masked: true)
+      infoRow(title: "分享码", value: relay.shareCode, masked: true)
+      infoRow(title: "最近动作", value: relay.lastAction.isEmpty ? "暂无" : relay.lastAction, masked: true)
+      infoRow(title: "已处理指令", value: "\(relay.commandsHandled)", masked: true)
+      if !relay.lastError.isEmpty {
+        Text(relay.lastError)
+          .font(.system(size: DesignToken.Typography.caption))
+          .foregroundStyle(theme.secondaryText)
+      }
+      Button {
+        relay.reconnect()
+      } label: {
+        Text("立即重连")
+          .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))
+          .foregroundStyle(theme.accent)
+      }
+      .buttonStyle(.plain)
+      Text("跨网控制需 App 保持前台；退到后台会暂停长轮询。")
+        .font(.system(size: DesignToken.Typography.caption))
+        .foregroundStyle(theme.tertiaryText)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(16)
+    .background(theme.panel)
+    .cornerRadius(DesignToken.Radius.panel)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .appearIn(delay: 0.04)
   }
 
   private var connectionSection: some View {

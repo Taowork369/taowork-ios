@@ -94,8 +94,13 @@ final class XiaoDouServer: ObservableObject {
     l.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
     l.stateUpdateHandler = { [weak self] state in
       DispatchQueue.main.async {
-        if case .ready = state { self?.running = true }
-        if case .failed = state { self?.running = false }
+        guard let self else { return }
+        if case .ready = state { self.running = true }
+        if case .failed = state {
+          // 失败后释放 listener，允许后续 restart 重新绑定同一端口。
+          self.running = false
+          self.listener = nil
+        }
       }
     }
     l.start(queue: DispatchQueue.global(qos: .userInitiated))
@@ -114,7 +119,10 @@ final class XiaoDouServer: ObservableObject {
     let newPort = UInt16(saved == 0 ? 8899 : min(max(saved, 1), 65535))
     stop()
     port = newPort
-    start()
+    // 同端口立即重绑会失败，延迟 0.3s 再启动。
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) { [weak self] in
+      self?.start()
+    }
   }
 
   // MARK: - HTTP
@@ -404,12 +412,18 @@ final class XiaoDouServer: ObservableObject {
   // MARK: - 应答构造
 
   /// 小豆请求运行在后台 socket 队列；任何会改 @Published / UI 状态的清空动作必须主线程执行。
-  private static func runOnMain(_ work: () -> Void) {
+  private static func runOnMain(_ work: @escaping () -> Void) {
     if Thread.isMainThread {
       work()
-    } else {
-      DispatchQueue.main.sync(execute: work)
+      return
     }
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async {
+      work()
+      done.signal()
+    }
+    // 主线程卡顿时最多等 2s，绝不无限阻塞小豆服务器线程。
+    _ = done.wait(timeout: .now() + 2)
   }
 
   private static func ok(_ data: [String: Any]? = nil, _ message: String = "ok", _ extra: [String: Any]? = nil) -> RouteResult {
