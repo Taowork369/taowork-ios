@@ -112,7 +112,7 @@ struct MMDockBar: View {
           .font(.system(size: 23, weight: .semibold))
           .foregroundStyle(tint)
         Text(tabs[index].0)
-          .font(AppFont.caption())
+          .font(AppFont.micro())
           .foregroundStyle(tint)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
