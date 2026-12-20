@@ -56,38 +56,21 @@ struct VodItem: Identifiable, Hashable, Codable {
   }
 
   init?(json: [String: Any]) {
-    let id = Self.asString(json["vod_id"] ?? json["id"])
+    let id = Self.string(json["vod_id"] ?? json["id"])
     guard !id.isEmpty else { return nil }
     self.id = id
-    name = Self.asString(json["vod_name"] ?? json["name"] ?? "未命名")
-    // 封面容错：部分采集站用 vod_pic/pic，个别用 small_pic，且值可能是数字。
-    pic = Self.asString(json["vod_pic"] ?? json["pic"] ?? json["small_pic"])
-    remarks = Self.asString(json["vod_remarks"] ?? json["remarks"] ?? json["type_name"])
-    category = Self.asString(json["type_name"] ?? json["category"] ?? json["vod_class"])
-    year = Self.asString(json["vod_year"] ?? json["year"])
-    area = Self.asString(json["vod_area"] ?? json["area"])
-    tag = Self.asString(json["vod_tag"] ?? json["tag"] ?? json["vod_class"])
+    name = Self.string(json["vod_name"] ?? json["name"] ?? "未命名")
+    pic = Self.string(json["vod_pic"] ?? json["pic"])
+    remarks = Self.string(json["vod_remarks"] ?? json["remarks"] ?? json["type_name"])
+    category = Self.string(json["type_name"] ?? json["category"] ?? json["vod_class"])
+    year = Self.string(json["vod_year"] ?? json["year"])
+    area = Self.string(json["vod_area"] ?? json["area"])
+    tag = Self.string(json["vod_tag"] ?? json["tag"] ?? json["vod_class"])
   }
 
-  // MARK: - 容错取值（对齐 V2 `_asList` / `_asMap` / `_s`）
-  // 真实采集站返回千差万别：list/class 有时是数组，有时是单个 dict，有时包一层，
-  // 字段值可能是数字/bool/null。严格 `as? [[String: Any]]` 会整批解析失败导致封面全空。
-
-  /// 任意值 → 字典数组：数组逐项转字典；单字典包一层；其余空。
-  static func asList(_ v: Any?) -> [[String: Any]] {
-    if let arr = v as? [[String: Any]] { return arr }
-    if let arr = v as? [Any] { return arr.compactMap { $0 as? [String: Any] } }
-    if let dict = v as? [String: Any] { return [dict] }
-    return []
-  }
-
-  /// 任意值 → 字符串（含 bool / 数字 / null 容错）。
-  static func asString(_ v: Any?) -> String {
+  private static func string(_ v: Any?) -> String {
     if let s = v as? String { return s }
-    if let n = v as? NSNumber {
-      if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "true" : "false" }
-      return n.stringValue
-    }
+    if let n = v as? NSNumber { return n.stringValue }
     return ""
   }
 }
@@ -677,20 +660,15 @@ final class TVRepository: ObservableObject {
     var pendingName = ""
     var group = fallback
     var idx = 0
-    // 对齐 V2：用正则精确提取 group-title="..."。旧版用 lowerBound 硬切会把
-    // group-title 截成 "roup-title=" 并把属性残片当成频道名（截图里的 redirect / roup-title= / live）。
-    let grpRegex = try? NSRegularExpression(pattern: #"group-title="([^"]*)""#, options: [.caseInsensitive])
     for raw in text.replacingOccurrences(of: "\u{FEFF}", with: "").components(separatedBy: .newlines) {
       let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       if line.isEmpty { continue }
       if line.hasPrefix("#EXTINF:") {
-        // 频道名取最后一个逗号后的内容，兼容 tvg-name/group-title 等属性写在前面的行。
-        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
-        let n = parts.last.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-        if let regex = grpRegex,
-           let gm = regex.firstMatch(in: line, options: [], range: NSRange(line.startIndex..., in: line)),
-           let r = Range(gm.range(at: 1), in: line) {
-          let g = String(line[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let comma = line.firstIndex(of: ",")
+        let n = comma.map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        if let gRange = line.range(of: "group-title=\""),
+           let end = line[line.index(after: gRange.lowerBound)...].firstIndex(of: "\"") {
+          let g = String(line[line.index(after: gRange.lowerBound)..<end])
           if !g.isEmpty { group = g }
         }
         pendingName = n
@@ -1191,12 +1169,12 @@ final class TVRepository: ObservableObject {
       return XMLCategoriesParser().parse(data)
     }
     guard let obj = try? JSONSerialization.jsonObject(with: data),
-          let dict = obj as? [String: Any] else { return [] }
-    let rows = VodItem.asList(dict["class"])
+          let dict = obj as? [String: Any],
+          let rows = dict["class"] as? [[String: Any]] else { return [] }
     return rows.compactMap { raw -> VodCategory? in
-      let name = VodItem.asString(raw["type_name"] ?? raw["name"])
+      let name = Self.str(raw["type_name"] ?? raw["name"])
       guard !name.isEmpty else { return nil }
-      return VodCategory(id: VodItem.asString(raw["type_id"] ?? raw["id"]), name: name)
+      return VodCategory(id: Self.str(raw["type_id"] ?? raw["id"]), name: name)
     }
   }
 
@@ -1221,9 +1199,8 @@ final class TVRepository: ObservableObject {
   // MARK: - maccms 列表拉取
 
   private func fetchAllItems(silent: Bool = false) {
-    // 覆盖用户导入的全部源（原 12 个上限导致导入 50-60 个源只用到 12 个，内容不完整）。
-    // 增量展示保证首屏不被最慢站点拖住；URLSession 内部按 host 限流，不会打满网络。
-    let targets = Array(sites.prefix(80))
+    // 并发拉更多站点（12 个）以凑够内容量；已缓存的站点直接复用。
+    let targets = Array(sites.prefix(12))
     guard !targets.isEmpty else {
       if !silent {
         DispatchQueue.main.async {
@@ -1326,9 +1303,8 @@ final class TVRepository: ObservableObject {
 
   private func parseItemsJSON(data: Data, base: String = "") -> [VodItem] {
     guard let obj = try? JSONSerialization.jsonObject(with: data),
-          let dict = obj as? [String: Any] else { return [] }
-    // 容错 list：数组 / 单字典 / 混合都能解析（对齐 V2 `_asList`）。
-    let list = VodItem.asList(dict["list"])
+          let dict = obj as? [String: Any],
+          let list = dict["list"] as? [[String: Any]] else { return [] }
     return list.compactMap { raw -> VodItem? in
       guard var item = VodItem(json: raw) else { return nil }
       // V2 absolutePic：相对封面必须按站点 api 补全，否则列表不显示封面。

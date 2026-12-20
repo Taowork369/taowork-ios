@@ -35,7 +35,7 @@ struct TVHomeView: View {
         ScrollView(.vertical, showsIndicators: false) {
           VStack(alignment: .leading, spacing: 0) {
             heroStage.id("tvTop")
-            categoryBar(proxy)
+            categoryBar
             if !history.entries.isEmpty { continueShelf }
             if tv.state == .loaded {
               ForEach(entries, id: \.self) { entry in
@@ -93,8 +93,8 @@ struct TVHomeView: View {
     .task(id: tv.items.count) {
       // 首屏 3 个 shelf 共 72 张：前 12 张预解码，其余只预热字节。
       // 按 URL 合并后，卡片渲染不会再各自重复下载同一张封面。
-      let urls = Array(tv.items.prefix(96).map { $0.pic })
-      ImageCache.shared.prefetch(urls: urls, maxPixel: 900)
+      let urls = Array(tv.items.prefix(72).map { $0.pic })
+      ImageCache.shared.prefetch(urls: urls, maxPixel: 620)
     }
     .sheet(isPresented: $showSources) { SourceManageView() }
     .sheet(isPresented: $showSearch) { SearchView() }
@@ -139,7 +139,7 @@ struct TVHomeView: View {
   @ViewBuilder
   private func heroSlide(_ item: VodItem) -> some View {
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1500, priority: .hero)
+      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1200, priority: .hero)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 
@@ -191,7 +191,7 @@ struct TVHomeView: View {
 
         HStack(spacing: 8) {
           Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
-          Text("查看详情").font(AppFont.callout(.semibold))
+          Text("立即播放").font(AppFont.callout(.semibold))
         }
         .foregroundStyle(.black)
         .padding(.horizontal, 20).frame(height: 42)
@@ -233,7 +233,15 @@ struct TVHomeView: View {
         Text("导入片源后，这里会显示为你精选的影片")
           .font(AppFont.callout())
           .foregroundStyle(.white.opacity(0.72))
-        // 空态只保留一个 CTA：下方 stateView 已有「重试/去订阅源」入口，不再重复放按钮。
+        Button { showSources = true } label: {
+          Text("去配置片源")
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 20).frame(height: 40)
+            .background(Capsule().fill(.white))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
       }
       .multilineTextAlignment(.center)
       .padding(.horizontal, 32)
@@ -257,56 +265,44 @@ struct TVHomeView: View {
       .buttonStyle(.plain)
       .accessibilityLabel("返回首页")
 
-      Button { showSearch = true } label: {
-        HStack(spacing: 6) {
-          Image(systemName: "magnifyingglass")
-            .font(.system(size: 15, weight: .semibold))
-          Text("搜索影片").font(AppFont.callout(.medium))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14).frame(height: 38)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 15, weight: .semibold))
+        Text("搜索影片").font(AppFont.callout(.medium))
       }
-      .buttonStyle(.plain)
+      .foregroundStyle(.white)
+      .padding(.horizontal, 14).frame(height: 38)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      .onTapGesture { showSearch = true }
 
       Spacer(minLength: 4)
 
-      // 片源胶囊：Button + maxWidth + 截断，长源名不撑破顶部条。
-      Button { showSources = true } label: {
-        HStack(spacing: 6) {
-          Image(systemName: "server.rack")
-            .font(.system(size: 14, weight: .semibold))
-          Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
-            .font(AppFont.callout(.semibold))
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14).frame(height: 38)
-        .frame(maxWidth: 190)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      // 片源胶囊
+      HStack(spacing: 6) {
+        Image(systemName: "server.rack")
+          .font(.system(size: 14, weight: .semibold))
+        Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
+          .font(AppFont.callout(.semibold))
+          .lineLimit(1)
       }
-      .buttonStyle(.plain)
+      .foregroundStyle(.white)
+      .padding(.horizontal, 14).frame(height: 38)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      .onTapGesture { showSources = true }
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
     .padding(.top, max(10, ScreenMetrics.topSafeInset))
   }
 
   // MARK: - 分类 chip 横滑
-  private func categoryBar(_ proxy: ScrollViewProxy) -> some View {
+  private var categoryBar: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
         ForEach(["全部"] + entries, id: \.self) { chip in
           Button {
             withAnimation(.easeInOut(duration: 0.2)) { selectedChip = chip }
-            // 点分类后滚到对应 shelf（qoder 反馈）；"全部"回顶部。
-            if chip == "全部" {
-              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
-            } else {
-              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("shelf-\(chip)", anchor: .top) }
-            }
           } label: {
             Text(chip)
               .font(AppFont.callout(.semibold))
@@ -390,7 +386,6 @@ struct TVHomeView: View {
           }
         }
         .padding(.top, 18)
-        .id("shelf-\(entry)")
       }
     }
   }
@@ -406,7 +401,7 @@ struct TVHomeView: View {
   private func posterCard(_ item: VodItem) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       ZStack(alignment: .topTrailing) {
-        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard, maxPixel: 820)
+        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard)
           .frame(width: 116, height: 174)
           .clipped()
           .cornerRadius(DesignToken.Radius.standard)
