@@ -196,7 +196,7 @@ final class XiaoDouRouter: ObservableObject {
     let obj = Self.object(body)
     switch sub {
     case "refresh":
-      TVRepository.shared.reload()
+      TVRepository.shared.requestReloadAll(immediate: true)
       notify("片源已刷新")
     case "scrollToTop", "scroll_top":
       NotificationCenter.default.post(name: .xiaodouScrollTop, object: nil)

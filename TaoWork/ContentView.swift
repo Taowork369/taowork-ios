@@ -100,13 +100,13 @@ struct ContentView: View {
     let tv = TVRepository.shared
     switch action {
     case "refresh":
-      tv.reload()
+      tv.requestReloadAll(immediate: true)
     case "source/add":
       if let name = jsonString(body, "name"), let input = jsonString(body, "input") {
         // 按内容探测：动态 m3u（.php/.nzk）也要存成直播源，否则直播页读不到。
         tv.classifyAndAdd(name: name, input: input) { ok, _, message in
           DispatchQueue.main.async {
-            if ok { tv.reloadAll() }
+            if ok { tv.requestReloadAll() }
             XiaoDouRouter.shared.notify("\(ok ? "已添加" : "添加失败") · \(message)")
           }
         }
@@ -132,7 +132,7 @@ struct ContentView: View {
           }
         }
         group.notify(queue: .main) {
-          if added > 0 { tv.reloadAll() }
+          if added > 0 { tv.requestReloadAll() }
         }
       }
     case "source/delete":

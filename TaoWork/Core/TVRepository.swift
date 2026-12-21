@@ -379,6 +379,12 @@ final class TVRepository: ObservableObject {
   private var pendingApply: [VodItem]?
   private var pendingApplySilent = false
   private var applyWork: DispatchWorkItem?
+  /// 全量重载防抖：导入 / 选源 / 点 TV / 小豆指令可能在同一瞬间各自触发 reload，
+  /// 70+ 条源时每次 reload 都是上百站点的请求洪流；300ms 内合并为一次，杜绝叠加。
+  private var reloadCoalesceWork: DispatchWorkItem?
+  /// 硬上限：多源场景下站点与条目无节制增长会把主线程 UI（分类索引 / 封面墙）拖垮。
+  private let maxFetchSites = 30       // 每轮实际拉取的采集站上限
+  private let maxDisplayItems = 4000   // 展示条目上限，超出截断，保证 body 重算可控
   /// 本轮已调度拉取的站点（静默刷新用于补拉新增站）。
   private var fetchedSiteAPIs: Set<String> = []
   /// 全源线路聚合缓存（按规范化片名，5 分钟）与请求代际。
@@ -454,6 +460,9 @@ final class TVRepository: ObservableObject {
 
   /// 强制刷新（下拉 / 用户主动）。不内置任何源：未导入时给出明确引导。
   func reload() {
+    // 真刷新发起即作废排队中的防抖重载，避免同一批源被拉两次。
+    reloadCoalesceWork?.cancel()
+    reloadCoalesceWork = nil
     let saved = activeSources()
     let gen = nextGeneration()
     // 已有内容刷新时保持旧列表可见，绝不整页打回骨架屏。
@@ -613,10 +622,12 @@ final class TVRepository: ObservableObject {
 
   /// 统一赋值入口：items 变化时同步重建分类索引，避免每次筛选全表 filter。
   private func assignItems(_ newValue: [VodItem]) {
-    items = newValue
+    // 多源合并后条目可达上万；超上限直接截断，避免分类索引与封面墙把主线程拖垮。
+    let capped = newValue.count > maxDisplayItems ? Array(newValue.prefix(maxDisplayItems)) : newValue
+    items = capped
     entryCoverCache.removeAll()  // items 变化 → 入口代表封面失效，下一帧重算一次。
-    var index: [String: [VodItem]] = ["全部": newValue]
-    for item in newValue {
+    var index: [String: [VodItem]] = ["全部": capped]
+    for item in capped {
       let category = item.category.trimmingCharacters(in: .whitespacesAndNewlines)
       if !category.isEmpty {
         if index[category] == nil { index[category] = [] }
@@ -757,7 +768,7 @@ final class TVRepository: ObservableObject {
       activeSourceInput = trimmed
       UserDefaults.standard.set(trimmed, forKey: activeSourceKey)
     }
-    reloadAll()
+    requestReloadAll(immediate: true)
   }
 
   /// 选择一条直播源；空字符串表示「全部直播源合并」。
@@ -780,7 +791,7 @@ final class TVRepository: ObservableObject {
     activeLiveSourceURL = ""
     UserDefaults.standard.removeObject(forKey: activeSourceKey)
     UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
-    reloadAll()
+    requestReloadAll(immediate: true)
   }
 
   /// 清空全部数据 / 小豆 `source/clear` 时同步清掉当前使用源。
@@ -1257,9 +1268,28 @@ final class TVRepository: ObservableObject {
     reloadAll()
   }
 
+  /// 统一防抖重载入口：所有"全量刷新"触发点（导入完成 / 选源 / 点 TV / 小豆指令）
+  /// 都走这里。300ms 内的多次请求合并成一次，避免多套上百站点的请求洪流叠满主线程。
+  func requestReloadAll(immediate: Bool = false) {
+    reloadCoalesceWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.reloadCoalesceWork = nil
+      self.reloadAll()
+    }
+    reloadCoalesceWork = work
+    if immediate {
+      DispatchQueue.main.async(execute: work)
+    } else {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+  }
+
   /// 按「当前使用源」加载：选中某条时只加载该条（mm activeSite 语义）；
   /// 未选择（空）时保持旧行为，合并全部已保存源。
   func reloadAll() {
+    reloadCoalesceWork?.cancel()
+    reloadCoalesceWork = nil
     let saved = activeSources()
     let gen = nextGeneration()
     if items.isEmpty { state = .loading }
@@ -1682,7 +1712,8 @@ final class TVRepository: ObservableObject {
     let baseline = items
     let lock = NSLock()
     // 失败退避不再因非静默刷新整体清空：只由 clearCache/reset 或站点成功结果解除。
-    let targets = Array(sites.prefix(80))
+    // 多源场景下站点可达数百，全部并发拉取会把主线程回调与解析拖垮；按硬上限截断。
+    let targets = Array(sites.prefix(maxFetchSites))
     let targetAPIs = Set(targets.map { $0.api })
     fetchedSiteAPIs.formUnion(targetAPIs)
     guard !targets.isEmpty else {

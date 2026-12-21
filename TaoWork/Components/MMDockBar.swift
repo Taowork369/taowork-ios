@@ -175,7 +175,7 @@ struct MMDockBar: View {
     switch index {
     case 0:
       Button { onHome() } label: { Label("回到顶部", systemImage: "arrow.up.to.line") }
-      Button { tv.reload(); flash("正在刷新首页") } label: { Label("刷新首页", systemImage: "arrow.clockwise") }
+      Button { tv.requestReloadAll(immediate: true); flash("正在刷新首页") } label: { Label("刷新首页", systemImage: "arrow.clockwise") }
       Button { showSources = true } label: { Label("切换片源", systemImage: "server.rack") }
     case 1:
       Button { tv.loadLiveChannels {}; flash("正在刷新直播源") } label: {

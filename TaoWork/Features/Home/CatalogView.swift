@@ -187,7 +187,7 @@ struct CatalogView: View {
           .foregroundStyle(theme.secondaryText)
           .multilineTextAlignment(.center)
         Button {
-          tv.reload()
+          tv.requestReloadAll(immediate: true)
         } label: {
           Text("重试")
             .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))

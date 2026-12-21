@@ -481,7 +481,7 @@ final class XiaoDouCommand {
 
     case "tv.refresh":
       onMain {
-        tv.reload()
+        tv.requestReloadAll(immediate: true)
         router.notify("片源已刷新")
       }
       completion(ok("片源刷新中"))
@@ -490,7 +490,7 @@ final class XiaoDouCommand {
       let sub = str(params, ["action", "type", "sub"])
       switch sub {
       case "refresh":
-        onMain { tv.reload() }
+        onMain { tv.requestReloadAll(immediate: true) }
         completion(ok("片源刷新中"))
       case "site", "switchSource":
         let input = str(params, ["input", "source", "url"])
@@ -605,7 +605,7 @@ final class XiaoDouCommand {
         }
       }
       group.notify(queue: .main) {
-        if added > 0 { tv.reloadAll() }
+        if added > 0 { tv.requestReloadAll() }
         completion(self.ok("导入完成", ["added": added, "failed": failed]))
       }
 

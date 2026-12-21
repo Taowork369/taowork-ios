@@ -210,7 +210,7 @@ struct SourceManageView: View {
       importing = false; importOK = added > 0
       let liveNote = liveAdded > 0 ? " · 直播 \(liveAdded)" : ""
       message = "成功 \(added) 个\(liveNote)\(failed > 0 ? " · 失败 \(failed) 个" : "") · 当前共 \(totalCount) 个源"
-      if added > 0 { urlText = ""; tv.reloadAll() }
+      if added > 0 { urlText = ""; tv.requestReloadAll() }
     }
   }
 

@@ -176,21 +176,31 @@ final class RelayClient: ObservableObject {
           ?? (command["id"] as? NSNumber)?.stringValue ?? ""
         let action = (command["action"] as? String) ?? ""
         let params = command["params"] as? [String: Any] ?? [:]
-        XiaoDouCommand.shared.execute(action: action, params: params) { result in
-          let code = (result["code"] as? Int) ?? 0
-          let item: [String: Any] = [
-            "id": id,
-            "ok": code == 0,
-            "code": code,
-            "message": (result["message"] as? String) ?? "",
-            "data": result["data"] ?? [:]
-          ]
-          self.enqueue(item)
-          DispatchQueue.main.async {
-            self.lastAction = action
-            self.commandsHandled += 1
+        // 小豆指令统一在主线程执行：execute 里大量分支读 tv.items / savedSources /
+        // work.shifts 等主线程状态，后台线程读会与 reload 写形成竞态，"连上后更卡"。
+        // 主线程串行化后，指令与手动操作互斥，且内部 onMain 分支变成同线程直通。
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          XiaoDouCommand.shared.execute(action: action, params: params) { result in
+            let code = (result["code"] as? Int) ?? 0
+            let item: [String: Any] = [
+              "id": id,
+              "ok": code == 0,
+              "code": code,
+              "message": (result["message"] as? String) ?? "",
+              "data": result["data"] ?? [:]
+            ]
+            self.enqueue(item)
+            // execute 的 completion 可能来自异步分支（search/find/detail 等）的后台回调，
+            // @Published 必须在主线程写，否则 SwiftUI 会告警甚至崩溃。
+            let publishUI = {
+              self.lastAction = action
+              self.commandsHandled += 1
+            }
+            if Thread.isMainThread { publishUI() }
+            else { DispatchQueue.main.async(execute: publishUI) }
+            self.flushOutbox(gen) { self.scheduleNext(0, gen) }
           }
-          self.flushOutbox(gen) { self.scheduleNext(0, gen) }
         }
       }
       self.stateLock.lock()

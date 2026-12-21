@@ -598,7 +598,7 @@ struct TVHomeView: View {
           .foregroundStyle(theme.tertiaryText)
         Text(msg).font(AppFont.callout()).foregroundStyle(theme.secondaryText)
           .multilineTextAlignment(.center)
-        Button { tv.reload() } label: {
+        Button { tv.requestReloadAll(immediate: true) } label: {
           Text("重试").font(AppFont.callout(.semibold)).foregroundStyle(.white)
             .padding(.horizontal, 20).frame(height: 36)
             .background(Capsule().fill(theme.accent))
