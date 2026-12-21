@@ -70,6 +70,9 @@ final class SessionTracker {
   private var timer: Timer?
   private let lock = NSLock()
   private var started = false
+  /// 真实前后台状态：由生命周期回调维护，beat() 只读它，避免后台窗口期内
+  /// 心跳把 bg 覆盖回 false，导致被杀后被误判成 foreground-crash。
+  private var inBackground = false
 
   private init() {}
 
@@ -123,7 +126,7 @@ final class SessionTracker {
   }
 
   private func beat() {
-    writeSession(active: true, background: false, route: DebugBridge.routeSummary())
+    writeSession(active: true, background: inBackground, route: DebugBridge.routeSummary())
   }
 
   private func writeSession(active: Bool, background: Bool, route: String) {
@@ -137,10 +140,12 @@ final class SessionTracker {
   }
 
   func markBackground() {
+    inBackground = true
     writeSession(active: true, background: true, route: DebugBridge.routeSummary())
   }
 
   func markActive() {
+    inBackground = false
     writeSession(active: true, background: false, route: DebugBridge.routeSummary())
   }
 
@@ -521,22 +526,36 @@ final class DebugBridge {
   }
 
   private static func collectAX(from view: UIView, window: UIWindow, into out: inout [[String: Any]]) {
-    guard let elements = view.accessibilityElements, !elements.isEmpty else { return }
-    for anyElement in elements {
-      guard let ax = anyElement as? UIAccessibilityElement else { continue }
-      let frame = ax.accessibilityFrame
-      guard frame.width > 0.5, frame.height > 0.5 else { continue }
-      let ident = ax.accessibilityIdentifier ?? ""
-      let label = String((ax.accessibilityLabel ?? "").prefix(60))
-      out.append([
-        "src": "ax",
-        "type": "AX",
-        "id": ident,
-        "label": label,
-        "frame": [frame.origin.x, frame.origin.y, frame.width, frame.height],
-        "enabled": ax.isAccessibilityElement
-      ])
+    guard !view.isHidden, view.alpha >= 0.01 else { return }
+    // ① 显式容器：accessibilityElements
+    if let elements = view.accessibilityElements, !elements.isEmpty {
+      for anyElement in elements { appendAX(anyElement, into: &out) }
+    } else if view.accessibilityElementCount() > 0 {
+      // ② 协议式容器：只实现 accessibilityElementCount/at 的自定义容器。
+      //    与 ① 互斥，避免同一元素被计两次。
+      for i in 0..<min(view.accessibilityElementCount(), 200) {
+        if let el = view.accessibilityElement(at: i) { appendAX(el, into: &out) }
+      }
     }
+    // ③ 关键修复：UIWindow.accessibilityElements 通常为 nil，不递归则 counts.ax 恒为 0，
+    //    SwiftUI 控件的 AX 元素永远收集不到，tap --label 只能靠 hook。
+    for sub in view.subviews { collectAX(from: sub, window: window, into: &out) }
+  }
+
+  private static func appendAX(_ anyElement: Any, into out: inout [[String: Any]]) {
+    guard let ax = anyElement as? UIAccessibilityElement else { return }
+    let frame = ax.accessibilityFrame
+    guard frame.width > 0.5, frame.height > 0.5 else { return }
+    let ident = ax.accessibilityIdentifier ?? ""
+    let label = String((ax.accessibilityLabel ?? "").prefix(60))
+    out.append([
+      "src": "ax",
+      "type": "AX",
+      "id": ident,
+      "label": label,
+      "frame": [frame.origin.x, frame.origin.y, frame.width, frame.height],
+      "enabled": ax.isAccessibilityElement
+    ])
   }
 
   private static func shortType(_ view: UIView) -> String {

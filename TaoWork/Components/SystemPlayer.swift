@@ -181,7 +181,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var onFailure: (() -> Void)?
     var onPlaying: (() -> Void)?
     /// 本次播放是否已回报过起播成功，避免重复清记录。
-    private var didReportPlaying = false
+    /// updateUIViewController 换源时需要重置，故不能是 private。
+    var didReportPlaying = false
     var currentURL: URL?
     var currentSourceID: String?
     private var lastProgressWrite = Date()

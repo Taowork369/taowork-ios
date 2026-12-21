@@ -628,7 +628,7 @@ struct TVHomeView: View {
                   .frame(width: 48, height: 68).clipped()
                 VStack(alignment: .leading, spacing: 4) {
                   Text(entry.name).font(AppFont.callout(.medium)).foregroundStyle(theme.primaryText).lineLimit(1)
-                  Text([entry.year, entry.category].filter { !$0.isEmpty }.joined(separator: " · "))
+                  Text([entry.remarks, entry.category].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(AppFont.micro()).foregroundStyle(theme.tertiaryText).lineLimit(1)
                 }
                 Spacer(minLength: 0)
