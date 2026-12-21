@@ -13,6 +13,10 @@ struct LiveView: View {
   @State private var playURL: PlayableURL?
   @State private var showPlayError = false
   @State private var playErrorText = ""
+  /// 频道收藏：id 集合持久化。收藏频道时同步把它的源写进「订阅源收藏」，方便快捷观看。
+  @State private var favoriteChannelIDs: Set<String> = []
+  private let favChannelsKey = "live.favorite.channels"
+  private let favSourcesKey = "tv.favorite.sources"
 
   private var groups: [LiveGroup] { tv.liveGroups }
   private var channels: [LiveChannel] {
@@ -76,11 +80,15 @@ struct LiveView: View {
     .onAppear {
       // 进直播页即拉取已保存的 m3u/txt 直播源，解析出频道分组（对齐 V2 LivePage）。
       tv.loadLiveChannels { }
-      // 小豆控制：直播页可打开首个频道 / 指定名称频道。
+      favoriteChannelIDs = Set(Store.shared.string(favChannelsKey)?.split(separator: "|").map(String.init) ?? [])
+      // 小豆控制：直播页可打开首个频道 / 指定名称频道 / 收藏当前频道。
       DebugRegistry.shared.register("live.playFirst") {
         if let first = channels.first { open(first) }
       }
       DebugRegistry.shared.register("live.clearSearch") { router.liveSearchKeyword = "" }
+      DebugRegistry.shared.register("live.favoriteFirst") {
+        if let first = channels.first { toggleFavorite(first) }
+      }
     }
     .hidesFloatingChrome()
   }
@@ -148,40 +156,52 @@ struct LiveView: View {
   private var channelGrid: some View {
     VStack(spacing: 0) {
       ForEach(channels, id: \.id) { channel in
-        Button { open(channel) } label: {
-          HStack(spacing: 12) {
-            Image(systemName: "tv")
-              .font(.system(size: 17, weight: .semibold))
-              .foregroundStyle(theme.accent)
-              .frame(width: 26)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(channel.name)
-                .font(AppFont.body(.medium))
-                .foregroundStyle(theme.primaryText)
-                .lineLimit(1)
-              if !channel.sourceName.isEmpty {
-                Text("源：\(channel.sourceName)")
+        HStack(spacing: 0) {
+          // 点频道名/整行左侧进入播放；收藏是独立的钉住操作，不触发播放。
+          Button { open(channel) } label: {
+            HStack(spacing: 12) {
+              Image(systemName: "tv")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .frame(width: 26)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(channel.name)
+                  .font(AppFont.body(.medium))
+                  .foregroundStyle(theme.primaryText)
+                  .lineLimit(1)
+                if !channel.sourceName.isEmpty {
+                  Text("源：\(channel.sourceName)")
+                    .font(AppFont.micro())
+                    .foregroundStyle(theme.tertiaryText)
+                    .lineLimit(1)
+                }
+              }
+              Spacer(minLength: 8)
+              if channel.urls.count > 1 {
+                Text("\(channel.urls.count) 线路")
                   .font(AppFont.micro())
                   .foregroundStyle(theme.tertiaryText)
-                  .lineLimit(1)
               }
             }
-            Spacer(minLength: 8)
-            if channel.urls.count > 1 {
-              Text("\(channel.urls.count) 线路")
-                .font(AppFont.micro())
-                .foregroundStyle(theme.tertiaryText)
-            }
-            Image(systemName: "chevron.right")
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(theme.tertiaryText)
+            .frame(minHeight: 56, alignment: .leading)
+            .contentShape(Rectangle())
           }
-          .frame(minHeight: 56, alignment: .leading)
-          .padding(.horizontal, 14)
-          .contentShape(Rectangle())
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("live.channel.\(channel.name)")
+
+          // 收藏按钮：44pt 触控区；收藏频道时同步收藏其源，方便下次快捷观看。
+          Button { toggleFavorite(channel) } label: {
+            Image(systemName: favoriteChannelIDs.contains(channel.id) ? "star.fill" : "star")
+              .font(.system(size: 18, weight: .semibold))
+              .foregroundStyle(favoriteChannelIDs.contains(channel.id) ? .yellow : theme.tertiaryText)
+              .frame(width: 44, height: 56)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(favoriteChannelIDs.contains(channel.id) ? "取消收藏频道" : "收藏频道")
+          .accessibilityIdentifier("live.favorite.\(channel.name)")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("live.channel.\(channel.name)")
+        .padding(.leading, 14)
         if channel.id != channels.last?.id {
           Divider().padding(.leading, 52)
         }
@@ -202,6 +222,25 @@ struct LiveView: View {
     } else {
       showLines = true
     }
+  }
+
+  /// 收藏频道 = 钉住常用频道；同时把该频道的直播源写进订阅源收藏，
+  /// 这样「我的 · 订阅源 · 我的收藏」里也能看到它，实现一次收藏两处快捷可达。
+  private func toggleFavorite(_ channel: LiveChannel) {
+    let wasFavorite = favoriteChannelIDs.contains(channel.id)
+    if wasFavorite { favoriteChannelIDs.remove(channel.id) }
+    else { favoriteChannelIDs.insert(channel.id) }
+    Store.shared.setString(favoriteChannelIDs.joined(separator: "|"), favChannelsKey)
+
+    // 同步订阅源收藏（SourceManageView 用同一个键 tv.favorite.sources，分隔符 |）。
+    let sourceURL = channel.sourceURL
+    if !wasFavorite && !sourceURL.isEmpty {
+      var sources = Set(Store.shared.string(favSourcesKey)?
+        .split(separator: "|").map(String.init) ?? [])
+      sources.insert(sourceURL)
+      Store.shared.setString(sources.joined(separator: "|"), favSourcesKey)
+    }
+    router.notify(wasFavorite ? "已取消收藏频道" : "已收藏频道与源")
   }
 
   /// 多线路选择 sheet（cattv 交互：一个频道多条 url）。

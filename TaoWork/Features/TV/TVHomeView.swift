@@ -30,6 +30,9 @@ struct TVHomeView: View {
   /// 预热治理：已预热 URL 不重复；items 稳定 1.2s 后才预热新增封面，加载中不预热。
   @State private var prefetchedCovers: Set<String> = []
   @State private var prefetchWork: DispatchWorkItem?
+  /// 分类热播榜后台缓存：items / 观看历史变化才重建，避免 body 里全表排序卡主线程。
+  @State private var hotRanked: [String: [VodItem]] = [:]
+  @State private var hotWork: DispatchWorkItem?
 
   /// 首页分类用源 `ac=list` 返回的真实分类（对齐 V2），源没给时回退到内容里出现的分类。
   private var entries: [String] { tv.realCategoryNames }
@@ -44,8 +47,7 @@ struct TVHomeView: View {
           VStack(alignment: .leading, spacing: 0) {
             heroStage.id("tvTop")
             categoryBar(proxy)
-            // 轮播 = 新作品；轮播下方 = 热播作品。两种内容不重复。
-            if tv.state == .loaded { hotShelf }
+            // 轮播 = 新作品；下方每个分类板块 = 有封面的热播作品（见 posterShelf）。
             if !history.entries.isEmpty { continueShelf }
             if tv.state == .loaded {
               ForEach(entries, id: \.self) { entry in
@@ -96,6 +98,7 @@ struct TVHomeView: View {
     .onAppear {
       tv.loadIfNeeded()
       updateFeatured(tv.items)
+      rebuildHotRank()   // 分类热播榜（首次用当前数据）
       // 进入 TV = 进入 mm：自有 Dock 让位给 mm Dock。
       chrome.setMMDock(true)
     }
@@ -110,7 +113,10 @@ struct TVHomeView: View {
     }
     .onChange(of: tv.items) { newItems in
       updateFeatured(newItems)
+      rebuildHotRank()
     }
+    // 观看行为变化会改变热度分（时间衰减 + 播放记录），重排分类热播榜。
+    .onChange(of: history.entries) { _ in rebuildHotRank() }
     .onChange(of: featured.count) { count in
       if count > 0 { heroIndex = min(max(heroIndex, 0), count - 1) }
     }
@@ -177,6 +183,63 @@ struct TVHomeView: View {
   /// 轮播只展示新作品：源列表按更新时间返回，取有封面的前 5 条。
   private var heroItems: [VodItem] {
     Array(featured.prefix(5))
+  }
+
+  // MARK: - 分类热播榜（行为加权 × 时间衰减）
+
+  /// 热播判定方法论：行为加权 × 时间衰减（业界通用，见 tools/AI_DEBUG.md）。
+  /// 采集站 API 不返回播放量/完播率，因此用本机真实可得的信号，不引入外部热榜接口
+  /// （既避免不稳定依赖，也不复现此前多源重载卡死）：
+  ///   - 观看历史命中：基础分最高，按观看时刻做 7 天半衰期衰减
+  ///   - 有播放进度：说明用户真的看过并继续过
+  ///   - 已收藏：高价值行为
+  ///   - 源站 remarks / tag 里的「热播/爆/完结/更新至」文本信号
+  ///   - 年份新近度作为弱信号（新片轻微加权）
+  /// 全部分类在后台一次算完并缓存，body 只读缓存，不阻塞主线程。
+  private func rebuildHotRank() {
+    hotWork?.cancel()
+    let all = tv.items
+    let viewed = history.entries           // [HistoryEntry]：含 watchedAt
+    let favorites = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
+    let cats = entries
+    let work = DispatchWorkItem { [weak self] in
+      let now = Date()
+      var viewedAt: [String: Date] = [:]
+      for e in viewed { viewedAt[e.id] = e.watchedAt }
+      var result: [String: [VodItem]] = [:]
+      for cat in cats {
+        // 只保留有封面的作品（用户硬要求：每个分类板块都展示有封面的热播作品）。
+        let covered = all.filter {
+          $0.category == cat && !$0.pic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let ranked = covered.sorted { Self.heat($0, viewedAt: viewedAt, favorites: favorites, now: now)
+                                    > Self.heat($1, viewedAt: viewedAt, favorites: favorites, now: now) }
+        result[cat] = ranked
+      }
+      DispatchQueue.main.async {
+        guard let self, !work.isCancelled else { return }
+        self.hotRanked = result
+      }
+    }
+    hotWork = work
+    DispatchQueue.global(qos: .utility).async(execute: work)
+  }
+
+  private static func heat(
+    _ item: VodItem, viewedAt: [String: Date], favorites: Set<String>, now: Date
+  ) -> Double {
+    var score = 0.0
+    if let watched = viewedAt[item.id] {
+      let days = max(0, now.timeIntervalSince(watched) / 86400)
+      // 7 天半衰期：H = H0 * (1/2)^(Δt/7)，最近观看权重最高。
+      score += 100 * pow(0.5, days / 7)
+    }
+    if (Store.shared.double("playback.\(item.id).position") ?? 0) > 0 { score += 24 }
+    if favorites.contains(item.id) { score += 36 }
+    let hotWords = ["热播", "爆", "完结", "更新至", "热门", "经典"]
+    if hotWords.contains(where: { item.remarks.contains($0) || item.tag.contains($0) }) { score += 12 }
+    if let y = Int(item.year), y > 0 { score += Double(min(max(y - 2000, 0), 26)) * 0.5 }
+    return score
   }
 
   /// 新作品候选池非空才更新粘性快照；池空但已导入源时保留旧 featured。
@@ -401,35 +464,6 @@ struct TVHomeView: View {
     .padding(.bottom, 4)
   }
 
-  // MARK: - 热播作品（轮播图下方的独立 shelf）
-  private var hotShelf: some View {
-    Group {
-      if !hotItems.isEmpty {
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle("热播作品", count: hotItems.count)
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-              ForEach(hotItems, id: \.id) { item in
-                NavigationLink(destination: DetailView(item: item)) {
-                  posterCard(item)
-                }
-                .buttonStyle(PressableCard())
-              }
-            }
-            .padding(.horizontal, DesignToken.Layout.contentInset)
-          }
-        }
-        .padding(.top, 18)
-      }
-    }
-  }
-
-  /// 轮播已占用 featured（新作品）；热播从后续条目取，避免同一批片在上下重复出现。
-  private var hotItems: [VodItem] {
-    let used = Set(featured.map(\.id))
-    return Array(tv.items.filter { !$0.pic.isEmpty && !used.contains($0.id) }.prefix(12))
-  }
-
   // MARK: - 继续观看（MarcoMovie Continue Watching 横卡）
   private var continueShelf: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -558,10 +592,13 @@ struct TVHomeView: View {
   }
 
   private func chipItems(for entry: String) -> [VodItem] {
-    // 真实分类：每个 shelf 就是该分类，selectedChip 命中本分类时展示，其余走分类精确匹配。
-    // 不再用关键词 contains 模糊匹配，避免"喜剧片"被剧集误吞、分类串门。
-    if selectedChip == "全部" || selectedChip == entry { return tv.items(inCategory: entry) }
-    return []
+    // 每个分类只展示「有封面的热播作品」：优先读后台算好的热播榜（已过滤无封面并按热度排序），
+    // 缓存尚未就绪时回退到有封面的原始列表，绝不让无封面的占位卡占住分类板块。
+    if selectedChip != "全部" && selectedChip != entry { return [] }
+    if let ranked = hotRanked[entry] { return ranked }
+    return tv.items(inCategory: entry).filter {
+      !$0.pic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
   }
 
   @ViewBuilder
