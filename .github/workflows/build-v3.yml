@@ -32,21 +32,27 @@ jobs:
           xcodebuild -version || true
           xcrun --sdk iphoneos --show-sdk-version || true
 
-      # 中继令牌只来自仓库 secret，构建期写入 Info.plist；不输出令牌内容。
-      - name: Inject relay token
-        env:
-          TW_RELAY_TOKEN: ${{ secrets.TW_RELAY_TOKEN }}
-        run: |
-          if [ -n "$TW_RELAY_TOKEN" ]; then
-            /usr/libexec/PlistBuddy -c "Add :TWRelayToken string $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist \
-              || /usr/libexec/PlistBuddy -c "Set :TWRelayToken $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist
-          fi
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
+
+      # xcodegen 会按 project.yml 的 info.properties 重写 Info.plist，
+      # 因此令牌注入必须放在 generate 之后，否则会被覆盖（曾导致小豆连不上）。
+      # 中继令牌只来自仓库 secret，构建期写入 Info.plist；不输出令牌内容。
+      - name: Inject relay token
+        env:
+          TW_RELAY_TOKEN: ${{ secrets.TW_RELAY_TOKEN }}
+        run: |
+          if [ -z "$TW_RELAY_TOKEN" ]; then
+            echo "::error::TW_RELAY_TOKEN secret 缺失，构建终止"
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Add :TWRelayToken string $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist \
+            || /usr/libexec/PlistBuddy -c "Set :TWRelayToken $TW_RELAY_TOKEN" TaoWork/Resources/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :TWRelayToken" TaoWork/Resources/Info.plist > /dev/null
+          echo "中继令牌已注入 Info.plist（内容不输出）"
 
       # 本地预检：用 swiftc 对每个 Swift 文件做语法解析，先把语法/括号/关键字错误
       # 挡在完整构建之前。swiftc -parse 只做解析不链接，秒级完成，避免一遍过被低级错误打断。
