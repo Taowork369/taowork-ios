@@ -915,7 +915,9 @@ final class TVRepository: ObservableObject {
       clearCache()
       state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
     } else {
-      reloadAll()
+      // 删除后只读本地源列表刷新：走防抖入口，避免删除瞬间对剩余几十个站点发起请求洪流
+      // （此前直接 reloadAll 造成订阅页卡死、"点了删不掉"的假象）。
+      requestReloadAll()
     }
   }
 
@@ -1211,8 +1213,8 @@ final class TVRepository: ObservableObject {
       clearCache()
       state = .failed("尚未导入订阅源，请到「我的 · 订阅源」导入")
     } else {
-      // 仍有源：刷新内容，移除已删源的影片；不要在界面上残留旧列表。
-      reloadAll()
+      // 仍有源：刷新内容，移除已删源的影片；走防抖入口避免删除卡顿。
+      requestReloadAll()
     }
   }
 
@@ -1259,13 +1261,13 @@ final class TVRepository: ObservableObject {
   /// 避免逐条 addSource 触发多次 reload 风暴。
   func addSources(_ sources: [TVSource], reload: Bool = true) {
     for s in sources { addSource(name: s.name, input: s.input) }
-    if reload { reloadAll() }
+    if reload { requestReloadAll() }
   }
 
-  /// 追加一个源并立即刷新（不覆盖已有源）。保留兼容入口，新导入走 addSource + reloadAll。
+  /// 追加一个源并刷新（不覆盖已有源）。走防抖入口，避免逐条添加触发重载风暴。
   func applySource(_ source: TVSource) {
     addSource(name: source.name, input: source.input)
-    reloadAll()
+    requestReloadAll()
   }
 
   /// 统一防抖重载入口：所有"全量刷新"触发点（导入完成 / 选源 / 点 TV / 小豆指令）

@@ -33,6 +33,7 @@ struct TVHomeView: View {
   /// 分类热播榜后台缓存：items / 观看历史变化才重建，避免 body 里全表排序卡主线程。
   @State private var hotRanked: [String: [VodItem]] = [:]
   @State private var hotWork: DispatchWorkItem?
+  @State private var hotGeneration = 0
 
   /// 首页分类用源 `ac=list` 返回的真实分类（对齐 V2），源没给时回退到内容里出现的分类。
   private var entries: [String] { tv.realCategoryNames }
@@ -202,7 +203,11 @@ struct TVHomeView: View {
     let viewed = history.entries           // [HistoryEntry]：含 watchedAt
     let favorites = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
     let cats = entries
-    let work = DispatchWorkItem { [weak self] in
+    // View 是值类型，不能 weak 捕获（编译报错）；@State 的 wrappedValue setter 非变更，可直接写回。
+    // 用 generation 计数替代 work.isCancelled：闭包内引用 work 自身会形成捕获循环。
+    hotGeneration += 1
+    let generation = hotGeneration
+    let work = DispatchWorkItem {
       let now = Date()
       var viewedAt: [String: Date] = [:]
       for e in viewed { viewedAt[e.id] = e.watchedAt }
@@ -217,7 +222,8 @@ struct TVHomeView: View {
         result[cat] = ranked
       }
       DispatchQueue.main.async {
-        guard let self, !work.isCancelled else { return }
+        // 仅最新一次计算回写，避免旧结果覆盖新数据。
+        guard generation == self.hotGeneration else { return }
         self.hotRanked = result
       }
     }

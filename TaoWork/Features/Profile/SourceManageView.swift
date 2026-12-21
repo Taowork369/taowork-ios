@@ -106,12 +106,16 @@ struct SourceManageView: View {
 
   /// 真正执行批量删除（仅在确认 alert 后调用）。
   private func performBatchDelete() {
-    tv.removeSources(inputs: Array(selectedSources))
-    tv.removeLiveSources(urls: Array(selectedLive))
+    // 先固化待删集合，再清 UI 选中态：界面立刻响应，删除用的是快照不会被清空影响。
+    let toDeleteVod = Array(selectedSources)
+    let toDeleteLive = Array(selectedLive)
     let removed = selectedSources.union(selectedLive)
     favorites.subtract(removed); saveFavorites()
     selectedSources.removeAll(); selectedLive.removeAll()
     editMode = false; message = "已删除所选源"; importOK = true
+    // 删除内部已收敛到防抖重载入口（300ms 合并），不再额外触发全量刷新。
+    tv.removeSources(inputs: toDeleteVod)
+    tv.removeLiveSources(urls: toDeleteLive)
   }
 
   // MARK: - 导入卡片（V2 主入口）
