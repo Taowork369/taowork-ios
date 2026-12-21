@@ -44,6 +44,8 @@ struct TVHomeView: View {
           VStack(alignment: .leading, spacing: 0) {
             heroStage.id("tvTop")
             categoryBar(proxy)
+            // 轮播 = 新作品；轮播下方 = 热播作品。两种内容不重复。
+            if tv.state == .loaded { hotShelf }
             if !history.entries.isEmpty { continueShelf }
             if tv.state == .loaded {
               ForEach(entries, id: \.self) { entry in
@@ -172,11 +174,13 @@ struct TVHomeView: View {
     .frame(height: heroHeight)
   }
 
+  /// 轮播只展示新作品：源列表按更新时间返回，取有封面的前 5 条。
   private var heroItems: [VodItem] {
     Array(featured.prefix(5))
   }
 
-  /// 候选池非空才更新粘性快照；池空但已导入源时保留旧 featured。
+  /// 新作品候选池非空才更新粘性快照；池空但已导入源时保留旧 featured。
+  /// 下方「热播作品」会主动避开这 5 条，避免同一部片在上下重复出现。
   /// 只有「无源且完全无数据」才显示空占位（文案也只在该态出现）。
   private func updateFeatured(_ allItems: [VodItem]) {
     let pool = allItems.filter {
@@ -194,7 +198,9 @@ struct TVHomeView: View {
   }
 
   private var heroHeight: CGFloat {
-    let h = UIScreen.main.bounds.height
+    // 用屏幕长边：横屏播放器退出后 bounds 的宽高会互换，按 height 算会让 hero 突然变矮。
+    let b = UIScreen.main.bounds
+    let h = max(b.width, b.height)
     let target = floor(h * 0.76)
     return h >= 820 ? min(max(target, 630), 710) : target
   }
@@ -202,7 +208,7 @@ struct TVHomeView: View {
   @ViewBuilder
   private func heroSlide(_ item: VodItem) -> some View {
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1500, priority: .hero)
+      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1200, priority: .hero)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 
@@ -393,6 +399,35 @@ struct TVHomeView: View {
     }
     .padding(.top, 12)
     .padding(.bottom, 4)
+  }
+
+  // MARK: - 热播作品（轮播图下方的独立 shelf）
+  private var hotShelf: some View {
+    Group {
+      if !hotItems.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle("热播作品", count: hotItems.count)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+              ForEach(hotItems, id: \.id) { item in
+                NavigationLink(destination: DetailView(item: item)) {
+                  posterCard(item)
+                }
+                .buttonStyle(PressableCard())
+              }
+            }
+            .padding(.horizontal, DesignToken.Layout.contentInset)
+          }
+        }
+        .padding(.top, 18)
+      }
+    }
+  }
+
+  /// 轮播已占用 featured（新作品）；热播从后续条目取，避免同一批片在上下重复出现。
+  private var hotItems: [VodItem] {
+    let used = Set(featured.map(\.id))
+    return Array(tv.items.filter { !$0.pic.isEmpty && !used.contains($0.id) }.prefix(12))
   }
 
   // MARK: - 继续观看（MarcoMovie Continue Watching 横卡）
