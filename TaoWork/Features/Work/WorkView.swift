@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 工作页：报数 / 工时两个功能入口（迁移自 v2 work_page）。
-/// 每个功能是独立二级页，保留系统返回按钮（HIG tab-bars.md / 导航约定）。
+/// 工作页（当前入口在首页「工作」分组）：报数 + 新功能开发中占位。
+/// 排班·工时已下线，数据层保留兼容旧缓存，不再提供 UI 入口。
 struct WorkView: View {
   @EnvironmentObject var theme: AppTheme
 
@@ -10,18 +10,13 @@ struct WorkView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         NavigationLink(destination: ReportView()) {
-          entryCard(symbol: "doc.text.fill", title: "报数",
-                    subtitle: "字段录入 · 实时预览 · 一键复制",
-                    tint: theme.reportGradient)
+          entryCard(symbol: "chart.bar", title: "报数",
+                    subtitle: "字段录入 · 实时预览 · 一键复制")
         }
         .buttonStyle(PressableCard())
 
-        NavigationLink(destination: ScheduleView()) {
-          entryCard(symbol: "clock.fill", title: "工时",
-                    subtitle: "班次记录 · 休息规则 · 工资结算",
-                    tint: theme.shiftGradient)
-        }
-        .buttonStyle(PressableCard())
+        entryCard(symbol: "ellipsis.circle", title: "新功能开发中",
+                  subtitle: "更多功能筹备中")
       }
       .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
     }
@@ -30,17 +25,17 @@ struct WorkView: View {
     .navigationBarTitleDisplayMode(.inline)
   }
 
-  private func entryCard(symbol: String, title: String, subtitle: String,
-                         tint: [Color]) -> some View {
+  private func entryCard(symbol: String, title: String, subtitle: String) -> some View {
     HStack(spacing: 14) {
       ZStack {
-        LinearGradient(colors: tint, startPoint: .topLeading, endPoint: .bottomTrailing)
+        Circle().fill(theme.isDark
+                      ? Color.white.opacity(0.10)
+                      : Color(red: 0.933, green: 0.961, blue: 1.0))
         Image(systemName: symbol)
-          .font(.system(size: 26, weight: .semibold))
-          .foregroundStyle(.white)
+          .font(.system(size: 24, weight: .semibold))
+          .foregroundStyle(theme.accent)
       }
-      .frame(width: 56, height: 56)
-      .cornerRadius(DesignToken.Radius.standard)
+      .frame(width: 52, height: 52)
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
           .font(.system(size: DesignToken.Typography.body, weight: .semibold))

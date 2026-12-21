@@ -41,7 +41,11 @@ struct RootView: View {
 
   var body: some View {
     ContentView()
-      .onAppear { theme.applyAppearance() }
+      .onAppear {
+        theme.applyAppearance()
+        // 调试桥：首帧出现时刻，供 perf.launchMs 计算。
+        DebugBridge.recordFirstAppear()
+      }
       .onChange(of: theme.mode) { _ in theme.applyAppearance() }
       // 跟随系统时，系统外观切换要实时刷新 isDark（进而刷新 Dock 玻璃材质）。
       // 只在 .system 模式响应：手动浅/深模式下 colorScheme 变化是 override 的结果，
@@ -53,8 +57,10 @@ struct RootView: View {
         if phase == .active {
           theme.applyAppearance()
           RelayClient.shared.reconnect()
+          SessionTracker.shared.markActive()
         } else if phase == .background || phase == .inactive {
           RelayClient.shared.pause()
+          SessionTracker.shared.markBackground()
         }
       }
   }

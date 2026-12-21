@@ -82,14 +82,19 @@ struct WallpaperView: View {
     ScrollViewReader { proxy in
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        Text("壁纸")
-          .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
-          .foregroundStyle(theme.primaryText)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, DesignToken.Layout.contentInset)
-          .padding(.top, 8)
-          .padding(.bottom, 14)
-          .appearIn(delay: 0.02)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("免费壁纸")
+            .font(.system(size: DesignToken.Typography.largeTitle, weight: .bold))
+            .foregroundStyle(theme.primaryText)
+          Text("全网高质量壁纸一键设置，敬请期待。。。")
+            .font(AppFont.callout())
+            .foregroundStyle(theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        .appearIn(delay: 0.02)
 
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {
@@ -136,6 +141,12 @@ struct WallpaperView: View {
     }
     // 从首页指定壁纸进入时，布局完成后滚动定位到该项（H1）。
     .onAppear {
+      // 小豆控制：壁纸页可切换分类 / 回到全部。
+      DebugRegistry.shared.register("wallpaper.all") { selectedChip = "全部" }
+      DebugRegistry.shared.register("wallpaper.next") {
+        guard let idx = WallpaperData.chips.firstIndex(of: selectedChip) else { return }
+        selectedChip = WallpaperData.chips[(idx + 1) % WallpaperData.chips.count]
+      }
       guard let id = initialItemID else { return }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
         withAnimation(.easeInOut(duration: 0.25)) {

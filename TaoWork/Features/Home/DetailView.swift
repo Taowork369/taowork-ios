@@ -35,6 +35,9 @@ struct DetailView: View {
   @State private var showAllEpisodes = false
   /// 当前正在播放的集名（C4）：进度按集存储，兼容旧 key。
   @State private var currentEpisodeName = ""
+  /// 播放器控制层由本页状态驱动：切换内置/系统时只换 fullScreenCover 内的分支，
+  /// 不 dismiss 整张播放器，避免「切回去要重进详情 / 退出后回不来」。
+  @State private var activePlayerMode: PlayerMode = PlayerMode.current
 
   private func isFavorite(_ id: String) -> Bool {
     let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
@@ -109,6 +112,7 @@ struct DetailView: View {
     .hidesFloatingChrome()
     .onAppear {
       favorite = isFavorite(item.id)
+      activePlayerMode = PlayerMode.current
       load()
     }
     .alert("无法播放", isPresented: $showError) {
@@ -116,8 +120,8 @@ struct DetailView: View {
     } message: { Text(playError) }
     .fullScreenCover(item: $playURL) { target in
       Group {
-        if PlayerMode.current == .system {
-          // 系统原生控制层：直播页同款，不叠加任何自绘 HUD。
+        if activePlayerMode == .system {
+          // 系统原生控制层：只叠加「关闭 / 切回内置」两个悬浮操作，不重造播放 HUD。
           SystemPlayer(
             url: target.url,
             title: item.name,
@@ -129,6 +133,35 @@ struct DetailView: View {
             showsNativeControls: true,
             sourceID: target.id.uuidString
           )
+          // 系统播放器原生控件不一定给出可靠的关闭入口（全屏 cover 下尤其）。
+          // 补两个明确的悬浮操作：关闭返回详情、切回内置影院。
+          .overlay(alignment: .top) {
+            HStack(spacing: 10) {
+              Button { playURL = nil } label: {
+                Image(systemName: "xmark")
+                  .font(.system(size: 16, weight: .semibold))
+                  .foregroundStyle(.white)
+                  .frame(width: 38, height: 38)
+                  .background(.black.opacity(0.42), in: Circle())
+              }
+              .accessibilityLabel("关闭播放器")
+              Spacer()
+              Button {
+                PlayerMode.current = .cinema
+                activePlayerMode = .cinema
+              } label: {
+                Text("内置")
+                  .font(.system(size: 13, weight: .semibold))
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 14)
+                  .frame(height: 36)
+                  .background(.black.opacity(0.42), in: Capsule())
+              }
+              .accessibilityLabel("切回内置播放器")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, max(10, ScreenMetrics.topSafeInset))
+          }
         } else {
           // 内置影院：自绘 HUD 是唯一控制层。
           EnhancedPlayerView(
@@ -200,6 +233,7 @@ struct DetailView: View {
       ForEach(PlayerMode.allCases) { mode in
         Button {
           PlayerMode.current = mode
+          activePlayerMode = mode
         } label: {
           HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -227,7 +261,7 @@ struct DetailView: View {
     ZStack(alignment: .bottom) {
       CoverImage(urlString: heroPic.isEmpty ? item.pic : heroPic,
                  cornerRadius: 0, placeholderSymbol: "film",
-                 maxPixel: 1600, priority: .hero)
+                 maxPixel: 1200, priority: .hero)
         .frame(width: UIScreen.main.bounds.width, height: heroHeight)
         .clipped()
 
@@ -258,8 +292,11 @@ struct DetailView: View {
     .clipped()
   }
 
+  /// 用短边而非屏幕高度：横屏播放器退出后 UIScreen.bounds.height 会短暂是旧值，
+  /// 按高度算会让海报突然变矮（用户反馈「退出后比例错误」）。短边在横竖屏下一致。
   private var heroHeight: CGFloat {
-    round(UIScreen.main.bounds.height * 0.77)
+    let b = UIScreen.main.bounds
+    return round(min(b.width, b.height) * 1.66)
   }
 
   // MARK: - 标题信息块（叠在海报下方）
@@ -412,21 +449,7 @@ struct DetailView: View {
         .buttonStyle(.plain)
       }
 
-      // H3：删除前 12 集复用同一张海报的重复横卡，改为横向文字胶囊集数。
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 8) {
-          ForEach(Array(shown.prefix(30)), id: \.id) { ep in
-            Button { play(episode: ep) } label: {
-              Text(ep.name)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.primaryText)
-                .padding(.horizontal, 12).frame(height: 32)
-                .background(theme.secondaryFill, in: Capsule())
-            }
-            .buttonStyle(.plain)
-          }
-        }
-      }
+      // 去重：上面数字网格已覆盖全部剧集，不再重复渲染同一批集数胶囊。
     }
     .padding(.horizontal, 20)
     .padding(.top, 22)
@@ -461,6 +484,8 @@ struct DetailView: View {
         break
       }
     }
+    // 内置播放器内切到系统播放器时，先把本页控制层状态同步过去。
+    activePlayerMode = PlayerMode.current
     if let line = matchedLine {
       selectedLineID = line.id
       // 同步选集/线路列表，确保播放器内「下一集」基于新线路（C3）。

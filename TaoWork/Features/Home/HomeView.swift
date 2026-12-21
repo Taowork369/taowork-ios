@@ -2,13 +2,15 @@ import SwiftUI
 
 /// 首页（万物）。大标题靠左 + 单「工作」分组标题 + 多段横向 shelf。
 /// 视觉：灰阶为主、单一强调蓝；玻璃只属于悬浮 chrome，内容层不用彩色渐变与假控件。
-/// 三段 shelf：①报数/工时入口卡 ②TV 板块入口 ③壁纸。
+/// 四段 shelf：①报数/新功能占位 ②TV 板块入口 ③Music 占位 ④免费壁纸。
 /// 导航用 iOS 15 兼容的 `NavigationLink(destination:)`，不用 NavigationPath（iOS 16+）。
 struct HomeView: View {
   @EnvironmentObject var theme: AppTheme
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
+  /// 调试桥 hook：驱动报数入口卡的真实 push（tap home.report）。
+  @State private var debugPushReport = false
 
   var body: some View {
     NavigationView {
@@ -18,6 +20,7 @@ struct HomeView: View {
           header.appearIn(delay: 0.02)
           entryShelf.appearIn(delay: 0.07)
           tvCategoryShelf.appearIn(delay: 0.11)
+          musicShelf.appearIn(delay: 0.16)
           wallpaperShelf.appearIn(delay: 0.19)
 
           // 小豆指令的无形入口：打开影片详情（TV 进入改由全屏板块承载，见 body 的 fullScreenCover）。
@@ -90,28 +93,36 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ① 报数 / 工时入口卡（可横滑、可扩展）
+  // MARK: - ① 工作入口：报数 + 新功能开发中（工时排班已下线）
 
   private var entryShelf: some View {
     Shelf(header: nil) {
-      NavigationLink(destination: ReportView()) {
+      NavigationLink(destination: ReportView(), isActive: $debugPushReport) {
         EntryCard(kind: .report, isDark: theme.isDark)
       }
       .buttonStyle(PressableCard())
-      NavigationLink(destination: ScheduleView()) {
-        EntryCard(kind: .shift, isDark: theme.isDark)
+      .accessibilityIdentifier("home.report")
+      .onAppear {
+        DebugRegistry.shared.register("home.report") { debugPushReport = true }
       }
-      .buttonStyle(PressableCard())
+      // 占位卡不 pretend 成按钮：只说明状态，不给假入口。
+      EntryCard(kind: .comingSoon, isDark: theme.isDark)
+        .accessibilityIdentifier("home.comingSoon")
+        .onAppear {
+          DebugRegistry.shared.register("home.comingSoon") {
+            router.notify("新功能开发中，敬请期待")
+          }
+        }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
   // MARK: - ② TV 板块入口（单一入口 → 完整影院板块）
 
-  /// 「澳门的朋友」板块：横向卡片 shelf，每张卡都有明确落点。
+  /// 「澳门的人脉」板块：横向卡片 shelf，每张卡都有明确落点。
   /// 每张卡都有明确落点：视频资源进原 TV 全屏板块，喜欢/历史/导入源/直播进对应页面。
   private var tvCategoryShelf: some View {
-    Shelf(header: "澳门的朋友") {
+    Shelf(header: "澳门的人脉") {
       Button { router.openTV = true } label: {
         ContentCard(
           title: "视频资源", subtitle: "剧集 · 电影 · 综艺", symbol: "play.rectangle",
@@ -119,6 +130,10 @@ struct HomeView: View {
         )
       }
       .buttonStyle(PressableCard())
+      .accessibilityIdentifier("home.tv")
+      .onAppear {
+        DebugRegistry.shared.register("home.tv") { router.openTV = true }
+      }
 
       NavigationLink(destination: FavoritesView()) {
         ContentCard(
@@ -155,10 +170,28 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ 壁纸 shelf（与 TV 同构）
+  // MARK: - ③ Music 占位（只呈示状态，不做假入口）
+
+  private var musicShelf: some View {
+    Shelf(header: "Music") {
+      ContentCard(
+        title: "Music", subtitle: "免费听全网歌曲，敬请期待。。。",
+        symbol: "music.note", imageURL: "", badge: nil
+      )
+      .accessibilityIdentifier("home.music")
+      .onAppear {
+        DebugRegistry.shared.register("home.music") {
+          router.notify("Music：免费听全网歌曲，敬请期待")
+        }
+      }
+    }
+    .padding(.bottom, DesignToken.Layout.sectionSpacing)
+  }
+
+  // MARK: - ④ 免费壁纸 shelf（与 TV 同构）
 
   private var wallpaperShelf: some View {
-    Shelf(header: "壁纸", actionTitle: "更多") {
+    Shelf(header: "免费壁纸", actionTitle: "更多") {
       ForEach(WallpaperData.all, id: \.id) { item in
         NavigationLink(destination: WallpaperView(initialItemID: item.id)) {
           VStack(alignment: .leading, spacing: 8) {

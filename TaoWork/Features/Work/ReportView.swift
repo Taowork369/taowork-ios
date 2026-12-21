@@ -557,6 +557,10 @@ struct ReportView: View {
           .cornerRadius(DesignToken.Radius.standard)
         }
         .buttonStyle(PressableCard())
+        .accessibilityIdentifier("report.copy")
+        .onAppear {
+          DebugRegistry.shared.register("report.copy") { copyReport() }
+        }
 
         Button { showHistory = true } label: {
           Image(systemName: "clock.arrow.circlepath")
@@ -591,6 +595,10 @@ struct ReportView: View {
             .cornerRadius(DesignToken.Radius.standard)
         }
         .buttonStyle(PressableCard())
+        .accessibilityIdentifier("report.save")
+        .onAppear {
+          DebugRegistry.shared.register("report.save") { saveEntry(action: work.saveDraft) }
+        }
         Button { saveEntry(action: work.saveHistory) } label: {
           Label("归档", systemImage: "archivebox")
             .font(.system(size: DesignToken.Typography.footnote, weight: .semibold))

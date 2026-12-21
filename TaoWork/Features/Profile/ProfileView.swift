@@ -210,6 +210,12 @@ struct ProfileView: View {
         }
         .pickerStyle(.segmented)
         .frame(maxWidth: 220)
+        .accessibilityIdentifier("profile.theme")
+        .onAppear {
+          DebugRegistry.shared.register("profile.theme") {
+            theme.mode = theme.mode == .dark ? .light : .dark
+          }
+        }
       }
       .frame(minHeight: DesignToken.Layout.minTouchTarget)
       .padding(.horizontal, 14)

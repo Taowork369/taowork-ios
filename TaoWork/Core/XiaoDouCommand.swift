@@ -175,6 +175,18 @@ final class XiaoDouCommand {
     let work = WorkStore.shared
     let router = XiaoDouRouter.shared
 
+    // 调试桥：每条指令记录耗时与返回码；超时/未回调由 Once 的 timer 分支同样走到这里。
+    // 不打印 params / data，避免把报数数值等大字段写进日志。
+    let started = Date()
+    let logged: (CommandResult) -> Void = { result in
+      let code = (result["code"] as? Int) ?? 0
+      let ms = Int(Date().timeIntervalSince(started) * 1000)
+      DebugLog.shared.add("cmd", "\(action) code=\(code) ms=\(ms)")
+      // 注意：这里必须直接调外部 completion。闭包不能捕获正在初始化的 logged 自身，
+      // 否则 Swift 报 "closure captures 'logged' before it is declared"，整包编译失败。
+      completion(result)
+    }
+
     switch action {
     case "ping":
       let data: [String: Any] = [
@@ -182,10 +194,10 @@ final class XiaoDouCommand {
         "relay": RelayClient.shared.state.label, "online": true,
         "time": ISO8601DateFormatter().string(from: Date())
       ]
-      completion(ok("pong", data))
+      logged(ok("pong", data))
 
     case "status":
-      completion(ok("ok", [
+      logged(ok("ok", [
         "app": "Tao work", "version": "3.0.0", "engine": "swiftui",
         "device": "ios", "port": Int(XiaoDouServer.shared.port),
         "relay": RelayClient.shared.state.label,
@@ -194,7 +206,19 @@ final class XiaoDouCommand {
       ]))
 
     case "diagnostics":
-      completion(ok("ok", [
+      // AI 远程调试桥：所有新能力复用 diagnostics action，靠 params.debug 分发子命令。
+      // 无 debug 参数时保持原逻辑一字不改，向后兼容旧小豆客户端。
+      if let sub = params["debug"] as? String, !sub.isEmpty {
+        DebugBridge.shared.handle(sub, params: params) { data in
+          if let err = data["error"] as? String {
+            logged(self.fail("debug \(sub): \(err)", code: 1))
+          } else {
+            logged(self.ok("debug \(sub)", data))
+          }
+        }
+        return
+      }
+      logged(ok("ok", [
         "app": "Tao work", "version": "3.0.0", "engine": "swiftui",
         "device": "ios", "server": "relay+local",
         "port": Int(XiaoDouServer.shared.port), "running": XiaoDouServer.shared.running,
@@ -205,8 +229,13 @@ final class XiaoDouCommand {
       ]))
 
     case "logs":
-      completion(ok("ok", [
-        "logs": [], "note": "v3 日志不落盘；诊断信息见 diagnostics"
+      // 调试桥日志：最近 100 条 + 挂起记录 + 上次会话判定（保留 logs 键名兼容旧调用）。
+      let rows = DebugLog.shared.snapshot(tail: 100, since: nil)
+      logged(ok("ok", [
+        "logs": rows,
+        "count": rows.count,
+        "hangs": DebugBridge.shared.hangSnapshot(tail: 10),
+        "lastSession": SessionTracker.shared.lastSession() ?? NSNull()
       ]))
 
     case "report.schema":
@@ -216,21 +245,21 @@ final class XiaoDouCommand {
       let custom = work.customFields.map { field -> [String: Any] in
         ["key": field.id, "label": field.label, "rule": field.rule, "base": field.base]
       }
-      completion(ok("ok", ["fields": fields, "customFields": custom]))
+      logged(ok("ok", ["fields": fields, "customFields": custom]))
 
     case "report.draft":
       let rows = work.reportDrafts.map { entry -> [String: Any] in
         ["id": entry.id, "createdAt": ISO8601DateFormatter().string(from: entry.createdAt),
          "values": entry.values, "store": entry.store]
       }
-      completion(ok("ok", ["draft": work.reportValues, "store": work.storeName, "history": rows]))
+      logged(ok("ok", ["draft": work.reportValues, "store": work.storeName, "history": rows]))
 
     case "report.history":
       let rows = work.reportHistory.suffix(30).reversed().map { entry -> [String: Any] in
         ["id": entry.id, "createdAt": ISO8601DateFormatter().string(from: entry.createdAt),
          "values": entry.values, "store": entry.store]
       }
-      completion(ok("ok", ["history": rows]))
+      logged(ok("ok", ["history": rows]))
 
     case "report.fill":
       let allowed = Set(ReportData.defaultFields.filter { !$0.isDivider }.map { $0.id })
@@ -238,7 +267,7 @@ final class XiaoDouCommand {
       let incoming = params["values"] as? [String: Any] ?? params
       let unknown = incoming.keys.filter { $0 != "store" && !allowed.contains($0) }.sorted()
       guard unknown.isEmpty else {
-        completion(fail("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))"))
+        logged(fail("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))"))
         return
       }
       var values = work.reportValues
@@ -250,7 +279,7 @@ final class XiaoDouCommand {
         work.applyExternalReport(values: values, store: storeName)
         router.notify("报数已填充")
       }
-      completion(ok("报数已填充", ["count": values.count, "store": storeName]))
+      logged(ok("报数已填充", ["count": values.count, "store": storeName]))
 
     case "report.copy", "report.quickcopy":
       let text = ReportData.quickSummary(store: work.storeName, values: work.reportValues, now: Date())
@@ -258,7 +287,7 @@ final class XiaoDouCommand {
         UIPasteboard.general.string = text
         router.notify("报数摘要已复制")
       }
-      completion(ok("已复制报数摘要", ["text": text]))
+      logged(ok("已复制报数摘要", ["text": text]))
 
     case "report.clear":
       onMain {
@@ -266,21 +295,21 @@ final class XiaoDouCommand {
         Store.shared.setJSON([String: String](), "work_report_values")
         router.notify("报数已清空")
       }
-      completion(ok("报数已清空"))
+      logged(ok("报数已清空"))
 
     case "shift.list", "shift.swap.list":
       let rows = work.shifts.sorted { $0.date > $1.date }.map(shiftDict)
-      completion(ok("ok", ["shifts": rows, "count": rows.count]))
+      logged(ok("ok", ["shifts": rows, "count": rows.count]))
 
     case "shift.summary":
       let name = str(params, ["name", "person", "staff"])
       if name.isEmpty {
         let summary = WorkMath.summarize(work.shifts, wages: work.wages)
-        completion(ok("ok", ["minutes": summary.minutes, "rest": summary.rest,
+        logged(ok("ok", ["minutes": summary.minutes, "rest": summary.rest,
                              "salary": summary.salary, "count": work.shifts.count]))
       } else {
         let summary = work.summary(for: name)
-        completion(ok("ok", ["name": name, "minutes": summary.minutes,
+        logged(ok("ok", ["name": name, "minutes": summary.minutes,
                              "rest": summary.rest, "salary": summary.salary]))
       }
 
@@ -292,11 +321,11 @@ final class XiaoDouCommand {
           rows.append(["id": shift.id, "message": conflict.message])
         }
       }
-      completion(ok("ok", ["conflicts": rows, "count": rows.count]))
+      logged(ok("ok", ["conflicts": rows, "count": rows.count]))
 
     case "shift.export":
       let text = WorkLogic.exportText(work.shifts)
-      completion(ok("已导出班次", ["text": text, "count": work.shifts.count]))
+      logged(ok("已导出班次", ["text": text, "count": work.shifts.count]))
 
     case "shift.add", "shift.upsert", "shift.update", "shift.import",
          "shift.template.save", "shift.template.apply", "shift.template.delete",
@@ -305,9 +334,9 @@ final class XiaoDouCommand {
         let wanted = str(params, ["id"])
         if let found = work.templates.first(where: { $0.id == wanted }) {
           onMain { work.deleteTemplate(found.id) }
-          completion(ok("模板已删除", ["id": found.id]))
+          logged(ok("模板已删除", ["id": found.id]))
         } else {
-          completion(fail("未找到模板 id：\(wanted)"))
+          logged(fail("未找到模板 id：\(wanted)"))
         }
         return
       }
@@ -319,25 +348,25 @@ final class XiaoDouCommand {
           endMinutes: intValue(params, ["endMinutes"]) ?? minutes(from: str(params, ["end"])),
           role: str(params, ["role"])
         )
-        guard !tpl.name.isEmpty else { completion(fail("缺少模板名称 name")); return }
+        guard !tpl.name.isEmpty else { logged(fail("缺少模板名称 name")); return }
         onMain { work.saveTemplate(tpl) }
-        completion(ok("模板已保存", ["template": ["id": tpl.id, "name": tpl.name]]))
+        logged(ok("模板已保存", ["template": ["id": tpl.id, "name": tpl.name]]))
         return
       }
       if action == "shift.import" {
         let rawList = array(params, ["shifts", "items", "list"])
         let rows = rawList.compactMap { $0 as? [String: Any] }.compactMap { shift(from: $0) }
-        guard !rows.isEmpty else { completion(fail("没有可导入的班次，请提供 shifts 数组")); return }
+        guard !rows.isEmpty else { logged(fail("没有可导入的班次，请提供 shifts 数组")); return }
         var result = (added: 0, merged: 0)
         onMain { result = work.importShifts(rows) }
-        completion(ok("导入完成", ["added": result.added, "merged": result.merged]))
+        logged(ok("导入完成", ["added": result.added, "merged": result.merged]))
         return
       }
       let raw = (params["shift"] as? [String: Any]) ?? params
       let existingID = str(raw, ["id"])
       let existing = work.shifts.first { $0.id == existingID }
       guard var record = shift(from: raw, fallback: existing) else {
-        completion(fail("班次参数不足：需要 name / date / start / end"))
+        logged(fail("班次参数不足：需要 name / date / start / end"))
         return
       }
       onMain {
@@ -351,7 +380,7 @@ final class XiaoDouCommand {
         }
         router.notify("班次已更新")
       }
-      completion(ok("班次已更新", ["shift": shiftDict(record)]))
+      logged(ok("班次已更新", ["shift": shiftDict(record)]))
 
     case "tv.sources":
       let pointcast = tv.savedSources().map { source -> [String: Any] in
@@ -360,7 +389,7 @@ final class XiaoDouCommand {
       let live = tv.savedLiveSources().map { source -> [String: Any] in
         ["name": source.name, "url": source.url]
       }
-      completion(ok("ok", ["sources": pointcast, "liveSources": live,
+      logged(ok("ok", ["sources": pointcast, "liveSources": live,
                            "count": pointcast.count + live.count]))
 
     case "tv.history":
@@ -368,26 +397,26 @@ final class XiaoDouCommand {
         ["id": entry.id, "name": entry.name, "pic": entry.pic,
          "siteApi": entry.siteApi, "siteName": entry.siteName]
       }
-      completion(ok("ok", ["history": rows, "count": rows.count]))
+      logged(ok("ok", ["history": rows, "count": rows.count]))
 
     case "tv.favorites":
       let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
       let rows = tv.items.filter { ids.contains($0.id) }.map(itemDict)
-      completion(ok("ok", ["favorites": rows, "count": rows.count]))
+      logged(ok("ok", ["favorites": rows, "count": rows.count]))
 
     case "tv.search", "tv.search.exact", "tv.search.fuzzy":
       let keyword = str(params, ["keyword", "wd", "q", "query", "name"])
-      guard !keyword.isEmpty else { completion(fail("缺少 keyword")); return }
+      guard !keyword.isEmpty else { logged(fail("缺少 keyword")); return }
       onMain { router.search(keyword) }
       let once = Once()
       let timer = DispatchWorkItem {
-        once.fire(self.fail("搜索超时（8 秒）")) { completion($0) }
+        once.fire(self.fail("搜索超时（8 秒）")) { logged($0) }
       }
       DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timer)
       tv.search(keyword: keyword) { items in
         timer.cancel()
         let rows = items.map(self.itemDict)
-        once.fire(self.ok("搜索完成", ["items": rows, "count": rows.count])) { completion($0) }
+        once.fire(self.ok("搜索完成", ["items": rows, "count": rows.count])) { logged($0) }
       }
 
     case "tv.find":
@@ -400,12 +429,12 @@ final class XiaoDouCommand {
           || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
       } ?? pool.first { !name.isEmpty && $0.name == name }
       guard let item = matched else {
-        completion(fail("未找到对应影片，请先用 tv.search 获取 id / siteApi / name"))
+        logged(fail("未找到对应影片，请先用 tv.search 获取 id / siteApi / name"))
         return
       }
       let once = Once()
       let timer = DispatchWorkItem {
-        once.fire(self.fail("寻找片源超时（8 秒）")) { completion($0) }
+        once.fire(self.fail("寻找片源超时（8 秒）")) { logged($0) }
       }
       DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timer)
       tv.aggregatedDetail(for: item) { lines, meta, finished in
@@ -422,7 +451,7 @@ final class XiaoDouCommand {
         once.fire(self.ok("已找到 \(rows.count) 条线路", [
           "item": self.itemDict(item), "lines": rows,
           "content": meta.content, "pic": meta.pic
-        ])) { completion($0) }
+        ])) { logged($0) }
       }
 
     case "tv.detail", "tv.episode":
@@ -433,41 +462,41 @@ final class XiaoDouCommand {
         (!id.isEmpty && item.id == id)
           || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
       } ?? tv.items.first { !name.isEmpty && $0.name == name }
-      guard let item = matched else { completion(fail("未找到对应影片")); return }
+      guard let item = matched else { logged(fail("未找到对应影片")); return }
       let episode = str(params, ["episode", "ep", "title"])
       onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
       var data = itemDict(item)
       data["episode"] = episode
-      completion(ok("已打开详情", data))
+      logged(ok("已打开详情", data))
 
     case "tv.play":
       let name = str(params, ["name", "keyword", "wd", "q", "title"])
       let id = str(params, ["id", "vod_id"])
       let matched = tv.items.first { !id.isEmpty && $0.id == id }
         ?? tv.items.first { !name.isEmpty && $0.name == name }
-      guard let item = matched else { completion(fail("未找到可播放影片")); return }
+      guard let item = matched else { logged(fail("未找到可播放影片")); return }
       let episode = str(params, ["episode", "ep"])
       onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
-      completion(ok("已打开播放器", ["item": itemDict(item), "episode": episode]))
+      logged(ok("已打开播放器", ["item": itemDict(item), "episode": episode]))
 
     case "tv.navigate":
       let section = str(params, ["section", "target", "page"])
       let target = section == "live" ? "tv" : (section.isEmpty ? "tv" : section)
       onMain { router.navigate(target) }
-      completion(ok("已跳转", ["section": section, "target": target]))
+      logged(ok("已跳转", ["section": section, "target": target]))
 
     case "tv.favorite":
       let name = str(params, ["name", "keyword", "wd", "q"])
       let id = str(params, ["id", "vod_id"])
       let matched = tv.items.first { !id.isEmpty && $0.id == id }
         ?? tv.items.first { !name.isEmpty && $0.name == name }
-      guard let item = matched else { completion(fail("未找到对应影片")); return }
+      guard let item = matched else { logged(fail("未找到对应影片")); return }
       var ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
       let added = !ids.contains(item.id)
       if added { ids.insert(item.id) } else { ids.remove(item.id) }
       Store.shared.setString(ids.joined(separator: ","), "tv.favorites")
       onMain { router.notify(added ? "已收藏" : "已取消收藏") }
-      completion(ok(added ? "已收藏" : "已取消收藏", ["id": item.id, "favorited": added]))
+      logged(ok(added ? "已收藏" : "已取消收藏", ["id": item.id, "favorited": added]))
 
     case "tv.live.search":
       let keyword = str(params, ["keyword", "wd", "q", "query"])
@@ -477,42 +506,42 @@ final class XiaoDouCommand {
         router.mmTab = 1
         router.mmTabToken += 1
       }
-      completion(ok("直播搜索已设置", ["keyword": keyword]))
+      logged(ok("直播搜索已设置", ["keyword": keyword]))
 
     case "tv.refresh":
       onMain {
         tv.requestReloadAll(immediate: true)
         router.notify("片源已刷新")
       }
-      completion(ok("片源刷新中"))
+      logged(ok("片源刷新中"))
 
     case "tv.ui":
       let sub = str(params, ["action", "type", "sub"])
       switch sub {
       case "refresh":
         onMain { tv.requestReloadAll(immediate: true) }
-        completion(ok("片源刷新中"))
+        logged(ok("片源刷新中"))
       case "site", "switchSource":
         let input = str(params, ["input", "source", "url"])
-        guard !input.isEmpty else { completion(fail("缺少 input")); return }
+        guard !input.isEmpty else { logged(fail("缺少 input")); return }
         onMain { tv.setActiveSource(input) }
-        completion(ok("已切换片源", ["input": input]))
+        logged(ok("已切换片源", ["input": input]))
       case "systemPlayer":
         let mode: PlayerMode = boolValue(params, ["on", "enabled"]) ? .system : .cinema
         PlayerMode.current = mode
-        completion(ok("播放器已切换", ["mode": mode.rawValue]))
+        logged(ok("播放器已切换", ["mode": mode.rawValue]))
       case "scrollToTop", "scroll_top":
         onMain { NotificationCenter.default.post(name: .xiaodouScrollTop, object: nil) }
-        completion(ok("已回到顶部"))
+        logged(ok("已回到顶部"))
       default:
-        completion(fail("V3 暂不支持 tv.ui 子动作：\(sub.isEmpty ? "(空)" : sub)"))
+        logged(fail("V3 暂不支持 tv.ui 子动作：\(sub.isEmpty ? "(空)" : sub)"))
       }
 
     case "navigate":
       let target = str(params, ["target", "page", "section"])
-      guard !target.isEmpty else { completion(fail("缺少 target")); return }
+      guard !target.isEmpty else { logged(fail("缺少 target")); return }
       onMain { router.navigate(target) }
-      completion(ok("已跳转", ["target": target]))
+      logged(ok("已跳转", ["target": target]))
 
     case "settings.update", "theme.set", "emoji.set", "avatar.set":
       var applied: [String: Any] = [:]
@@ -574,11 +603,11 @@ final class XiaoDouCommand {
         if !avatar.isEmpty { Store.shared.setString(avatar, "report.avatar"); applied["avatar"] = avatar }
       }
       onMain { router.notify("设置已更新") }
-      completion(ok("设置已更新", applied))
+      logged(ok("设置已更新", applied))
 
     case "cache.clear":
       onMain { AppDataReset.clearCache(); router.notify("已清除缓存") }
-      completion(ok("已清除缓存"))
+      logged(ok("已清除缓存"))
 
     case "data.clear":
       onMain {
@@ -586,11 +615,11 @@ final class XiaoDouCommand {
         router.resetTransientState()
         router.notify("已清空全部数据")
       }
-      completion(ok("已清空全部数据"))
+      logged(ok("已清空全部数据"))
 
     case "source/add", "source/add-many", "tv.source.add", "tv.source.add-many":
       let pairs = sourcePairs(params)
-      guard !pairs.isEmpty else { completion(fail("缺少 input / sources / text")); return }
+      guard !pairs.isEmpty else { logged(fail("缺少 input / sources / text")); return }
       let group = DispatchGroup()
       let lock = NSLock()
       var added = 0
@@ -606,18 +635,18 @@ final class XiaoDouCommand {
       }
       group.notify(queue: .main) {
         if added > 0 { tv.requestReloadAll() }
-        completion(self.ok("导入完成", ["added": added, "failed": failed]))
+        logged(self.ok("导入完成", ["added": added, "failed": failed]))
       }
 
     case "source/delete", "source/delete-many", "tv.source.delete", "tv.source.delete-many":
       let inputs = sourceInputs(params)
-      guard !inputs.isEmpty else { completion(fail("缺少 input / inputs / id / ids")); return }
+      guard !inputs.isEmpty else { logged(fail("缺少 input / inputs / id / ids")); return }
       onMain {
         tv.removeSources(inputs: inputs)
         tv.removeLiveSources(urls: inputs)
         router.notify("已删除 \(inputs.count) 个源")
       }
-      completion(ok("已删除源", ["inputs": inputs]))
+      logged(ok("已删除源", ["inputs": inputs]))
 
     case "source/clear", "tv.source.clear":
       onMain {
@@ -626,24 +655,24 @@ final class XiaoDouCommand {
         tv.saveLiveURLs([])
         router.notify("已清空订阅源")
       }
-      completion(ok("已清空订阅源"))
+      logged(ok("已清空订阅源"))
 
     case "source/test", "tv.source.test":
       let input = str(params, ["input", "source", "url"])
       guard !input.isEmpty, URL(string: input) != nil else {
-        completion(fail("缺少有效的 input"))
+        logged(fail("缺少有效的 input"))
         return
       }
       NetworkClient.shared.fetchData(
         input, cacheKey: nil, ttl: NetworkClient.TTL.config,
         priority: .interactive, timeout: 4, retries: 0
       ) { data in
-        guard let data else { completion(self.fail("无法连接或源已失效")); return }
+        guard let data else { logged(self.fail("无法连接或源已失效")); return }
         let text = NetworkClient.decode(data)
         let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let isConfig = stripped.hasPrefix("{") || stripped.hasPrefix("[")
         let channels = TVRepository.parseM3UGroups(text).reduce(0) { $0 + $1.channels.count }
-        completion(self.ok("源可访问", [
+        logged(self.ok("源可访问", [
           "input": input, "bytes": data.count, "isConfig": isConfig,
           "isLive": channels > 0 || TVRepository.isSingleStreamURL(input),
           "channelCount": channels
@@ -654,16 +683,16 @@ final class XiaoDouCommand {
       let rows = work.templates.map { ["id": $0.id, "name": $0.name,
                                        "startMinutes": $0.startMinutes,
                                        "endMinutes": $0.endMinutes, "role": $0.role] }
-      completion(ok("ok", ["templates": rows]))
+      logged(ok("ok", ["templates": rows]))
 
     case "storage.restore":
-      completion(fail("V3 不支持"))
+      logged(fail("V3 不支持"))
 
     case "report.stamp", "openwecom":
-      completion(fail("V3 不支持 \(action)"))
+      logged(fail("V3 不支持 \(action)"))
 
     default:
-      completion(fail("不支持的 action：\(action)"))
+      logged(fail("不支持的 action：\(action)"))
     }
   }
 }

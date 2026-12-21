@@ -23,6 +23,9 @@ struct SourceManageView: View {
   @State private var favorites: Set<String> = []
   /// 批量删除确认：先弹 alert 告知将删除 N 个源，确认后才真正执行。
   @State private var showDeleteConfirm = false
+  /// 源有效性检查：只在用户主动点「检测」时发起，不随页面出现自动探测。
+  @State private var sourceHealth: [String: Bool] = [:]
+  @State private var healthTesting = false
 
   private let favoritesKey = "tv.favorite.sources"
 
@@ -214,6 +217,30 @@ struct SourceManageView: View {
     }
   }
 
+  /// 主动检测已配置源：只做一次轻量探测，不做全量拉取，避免复现多源重载卡死。
+  /// 上限 20 个，结果写到 sourceHealth，失败源给出明确提示便于删除。
+  private func testSources() {
+    let targets = Array(cards.prefix(20))
+    guard !targets.isEmpty else { return }
+    healthTesting = true
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var alive = 0
+    for card in targets {
+      group.enter()
+      tv.testSource(input: card.url) { ok, _ in
+        lock.lock(); if ok { alive += 1 }; lock.unlock()
+        DispatchQueue.main.async { self.sourceHealth[card.url] = ok }
+        group.leave()
+      }
+    }
+    group.notify(queue: .main) {
+      self.healthTesting = false
+      self.importOK = alive > 0
+      self.message = "检测 \(targets.count) 个源：可用 \(alive)，失效 \(targets.count - alive)"
+    }
+  }
+
   private static func displayName(for url: String) -> String {
     guard let u = URL(string: url) else { return url }
     let last = u.lastPathComponent
@@ -227,7 +254,16 @@ struct SourceManageView: View {
       HStack(alignment: .firstTextBaseline) {
         Text("切换片源").font(AppFont.section()).foregroundStyle(theme.primaryText)
         Spacer()
-        Text("\(totalCount) 可用").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
+        if healthTesting {
+          Text("检测中…").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
+        } else if totalCount > 0 {
+          Button { testSources() } label: {
+            Text("检测有效性").font(AppFont.micro(.semibold)).foregroundStyle(theme.accent)
+              .frame(height: DesignToken.Layout.minTouchTarget)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("检测源有效性")
+        }
       }
 
       // mm 的 activeSite 语义：必须能看出「当前使用源」，并能一键切回全部合并。
@@ -338,8 +374,15 @@ struct SourceManageView: View {
             .font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
           Text("使用中").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accent)
         } else {
-          Circle().fill(Color.green).frame(width: 6, height: 6)
-          Text("已配置").font(.system(size: 10)).foregroundStyle(theme.secondaryText)
+          // 未检测时不假装可用（旧版绿点误导），检测后明确显示结果。
+          if let healthy = sourceHealth[card.url] {
+            Circle().fill(healthy ? Color.green : Color.orange).frame(width: 6, height: 6)
+            Text(healthy ? "可用" : "失效")
+              .font(.system(size: 10)).foregroundStyle(theme.secondaryText)
+          } else {
+            Circle().fill(theme.tertiaryText.opacity(0.5)).frame(width: 6, height: 6)
+            Text("未检测").font(.system(size: 10)).foregroundStyle(theme.tertiaryText)
+          }
           Spacer(minLength: 4)
           Button { activate(card) } label: {
             Text("使用").font(.system(size: 11, weight: .semibold))

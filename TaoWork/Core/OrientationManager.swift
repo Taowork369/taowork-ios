@@ -54,6 +54,22 @@ final class OrientationManager: ObservableObject {
 final class AppDelegate: NSObject, UIApplicationDelegate {
   func application(
     _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    // 调试桥：记录启动时刻、拉起会话追踪与主线程卡死监控。
+    DebugBridge.recordLaunch()
+    DebugLog.shared.add("launch", "didFinishLaunching")
+    SessionTracker.shared.start()
+    HangWatch.shared.start()
+    return true
+  }
+
+  func applicationWillTerminate(_ application: UIApplication) {
+    SessionTracker.shared.markCleanExit()
+  }
+
+  func application(
+    _ application: UIApplication,
     supportedInterfaceOrientationsFor window: UIWindow?
   ) -> UIInterfaceOrientationMask {
     OrientationManager.shared.mask

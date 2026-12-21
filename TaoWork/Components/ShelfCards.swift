@@ -4,12 +4,12 @@ import SwiftUI
 /// 对齐 Kumone `Theme.swift`（card 160 / coverShelf 206 / artistShelf 160）。
 /// 视觉：continuous 圆角 + 发丝线 + 克制的柔和投影，贴近原生卡片质感。
 
-// MARK: - 入口卡（报数 / 班次工时）
+// MARK: - 入口卡（报数 / 新功能开发中）
 
 struct EntryCard: View {
   enum Kind: String {
     case report = "报数"
-    case shift = "班次工时"
+    case comingSoon = "新功能开发中"
   }
 
   let kind: Kind
@@ -17,7 +17,7 @@ struct EntryCard: View {
 
   @EnvironmentObject var theme: AppTheme
 
-  private var glyph: String { kind == .report ? "chart.bar" : "clock" }
+  private var glyph: String { kind == .report ? "chart.bar" : "ellipsis.circle" }
 
   /// 浅色淡蓝底只承载图标，强调色只染图标本身（HIG：染色不染文字）。
   private var iconFill: Color {
@@ -40,7 +40,7 @@ struct EntryCard: View {
       Text(kind.rawValue)
         .font(AppFont.title(.bold))
         .foregroundStyle(theme.primaryText)
-      Text(kind == .report ? "录入 · 预览 · 复制" : "班次 · 休息 · 结算")
+      Text(kind == .report ? "录入 · 预览 · 复制" : "更多功能筹备中")
         .font(AppFont.micro(.medium))
         .foregroundStyle(theme.tertiaryText)
     }

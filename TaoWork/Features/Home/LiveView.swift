@@ -14,11 +14,6 @@ struct LiveView: View {
   @State private var showPlayError = false
   @State private var playErrorText = ""
 
-  private let columns = [
-    GridItem(.flexible(), spacing: 12),
-    GridItem(.flexible(), spacing: 12),
-  ]
-
   private var groups: [LiveGroup] { tv.liveGroups }
   private var channels: [LiveChannel] {
     guard !selectedGroup.isEmpty else { return filteredChannels(groups.first?.channels ?? []) }
@@ -81,6 +76,11 @@ struct LiveView: View {
     .onAppear {
       // 进直播页即拉取已保存的 m3u/txt 直播源，解析出频道分组（对齐 V2 LivePage）。
       tv.loadLiveChannels { }
+      // 小豆控制：直播页可打开首个频道 / 指定名称频道。
+      DebugRegistry.shared.register("live.playFirst") {
+        if let first = channels.first { open(first) }
+      }
+      DebugRegistry.shared.register("live.clearSearch") { router.liveSearchKeyword = "" }
     }
     .hidesFloatingChrome()
   }
@@ -143,61 +143,65 @@ struct LiveView: View {
     .padding(.bottom, 16)
   }
 
-  // MARK: - 频道网格
+  // MARK: - 频道列表（统一面板 + 发丝线，不做碎片卡片墙）
 
   private var channelGrid: some View {
-    LazyVGrid(columns: columns, spacing: 12) {
+    VStack(spacing: 0) {
       ForEach(channels, id: \.id) { channel in
-        Button {
-          playingChannel = channel
-          if channel.urls.count == 1 {
-            // 单线路直接播放。
-            play(url: channel.urls[0], title: channel.name)
-          } else {
-            showLines = true
-          }
-        } label: {
-          VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 10) {
-              Image(systemName: "tv.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(theme.accent)
-                .frame(width: 28)
+        Button { open(channel) } label: {
+          HStack(spacing: 12) {
+            Image(systemName: "tv")
+              .font(.system(size: 17, weight: .semibold))
+              .foregroundStyle(theme.accent)
+              .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
               Text(channel.name)
-                .font(.system(size: DesignToken.Typography.body, weight: .medium))
+                .font(AppFont.body(.medium))
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(1)
-              Spacer(minLength: 0)
-              if channel.urls.count > 1 {
-                Text("\(channel.urls.count) 线路")
-                  .font(.system(size: DesignToken.Typography.caption))
-                  .foregroundStyle(theme.tertiaryText)
-              }
-            }
-            // 显示该频道来自哪个直播源，发现失效频道时可据此去「订阅源」删除对应源。
-            if !channel.sourceName.isEmpty {
-              HStack(spacing: 4) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                  .font(.system(size: 9, weight: .semibold))
+              if !channel.sourceName.isEmpty {
                 Text("源：\(channel.sourceName)")
-                  .font(.system(size: DesignToken.Typography.caption))
+                  .font(AppFont.micro())
+                  .foregroundStyle(theme.tertiaryText)
                   .lineLimit(1)
               }
-              .foregroundStyle(theme.tertiaryText)
-              .padding(.leading, 38)
             }
+            Spacer(minLength: 8)
+            if channel.urls.count > 1 {
+              Text("\(channel.urls.count) 线路")
+                .font(AppFont.micro())
+                .foregroundStyle(theme.tertiaryText)
+            }
+            Image(systemName: "chevron.right")
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(theme.tertiaryText)
           }
-          .frame(minHeight: DesignToken.Layout.minTouchTarget, alignment: .leading)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 8)
-          .background(theme.panel)
-          .cornerRadius(DesignToken.Radius.standard)
+          .frame(minHeight: 56, alignment: .leading)
+          .padding(.horizontal, 14)
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("live.channel.\(channel.name)")
+        if channel.id != channels.last?.id {
+          Divider().padding(.leading, 52)
+        }
       }
     }
+    .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous)
+        .stroke(theme.hairline, lineWidth: 0.5)
+    )
     .padding(.horizontal, DesignToken.Layout.contentInset)
+  }
+
+  private func open(_ channel: LiveChannel) {
+    playingChannel = channel
+    if channel.urls.count == 1 {
+      play(url: channel.urls[0], title: channel.name)
+    } else {
+      showLines = true
+    }
   }
 
   /// 多线路选择 sheet（cattv 交互：一个频道多条 url）。

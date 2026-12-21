@@ -87,7 +87,12 @@ struct ScheduleView: View {
         }.accessibilityLabel("文档识别")
         Button { showExport = true } label: {
           Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold))
-        }.accessibilityLabel("导出")
+        }
+        .accessibilityLabel("导出")
+        .accessibilityIdentifier("schedule.export")
+        .onAppear {
+          DebugRegistry.shared.register("schedule.export") { showExport = true }
+        }
         Button { showTemplates = true } label: {
           Image(systemName: "rectangle.stack").font(.system(size: 16, weight: .semibold))
         }.accessibilityLabel("班次模板")
@@ -461,6 +466,10 @@ struct ScheduleView: View {
       fieldRowInline("记录工时", text: $recorded, placeholder: "留空按实际时长")
       primaryButton("添加班次", icon: "plus") { performSave(force: false) }
         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+        .accessibilityIdentifier("schedule.add")
+        .onAppear {
+          DebugRegistry.shared.register("schedule.add") { performSave(force: false) }
+        }
       secondaryButton("文档识别 · 拍照或选图", icon: "doc.text.viewfinder") { showOCR = true }
       HStack(spacing: 10) {
         secondaryButton("复制本周", icon: "doc.on.doc") { copyWeekText }

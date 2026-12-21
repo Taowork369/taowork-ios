@@ -50,7 +50,8 @@ struct ContentView: View {
       guard let target = note.userInfo?["target"] as? String else { return }
       router.navigate(target)
       let map: [String: Int] = ["home": 0, "profile": 1, "search": 2, "work": 0, "tv": 0,
-                               "mine": 1, "settings": 1, "cinema": 0, "video": 0]
+                               "mine": 1, "settings": 1, "cinema": 0, "video": 0,
+                               "music": 0, "wallpaper": 0, "live": 0]
       if let index = map[target] {
         withAnimation(AppMotion.spring) { selection = index }
       }
@@ -79,7 +80,9 @@ struct ContentView: View {
       withAnimation(AppMotion.spring) { selection = index }
       router.targetTab = nil
     }
-    .onChange(of: selection) { _ in
+    .onChange(of: selection) { newValue in
+      // 镜像到 router 供调试桥读取当前 tab。
+      router.currentTab = newValue
       // 切 tab 的形态变化用 spring 过渡，避免生硬跳变。
       withAnimation(AppMotion.spring) {
         // 离开首页时恢复展开态，避免紧凑态残留到其他 tab。
@@ -89,6 +92,13 @@ struct ContentView: View {
         // 切 tab 时清掉二级页计数，防止 pop 动画期间 chrome 状态残留。
         chrome.resetDetail()
       }
+    }
+    .onAppear {
+      router.currentTab = selection
+      // 调试桥 hook：Dock 三 tab 切页。ContentView 常驻，注册一次不注销。
+      DebugRegistry.shared.register("tab.0") { withAnimation(AppMotion.spring) { selection = 0 } }
+      DebugRegistry.shared.register("tab.1") { withAnimation(AppMotion.spring) { selection = 1 } }
+      DebugRegistry.shared.register("tab.2") { withAnimation(AppMotion.spring) { selection = 2 } }
     }
   }
 

@@ -319,6 +319,10 @@ struct TVHomeView: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("返回首页")
+      .accessibilityIdentifier("tv.home")
+      .onAppear {
+        DebugRegistry.shared.register("tv.home") { router.openTV = false }
+      }
 
       Button { showSearch = true } label: {
         HStack(spacing: 6) {
