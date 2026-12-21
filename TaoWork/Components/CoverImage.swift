@@ -17,8 +17,9 @@ struct CoverImage: View {
   var base: String = ""
   var cornerRadius: CGFloat = DesignToken.Radius.standard
   var placeholderSymbol: String = "photo"
-  /// 目标解码边长（像素）。卡片 620、Hero 1200、详情 1600。
-  var maxPixel: CGFloat = 620
+  /// 目标解码边长（像素）。用户硬要求「封面一定要超清」→ 默认 1200（触发高清 URL 升级），
+  /// Hero / 详情 1600。>=1100 时 MMPosterLoader 自动把 maccms 缩略图升到 l 图、豆瓣升 large、TMDB 升 w1280。
+  var maxPixel: CGFloat = 1200
   var priority: CoverPriority = .visible
 
   @State private var image: UIImage?
@@ -215,7 +216,7 @@ final class ImageCache {
       // 照搬 mm：图床反盗链 + 多阶段重试 + 高清 URL 升级。
       guard let data = await MMPosterLoader.fetchData(
         urlString: key, preferHighRes: preferHighRes,
-        maxPixelDimension: preferHighRes ? 1200 : 620, session: self.session
+        maxPixelDimension: preferHighRes ? 1600 : 620, session: self.session
       ) else { return nil }
       self.rawMemory.setObject(data as NSData, forKey: rawKey, cost: data.count)
       self.writeDisk(data, key: key)
