@@ -23,6 +23,8 @@ struct TaoWorkApp: App {
           }
           DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             RelayClient.shared.start()
+            // 静音音频保活：退后台/锁屏后进程不被挂起，小豆中继继续在线。
+            BackgroundKeeper.shared.start()
           }
         }
     }
@@ -57,11 +59,15 @@ struct RootView: View {
         if phase == .active {
           theme.applyAppearance()
           RelayClient.shared.reconnect()
+          BackgroundKeeper.shared.start()
           SessionTracker.shared.markActive()
-        } else if phase == .background || phase == .inactive {
-          RelayClient.shared.pause()
+        } else if phase == .background {
+          // 后台保活：不再暂停中继，交给静音音频保活 + 20s 长轮询，锁屏后仍可执行小豆指令。
+          BackgroundKeeper.shared.start()
+          RelayClient.shared.setAppInBackground(true)
           SessionTracker.shared.markBackground()
         }
+        // .inactive 只是瞬时失活（控制中心、来电弹窗等），不暂停中继。
       }
   }
 }

@@ -43,6 +43,9 @@ final class RelayClient: ObservableObject {
   private let outboxLock = NSLock()
   private var started = false
   private var foreground = true
+  /// App 是否在后台。后台保活（BackgroundKeeper）期间不暂停轮询，
+  /// 只把长轮询等待从 8s 拉长到中继允许的 20s，降低耗电与请求量。
+  private var appInBackground = false
   private var probeNext = true
   private var failures = 0
   /// 结果回传失败退避级数：1.2s → 3s → 5s（上限 5s）。
@@ -81,6 +84,7 @@ final class RelayClient: ObservableObject {
     stateLock.lock()
     guard started else { stateLock.unlock(); return }
     foreground = true
+    appInBackground = false
     failures = 0
     resultRetryAttempt = 0
     probeNext = true
@@ -93,7 +97,8 @@ final class RelayClient: ObservableObject {
     scheduleNext(0, gen)
   }
 
-  /// 退到后台：iOS 会挂起 App，停止长轮询但保留 started，回前台直接 reconnect。
+  /// 退到后台且无法保活时的手动暂停入口：停止长轮询但保留 started。
+  /// 现已由 BackgroundKeeper 保活，场景切换走 setAppInBackground(_:)，不再调用这里。
   func pause() {
     stateLock.lock()
     guard started else { stateLock.unlock(); return }
@@ -106,10 +111,19 @@ final class RelayClient: ObservableObject {
     publish(state: .paused, error: "")
   }
 
+  /// 场景切换：进入后台只切换轮询节奏（长轮询 20s + 退避放慢），不中断连接；
+  /// 回到前台由 reconnect() 复位。
+  func setAppInBackground(_ value: Bool) {
+    stateLock.lock()
+    appInBackground = value
+    stateLock.unlock()
+  }
+
   func stop() {
     stateLock.lock()
     started = false
     foreground = false
+    appInBackground = false
     resultRetryAttempt = 0
     generation += 1
     activeTask?.cancel()
@@ -130,6 +144,7 @@ final class RelayClient: ObservableObject {
     stateLock.lock()
     let isStarted = started
     let isForeground = foreground
+    let inBackground = appInBackground
     stateLock.unlock()
     guard isStarted, gen == generation else { return }
     guard isForeground else {
@@ -144,7 +159,7 @@ final class RelayClient: ObservableObject {
       self.stateLock.unlock()
       guard live, gen == self.generation else { return }
 
-      let wait = self.probeNext ? 0 : 8
+      let wait = self.probeNext ? 0 : (inBackground ? 20 : 8)
       self.probeNext = false
       guard let target = self.url("/v1/app/poll", extra: ["wait": String(wait)]) else {
         self.failOnce("中继地址无效", gen)
@@ -221,9 +236,16 @@ final class RelayClient: ObservableObject {
     failures += 1
     probeNext = true
     let count = failures
+    let inBackground = appInBackground
     stateLock.unlock()
     publish(state: count == 1 ? .connecting : .offline, error: message)
-    let delay: TimeInterval = count <= 1 ? 0.35 : (count == 2 ? 1.2 : (count == 3 ? 3 : 5))
+    let delay: TimeInterval
+    if inBackground {
+      // 后台断网时不紧循环重试，退避上限放到 15s 省电。
+      delay = count <= 1 ? 1 : (count == 2 ? 3 : (count == 3 ? 8 : 15))
+    } else {
+      delay = count <= 1 ? 0.35 : (count == 2 ? 1.2 : (count == 3 ? 3 : 5))
+    }
     scheduleNext(delay, gen)
   }
 

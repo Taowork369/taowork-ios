@@ -1,0 +1,164 @@
+import AVFoundation
+import Foundation
+
+/// 后台保活：让小豆跨网中继在 App 退到后台 / 锁屏后仍能收到并执行指令。
+///
+/// 原理：`project.yml` 声明 `UIBackgroundModes: [audio]` 后，只要 App 正在播放音频，
+/// iOS 就不会挂起进程。这里用 AVAudioEngine 持续渲染全零 PCM（完全静音），
+/// 并以 `.mixWithOthers` 激活播放会话，不打断用户正在听的音乐。
+/// 进程存活期间中继长轮询（RelayClient）继续运行，指令照常在主线程执行。
+///
+/// 边界：用户上滑强杀 App、系统内存吃紧回收、重启手机后保活失效，需要重新打开 App；
+/// 静音音频被来电/闹钟打断时会在中断结束后自动恢复。
+final class BackgroundKeeper {
+  static let shared = BackgroundKeeper()
+
+  private var engine: AVAudioEngine?
+  private var sourceNode: AVAudioSourceNode?
+  private var observers: [NSObjectProtocol] = []
+  private var observing = false
+  private var sessionConfigured = false
+  private var retryAttempt = 0
+
+  private init() {}
+
+  /// 任意线程可调用；幂等，重复调用只保证引擎在跑。
+  func start() {
+    if Thread.isMainThread {
+      startOnMain()
+    } else {
+      DispatchQueue.main.async { [weak self] in self?.startOnMain() }
+    }
+  }
+
+  // MARK: - 主线程实现
+
+  private func startOnMain() {
+    observeIfNeeded()
+    configureSessionIfNeeded()
+    if let engine, engine.isRunning { return }
+    startEngine()
+  }
+
+  private func observeIfNeeded() {
+    guard !observing else { return }
+    observing = true
+    let center = NotificationCenter.default
+
+    observers.append(center.addObserver(
+      forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+    ) { [weak self] note in
+      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+      let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+      DebugLog.shared.add("bg", "audio interruption \(type == .ended ? "ended" : "began")")
+      // 中断（来电、闹钟、其他 App 抢占）结束后强制重建输出，避免引擎假运行。
+      if type == .ended { self?.recover(force: true) }
+    })
+
+    observers.append(center.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      DebugLog.shared.add("bg", "media services reset")
+      guard let self else { return }
+      self.engine = nil
+      self.sourceNode = nil
+      self.sessionConfigured = false
+      self.startOnMain()
+    })
+
+    observers.append(center.addObserver(
+      forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      if let engine = self.engine, engine.isRunning { return }
+      self.recover(force: false)
+    })
+  }
+
+  private func configureSessionIfNeeded() {
+    guard !sessionConfigured else { return }
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      try session.setActive(true)
+      sessionConfigured = true
+    } catch {
+      DebugLog.shared.add("bg", "audio session 配置失败：\(error.localizedDescription)")
+    }
+  }
+
+  private func startEngine() {
+    let engine = AVAudioEngine()
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    let silence = AVAudioSourceNode(format: format) { _, _, _, audioBufferList -> OSStatus in
+      let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+      for buffer in buffers {
+        if let data = buffer.mData {
+          memset(data, 0, Int(buffer.mDataByteSize))
+        }
+      }
+      return noErr
+    }
+    engine.attach(silence)
+    engine.connect(silence, to: engine.mainMixerNode, format: format)
+    engine.prepare()
+    do {
+      try engine.start()
+      self.engine = engine
+      self.sourceNode = silence
+      retryAttempt = 0
+      DebugLog.shared.add("bg", "静音保活已启动")
+    } catch {
+      DebugLog.shared.add("bg", "静音保活启动失败：\(error.localizedDescription)")
+      scheduleRetry()
+    }
+  }
+
+  /// 引擎已被打断/停止时重新拉起；force 为 true 时无论 isRunning 都重建输出。
+  private func recover(force: Bool) {
+    if !force, let engine, engine.isRunning { return }
+    sessionConfigured = false
+    configureSessionIfNeeded()
+    guard let engine else {
+      startEngine()
+      return
+    }
+    if engine.isRunning { engine.stop() }
+    engine.prepare()
+    do {
+      try engine.start()
+      retryAttempt = 0
+      DebugLog.shared.add("bg", "静音保活已恢复")
+    } catch {
+      DebugLog.shared.add("bg", "静音保活恢复失败：\(error.localizedDescription)")
+      self.engine = nil
+      self.sourceNode = nil
+      scheduleRetry()
+    }
+  }
+
+  /// 启动失败时有限次重试（3s/10s/30s 各一次），避免失败时紧循环刷日志。
+  private func scheduleRetry() {
+    guard retryAttempt < 3 else { return }
+    let delay: TimeInterval = retryAttempt == 0 ? 3 : (retryAttempt == 1 ? 10 : 30)
+    retryAttempt += 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self else { return }
+      guard self.engine?.isRunning != true else { return }
+      self.sessionConfigured = false
+      self.configureSessionIfNeeded()
+      if let engine = self.engine {
+        engine.prepare()
+        do {
+          try engine.start()
+          self.retryAttempt = 0
+          DebugLog.shared.add("bg", "静音保活重试成功")
+        } catch {
+          self.scheduleRetry()
+        }
+      } else {
+        self.startEngine()
+      }
+    }
+  }
+}

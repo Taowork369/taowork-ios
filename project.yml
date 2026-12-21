@@ -56,6 +56,8 @@ targets:
         NSLocalNetworkUsageDescription: 用于在同一局域网内与小豆控制端通信（本地 HTTP 接口，Bearer Token 鉴权）
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        UIBackgroundModes:
+          - audio
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
