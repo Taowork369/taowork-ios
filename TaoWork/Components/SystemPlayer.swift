@@ -59,6 +59,10 @@ struct SystemPlayer: UIViewControllerRepresentable {
   /// 自定义 HUD 与播放器共享状态；不传则纯系统播放器。
   var controller: PlayerController?
   var onProgress: ((Double, Double) -> Void)?
+  /// 播放失败回调：写入失败记忆，供「坏线路降权」使用（避免下次又点到坏地址）。
+  var onFailure: (() -> Void)?
+  /// 播放成功起播回调：清除该 URL 的失败记忆（源恢复了）。
+  var onPlaying: (() -> Void)?
   /// 详情播放器由自绘 HUD 独占控制层时传 false；直播页不传，保持系统原生控件。
   var showsNativeControls: Bool = true
   /// 播放身份：同一 URL 的「重试」也要重建 AVPlayerItem，不能只靠 URL 比较。
@@ -86,6 +90,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.autoLandscape = autoLandscape
     coordinator.controller = controller
     coordinator.onProgress = onProgress
+    coordinator.onFailure = onFailure
+    coordinator.onPlaying = onPlaying
     coordinator.currentURL = url
     coordinator.currentSourceID = sourceID
     controller?.player = player
@@ -115,6 +121,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     guard coordinator.currentURL != url || coordinator.currentSourceID != sourceID else { return }
     coordinator.currentURL = url
     coordinator.currentSourceID = sourceID
+    coordinator.didReportPlaying = false
     coordinator.didRequestLandscape = false
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
@@ -171,6 +178,10 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var autoLandscape: Bool
     weak var controller: PlayerController?
     var onProgress: ((Double, Double) -> Void)?
+    var onFailure: (() -> Void)?
+    var onPlaying: (() -> Void)?
+    /// 本次播放是否已回报过起播成功，避免重复清记录。
+    private var didReportPlaying = false
     var currentURL: URL?
     var currentSourceID: String?
     private var lastProgressWrite = Date()
@@ -197,12 +208,21 @@ struct SystemPlayer: UIViewControllerRepresentable {
       }
     }
 
-    /// 播放失败给出明确原因，配合 HUD 的「重试 / 换线路」。
+    /// 播放失败给出明确原因，配合 HUD 的「重试 / 换线路」，并写入失败记忆。
     func observeStatus(item: AVPlayerItem) {
       statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-        guard let self, item.status == .failed else { return }
-        let message = item.error?.localizedDescription ?? "视频加载失败"
-        DispatchQueue.main.async { self.controller?.errorMessage = message }
+        guard let self else { return }
+        if item.status == .failed {
+          let message = item.error?.localizedDescription ?? "视频加载失败"
+          DispatchQueue.main.async {
+            self.controller?.errorMessage = message
+            self.onFailure?()
+          }
+        } else if item.status == .readyToPlay, !self.didReportPlaying {
+          // 真正起播成功：清掉该 URL 的失败记忆。
+          self.didReportPlaying = true
+          DispatchQueue.main.async { self.onPlaying?() }
+        }
       }
     }
 

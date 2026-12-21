@@ -110,23 +110,18 @@ final class XiaoDouRouter: ObservableObject {
     let obj = Self.object(body)
     switch action {
     case "report_fill":
-      // 白名单校验：只接受默认字段 + 自定义类目 id（含 ratio 的 id1/id2），拒绝未知键。
-      // 对齐 V2 的 unknown_keys 语义，避免小豆拼错键名却静默写入无效数据。
-      let allowed = Self.allowedReportKeys()
-      var incoming: [String: Any]
-      if let fields = obj["values"] as? [String: Any] {
-        incoming = fields
-      } else {
-        incoming = obj.filter { $0.key != "store" }
-      }
-      let unknown = incoming.keys.filter { !allowed.contains($0) }.sorted()
-      let clean = incoming.filter { allowed.contains($0.key) }
-      guard unknown.isEmpty else {
-        notify("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))")
+      // 与 XiaoDouCommand.report.fill 共用归一 + 白名单，拒绝未知键且不写入任何值。
+      let rawValues = obj["values"] as? [String: Any] ?? obj
+      let incoming = rawValues.filter { $0.key != "store" }
+      let normalized = ReportFieldResolver.normalize(
+        incoming, customFields: WorkStore.shared.customFields
+      )
+      guard normalized.unknown.isEmpty else {
+        notify("报数含未识别字段，未写入：\(normalized.unknown.prefix(4).joined(separator: ", "))")
         return
       }
       var values = WorkStore.shared.reportValues
-      for (k, v) in clean {
+      for (k, v) in normalized.values {
         values[k] = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
       }
       WorkStore.shared.applyExternalReport(
@@ -173,6 +168,18 @@ final class XiaoDouRouter: ObservableObject {
       openTV = true
       targetTab = 0
       notify("已进入 TV 影院")
+    case "vod":
+      openTV = true
+      targetTab = 0
+      mmTab = 0
+      mmTabToken += 1
+      notify("已进入 TV 点播")
+    case "live":
+      openTV = true
+      targetTab = 0
+      mmTab = 1
+      mmTabToken += 1
+      notify("已进入直播")
     case "home", "work":
       targetTab = 0
     case "profile", "mine", "settings":
@@ -292,19 +299,6 @@ final class XiaoDouRouter: ObservableObject {
   }
 
   // MARK: - 报数字段白名单
-
-  /// 默认字段 id + 自定义类目 id（含 ratio 规则的 id1/id2）+ 两数相除的 bev1/bev2。
-  private static func allowedReportKeys() -> Set<String> {
-    var set = Set(ReportData.defaultFields.filter { !$0.isDivider }.map { $0.id })
-    set.insert("bev1")
-    set.insert("bev2")
-    for c in WorkStore.shared.customFields {
-      set.insert(c.id)
-      set.insert(c.id + "1")
-      set.insert(c.id + "2")
-    }
-    return set
-  }
 
   // MARK: - JSON 解析
 

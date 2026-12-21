@@ -17,9 +17,12 @@ struct CoverImage: View {
   var base: String = ""
   var cornerRadius: CGFloat = DesignToken.Radius.standard
   var placeholderSymbol: String = "photo"
-  /// 目标解码边长（像素）。用户硬要求「封面一定要超清」→ 默认 1200（触发高清 URL 升级），
-  /// Hero / 详情 1600。>=1100 时 MMPosterLoader 自动把 maccms 缩略图升到 l 图、豆瓣升 large、TMDB 升 w1280。
-  var maxPixel: CGFloat = 1200
+  /// 目标解码边长（像素）。用户硬要求「封面必须超清」：
+  /// 网格默认 1600，Hero / 详情 2160（4K 短边）。>=1100 时 MMPosterLoader 把
+  /// maccms 缩略图升到 l 图、豆瓣升 large、TMDB 升 w1280；请求上限随之提高。
+  /// 注意：源站封面原图多为 600~1200px，请求更高只会命中「原图上限」，不会虚构细节；
+  /// 真正清晰度由源图决定，这里的分级保证「有多少细节就取多少」，同时缓存+预解码保证速度。
+  var maxPixel: CGFloat = 1600
   var priority: CoverPriority = .visible
 
   @State private var image: UIImage?
@@ -190,14 +193,16 @@ final class ImageCache {
   ) async -> UIImage? {
     if let hit = get(key, maxPixel: maxPixel) { return hit }
     let preferHighRes = maxPixel >= 1100
-    guard let data = await byteData(key: key, priority: priority, preferHighRes: preferHighRes) else { return nil }
+    guard let data = await byteData(key: key, priority: priority, preferHighRes: preferHighRes,
+                                    requestPixel: maxPixel) else { return nil }
     guard let image = Self.downsample(data: data, maxPixel: maxPixel) else { return nil }
     set(image, key: key, maxPixel: maxPixel)
     return image
   }
 
   /// 取原始字节：内存 → 磁盘 → 网络（按 URL 合并）。
-  private func byteData(key: String, priority: CoverPriority, preferHighRes: Bool) async -> Data? {
+  private func byteData(key: String, priority: CoverPriority, preferHighRes: Bool,
+                        requestPixel: CGFloat = 1600) async -> Data? {
     let rawKey = key as NSString
     if let hit = rawMemory.object(forKey: rawKey) { return hit as Data }
 
@@ -216,7 +221,7 @@ final class ImageCache {
       // 照搬 mm：图床反盗链 + 多阶段重试 + 高清 URL 升级。
       guard let data = await MMPosterLoader.fetchData(
         urlString: key, preferHighRes: preferHighRes,
-        maxPixelDimension: preferHighRes ? 1600 : 620, session: self.session
+        maxPixelDimension: preferHighRes ? requestPixel : 620, session: self.session
       ) else { return nil }
       self.rawMemory.setObject(data as NSData, forKey: rawKey, cost: data.count)
       self.writeDisk(data, key: key)

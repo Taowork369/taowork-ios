@@ -31,6 +31,9 @@ struct EnhancedPlayerView: View {
   let onSwitch: (PlayerChoice) -> Void
   let onClose: () -> Void
   let onProgress: (Double, Double) -> Void
+  /// 失败/成功回调：写入失败记忆，供坏线路降权（可选，默认空）。
+  var onFailure: (() -> Void)? = nil
+  var onPlaying: (() -> Void)? = nil
 
   private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -53,6 +56,8 @@ struct EnhancedPlayerView: View {
         enablePiP: Store.shared.bool("player.pip", default: true),
         controller: controller,
         onProgress: onProgress,
+        onFailure: onFailure,
+        onPlaying: onPlaying,
         // 本页唯一控制层：关掉 AVPlayerViewController 原生控件，避免两套 UI 重叠。
         showsNativeControls: false,
         sourceID: sourceID

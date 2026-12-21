@@ -227,6 +227,10 @@ final class AppTheme: ObservableObject {
   /// 说明：HIG tokens 指出 #007aff 配白字对比度约 4.02:1，仅用于图标/选中态，不承载白字。
   let accent = Color(red: 0.0, green: 0.478, blue: 1.0)
 
+  /// 承载白字的强调填充色 #0071EC（白字对比度 4.59:1，满足 4.5:1）。
+  /// accent 仅用于图标/选中描边；凡「白字压在蓝底」的胶囊/按钮一律用 accentFill。
+  let accentFill = Color(red: 0.0, green: 113.0 / 255.0, blue: 236.0 / 255.0)
+
   // MARK: - 品牌表达（只在内容层，克制）
 
   /// 极光渐变：靛蓝 → 品红 → 暖橙，用于首页顶部氛围光与字标点缀。

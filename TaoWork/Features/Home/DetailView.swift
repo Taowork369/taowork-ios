@@ -48,6 +48,17 @@ struct DetailView: View {
     aggregatedLines.first { $0.id == selectedLineID } ?? aggregatedLines.first
   }
 
+  /// 线路按「失败记忆」降权：同集曾播放失败的线路排到后面（不硬删，源会恢复）。
+  /// 排序键只按该线路首集 URL 的失败权重，避免每行都查全表；失败权重相同则保持原顺序。
+  private var orderedLines: [VodPlayLine] {
+    aggregatedLines.enumerated().sorted { a, b in
+      let wa = a.element.episodes.first.map { PlaybackFailureStore.shared.weight($0.url) } ?? 0
+      let wb = b.element.episodes.first.map { PlaybackFailureStore.shared.weight($0.url) } ?? 0
+      if wa != wb { return wa < wb }
+      return a.offset < b.offset
+    }.map { $0.element }
+  }
+
   private func lineLabel(_ line: VodPlayLine) -> String {
     line.sourceName.isEmpty ? line.name : "\(line.sourceName) · \(line.name)"
   }
@@ -131,7 +142,9 @@ struct DetailView: View {
             controller: systemController,
             onProgress: { position, duration in recordProgress(position, duration) },
             showsNativeControls: true,
-            sourceID: target.id.uuidString
+            sourceID: target.id.uuidString,
+            onFailure: { PlaybackFailureStore.shared.record(url: target.url.absoluteString) },
+            onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) }
           )
           // 系统播放器原生控件不一定给出可靠的关闭入口（全屏 cover 下尤其）。
           // 补两个明确的悬浮操作：关闭返回详情、切回内置影院。
@@ -172,7 +185,9 @@ struct DetailView: View {
             episodes: playerEpisodes,
             onSwitch: { reopen(with: $0) },
             onClose: { playURL = nil },
-            onProgress: { position, duration in recordProgress(position, duration) }
+            onProgress: { position, duration in recordProgress(position, duration) },
+            onFailure: { PlaybackFailureStore.shared.record(url: target.url.absoluteString) },
+            onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) }
           )
         }
       }
@@ -375,8 +390,9 @@ struct DetailView: View {
       }
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
-          ForEach(aggregatedLines, id: \.id) { line in
+          ForEach(orderedLines, id: \.id) { line in
             let active = line.id == selectedLineID
+            let failing = line.episodes.first.map { PlaybackFailureStore.shared.isFailing($0.url) } ?? false
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 selectedLineID = line.id
@@ -384,12 +400,19 @@ struct DetailView: View {
                 showAllEpisodes = false
               }
             } label: {
-              Text(lineLabel(line))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(active ? .white : theme.secondaryText)
-                .lineLimit(1)
-                .padding(.horizontal, 14).frame(height: 32)
-                .background(Capsule().fill(active ? theme.accent : theme.secondaryFill))
+              HStack(spacing: 5) {
+                Text(lineLabel(line))
+                  .font(.system(size: 13, weight: .semibold))
+                  .lineLimit(1)
+                if failing {
+                  Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 11))
+                    .accessibilityLabel("曾播放失败")
+                }
+              }
+              .foregroundStyle(active ? .white : (failing ? theme.tertiaryText : theme.secondaryText))
+              .padding(.horizontal, 14).frame(height: 32)
+              .background(Capsule().fill(active ? theme.accent : theme.secondaryFill))
             }
             .buttonStyle(.plain)
           }
@@ -459,14 +482,30 @@ struct DetailView: View {
     (ep.url as NSString).lastPathComponent
   }
 
-  // MARK: - 播放（点哪集就播当前选中线路的该集，不再自动探测换源）
+  // MARK: - 播放（点哪集就播当前线路该集；该集失败过时自动优选未失败的线路）
   private func play(episode: VodEpisode, line: VodPlayLine? = nil) {
-    guard let selected = line ?? currentLine else { return }
-    guard PlaybackSupport.supports(episode.url), let target = URL(string: episode.url) else {
-      playError = PlaybackSupport.reason(episode.url)
+    var selected = line ?? currentLine
+    var targetURL = episode.url
+
+    // 失败记忆：若当前线路该集曾失败，尝试同集名的其它线路，挑一个未失败的。
+    if PlaybackFailureStore.shared.isFailing(targetURL) {
+      for candidate in orderedLines where candidate.id != selected?.id {
+        guard let alt = candidate.episodes.first(where: { $0.name == episode.name }),
+              !PlaybackFailureStore.shared.isFailing(alt.url),
+              PlaybackSupport.supports(alt.url) else { continue }
+        selected = candidate
+        targetURL = alt.url
+        break
+      }
+    }
+
+    guard PlaybackSupport.supports(targetURL), let target = URL(string: targetURL) else {
+      playError = PlaybackSupport.reason(targetURL)
       showError = true
       return
     }
+    guard let selected else { return }
+    if selected.id != (line?.id ?? currentLine?.id) { selectedLineID = selected.id }
     WatchHistory.shared.record(item)
     currentEpisodeName = episode.name
     rebuildPlayerChoices(url: target, line: selected)

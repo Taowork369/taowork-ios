@@ -222,19 +222,23 @@ struct SourceManageView: View {
   }
 
   /// 主动检测已配置源：只做一次轻量探测，不做全量拉取，避免复现多源重载卡死。
+  /// 关键：检测对象取「全部已保存源」，不能用 cards（会被搜索/收藏过滤，导致漏检）。
   /// 上限 20 个，结果写到 sourceHealth，失败源给出明确提示便于删除。
   private func testSources() {
-    let targets = Array(cards.prefix(20))
+    let vodURLs = tv.savedSources().map { $0.input }
+    let liveURLs = tv.savedLiveSources().map { $0.url }
+    let targets = Array((vodURLs + liveURLs).prefix(20))
     guard !targets.isEmpty else { return }
     healthTesting = true
+    sourceHealth = [:]  // 清除上一次残留，避免过滤后显示旧源的过期结果
     let group = DispatchGroup()
     let lock = NSLock()
     var alive = 0
-    for card in targets {
+    for url in targets {
       group.enter()
-      tv.testSource(input: card.url) { ok, _ in
+      tv.testSource(input: url) { ok, _ in
         lock.lock(); if ok { alive += 1 }; lock.unlock()
-        DispatchQueue.main.async { self.sourceHealth[card.url] = ok }
+        DispatchQueue.main.async { self.sourceHealth[url] = ok }
         group.leave()
       }
     }
@@ -388,6 +392,8 @@ struct SourceManageView: View {
             Text("未检测").font(.system(size: 10)).foregroundStyle(theme.tertiaryText)
           }
           Spacer(minLength: 4)
+          // 编辑模式禁用内层按钮的命中：否则点卡片会命中「使用」而非外层选中手势，
+          // 造成"点了没选中 → 删不掉"。编辑态整卡只负责切换选中。
           Button { activate(card) } label: {
             Text("使用").font(.system(size: 11, weight: .semibold))
               .foregroundStyle(.white)
@@ -395,6 +401,8 @@ struct SourceManageView: View {
               .background(theme.accent, in: Capsule())
           }
           .buttonStyle(.plain)
+          .disabled(editMode)
+          .allowsHitTesting(!editMode)
         }
       }
       .frame(height: 26)

@@ -84,6 +84,11 @@ final class NetworkClient {
     lock.lock(); cache.removeAll(); lock.unlock()
   }
 
+  /// 精确删除单个源的缓存，避免删源后旧数据从缓存复活（不影响其他源）。
+  func removeCache(forKey key: String) {
+    lock.lock(); cache.removeValue(forKey: key); lock.unlock()
+  }
+
   private func enqueue(_ priority: Priority, _ work: @escaping () -> Void) {
     lock.lock()
     guard var channel = channels[priority] else { lock.unlock(); return }

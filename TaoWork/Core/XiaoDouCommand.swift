@@ -262,16 +262,16 @@ final class XiaoDouCommand {
       logged(ok("ok", ["history": rows]))
 
     case "report.fill":
-      let allowed = Set(ReportData.defaultFields.filter { !$0.isDivider }.map { $0.id })
-        .union(work.customFields.map { $0.id })
-      let incoming = params["values"] as? [String: Any] ?? params
-      let unknown = incoming.keys.filter { $0 != "store" && !allowed.contains($0) }.sorted()
-      guard unknown.isEmpty else {
-        logged(fail("报数含未识别字段，未写入：\(unknown.prefix(4).joined(separator: ", "))"))
+      // V2 语义：先按 key/标签/别名归一，再按共享白名单校验；未知键一律不写入。
+      let rawValues = params["values"] as? [String: Any] ?? params
+      let incoming = rawValues.filter { $0.key != "store" }
+      let normalized = ReportFieldResolver.normalize(incoming, customFields: work.customFields)
+      guard normalized.unknown.isEmpty else {
+        logged(fail("报数含未识别字段，未写入：\(normalized.unknown.prefix(4).joined(separator: ", "))"))
         return
       }
       var values = work.reportValues
-      for (key, value) in incoming where key != "store" {
+      for (key, value) in normalized.values {
         values[key] = (value as? String) ?? (value as? NSNumber)?.stringValue ?? ""
       }
       let storeName = str(params, ["store"]).isEmpty ? work.storeName : str(params, ["store"])
@@ -297,9 +297,54 @@ final class XiaoDouCommand {
       }
       logged(ok("报数已清空"))
 
-    case "shift.list", "shift.swap.list":
+    case "shift.list":
       let rows = work.shifts.sorted { $0.date > $1.date }.map(shiftDict)
       logged(ok("ok", ["shifts": rows, "count": rows.count]))
+
+    // V3 没有换班记录模型：明确失败，不伪装成班次增删改查。
+    case "shift.swap.add", "shift.swap.update", "shift.swap.delete", "shift.swap.list":
+      logged(fail("V3 暂不支持换班记录"))
+
+    case "shift.delete":
+      let id = str(params, ["id", "shiftId"])
+      guard !id.isEmpty, work.shifts.contains(where: { $0.id == id }) else {
+        logged(fail("未找到班次 id：\(id)"))
+        return
+      }
+      onMain {
+        work.removeShift(id)
+        router.notify("班次已删除")
+      }
+      logged(ok("班次已删除", ["id": id]))
+
+    case "shift.template.apply":
+      let id = str(params, ["id", "templateId"])
+      guard let tpl = work.templates.first(where: { $0.id == id }) else {
+        logged(fail("未找到模板 id：\(id)"))
+        return
+      }
+      let name = str(params, ["name", "person", "staff"])
+      let dateText = str(params, ["date", "day"])
+      guard !name.isEmpty, !dateText.isEmpty else {
+        logged(fail("套用模板需要 name 与 date"))
+        return
+      }
+      let record = ShiftRecord(
+        name: name,
+        date: date(from: dateText),
+        startMinutes: tpl.startMinutes,
+        endMinutes: tpl.endMinutes,
+        recordedMinutes: 0,
+        role: tpl.role
+      )
+      onMain {
+        work.addShift(record)
+        router.notify("模板已套用")
+      }
+      logged(ok("模板已套用", [
+        "shift": shiftDict(record),
+        "template": ["id": tpl.id, "name": tpl.name]
+      ]))
 
     case "shift.summary":
       let name = str(params, ["name", "person", "staff"])
@@ -328,8 +373,7 @@ final class XiaoDouCommand {
       logged(ok("已导出班次", ["text": text, "count": work.shifts.count]))
 
     case "shift.add", "shift.upsert", "shift.update", "shift.import",
-         "shift.template.save", "shift.template.apply", "shift.template.delete",
-         "shift.swap.add", "shift.swap.update", "shift.swap.delete":
+         "shift.template.save", "shift.template.delete":
       if action == "shift.template.delete" {
         let wanted = str(params, ["id"])
         if let found = work.templates.first(where: { $0.id == wanted }) {
@@ -370,9 +414,7 @@ final class XiaoDouCommand {
         return
       }
       onMain {
-        if action == "shift.delete" || action == "shift.swap.delete" {
-          work.removeShift(record.id)
-        } else if action == "shift.update" || action == "shift.swap.update" {
+        if action == "shift.update" {
           work.updateShift(record)
         } else {
           if record.id.isEmpty { record.id = UUID().uuidString }
@@ -481,7 +523,7 @@ final class XiaoDouCommand {
 
     case "tv.navigate":
       let section = str(params, ["section", "target", "page"])
-      let target = section == "live" ? "tv" : (section.isEmpty ? "tv" : section)
+      let target = section.isEmpty ? "vod" : section
       onMain { router.navigate(target) }
       logged(ok("已跳转", ["section": section, "target": target]))
 
@@ -589,7 +631,10 @@ final class XiaoDouCommand {
         if let port = intValue(params, ["port"]), port > 0 {
           let safe = min(max(port, 1), 65535)
           UserDefaults.standard.set(safe, forKey: "xiaodou.port")
-          onMain { XiaoDouServer.shared.restart() }
+          // 端口没变就不重启：重启会短暂断开本地控制通道，没必要。
+          onMain {
+            if Int(XiaoDouServer.shared.port) != safe { XiaoDouServer.shared.restart() }
+          }
           applied["port"] = safe
         }
         let nickname = str(params, ["nickname", "myName"])

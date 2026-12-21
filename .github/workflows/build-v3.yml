@@ -32,8 +32,24 @@ jobs:
           xcodebuild -version || true
           xcrun --sdk iphoneos --show-sdk-version || true
 
+      # 缓存 xcodegen 二进制：brew install 每次冷装 + 更新 Homebrew 要 1~2 分钟。
+      - name: Cache XcodeGen
+        id: xcodegen
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/xcodegen
+          key: xcodegen-${{ runner.os }}-v1
+
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if [ -x "$HOME/.local/bin/xcodegen" ]; then
+            echo "命中缓存，跳过安装"
+          else
+            brew install xcodegen
+            mkdir -p "$HOME/.local/bin"
+            cp "$(brew --prefix)/bin/xcodegen" "$HOME/.local/bin/xcodegen"
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
@@ -54,20 +70,14 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :TWRelayToken" TaoWork/Resources/Info.plist > /dev/null
           echo "中继令牌已注入 Info.plist（内容不输出）"
 
-      # 本地预检：用 swiftc 对每个 Swift 文件做语法解析，先把语法/括号/关键字错误
-      # 挡在完整构建之前。swiftc -parse 只做解析不链接，秒级完成，避免一遍过被低级错误打断。
-      - name: Preflight - Swift syntax parse
+      # 语法预检：swiftc -parse 只解析不链接，秒级。并行跑（xargs -P）而非逐个串行，
+      # 40+ 文件从 ~40 次进程启动压到数秒。语法错误在完整构建前挡下，避免一遍过被打断。
+      - name: Preflight - Swift syntax parse (parallel)
         run: |
           set -o pipefail
-          FAIL=0
-          while IFS= read -r f; do
-            if ! swiftc -parse "$f" 2>parse.err; then
-              echo "::error::Swift 语法错误: $f"
-              cat parse.err
-              FAIL=1
-            fi
-          done < <(find TaoWork -name '*.swift' -type f)
-          if [ "$FAIL" -ne 0 ]; then exit 1; fi
+          export -f check_one 2>/dev/null || true
+          find TaoWork -name '*.swift' -type f -print0 \
+            | xargs -0 -P 8 -I {} sh -c 'swiftc -parse "$1" 2>"$1.err" || { echo "::error::Swift 语法错误: $1"; cat "$1.err"; exit 1; }' _ {}
           echo "预检通过：所有 Swift 文件语法解析成功"
 
       - name: Apply custom app icon
@@ -85,6 +95,15 @@ jobs:
               end
             end
           '
+
+      # 增量编译：缓存 derivedData，未改动的 Swift 文件不再重编。首次全量，后续通常省一半以上。
+      - name: Cache derivedData
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: deriveddata-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            deriveddata-${{ runner.os }}-
 
       - name: Build iOS release without code signing
         run: |

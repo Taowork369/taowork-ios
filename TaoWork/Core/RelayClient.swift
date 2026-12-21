@@ -45,6 +45,8 @@ final class RelayClient: ObservableObject {
   private var foreground = true
   private var probeNext = true
   private var failures = 0
+  /// 结果回传失败退避级数：1.2s → 3s → 5s（上限 5s）。
+  private var resultRetryAttempt = 0
   private var generation: UInt64 = 0
   private var activeTask: URLSessionDataTask?
   private var outbox: [[String: Any]] = []
@@ -65,6 +67,7 @@ final class RelayClient: ObservableObject {
     started = true
     foreground = true
     failures = 0
+    resultRetryAttempt = 0
     probeNext = true
     generation += 1
     let gen = generation
@@ -79,6 +82,7 @@ final class RelayClient: ObservableObject {
     guard started else { stateLock.unlock(); return }
     foreground = true
     failures = 0
+    resultRetryAttempt = 0
     probeNext = true
     generation += 1
     activeTask?.cancel()
@@ -94,6 +98,7 @@ final class RelayClient: ObservableObject {
     stateLock.lock()
     guard started else { stateLock.unlock(); return }
     foreground = false
+    resultRetryAttempt = 0
     generation += 1
     activeTask?.cancel()
     activeTask = nil
@@ -105,6 +110,7 @@ final class RelayClient: ObservableObject {
     stateLock.lock()
     started = false
     foreground = false
+    resultRetryAttempt = 0
     generation += 1
     activeTask?.cancel()
     activeTask = nil
@@ -248,7 +254,10 @@ final class RelayClient: ObservableObject {
     outboxLock.lock()
     guard let item = outbox.first else { outboxLock.unlock(); done(); return }
     outboxLock.unlock()
-    guard let target = url("/v1/app/result") else { done(); return }
+    guard let target = url("/v1/app/result") else {
+      scheduleFlushRetry(gen, done: done)
+      return
+    }
     var request = URLRequest(url: target)
     request.httpMethod = "POST"
     request.timeoutInterval = 8
@@ -257,7 +266,7 @@ final class RelayClient: ObservableObject {
     request.httpBody = try? JSONSerialization.data(withJSONObject: item)
 
     session.dataTask(with: request) { [weak self] data, response, _ in
-      guard let self else { done(); return }
+      guard let self else { return }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
       var accepted = status == 404  // 中继已清理该指令，过期丢弃
       if status == 200, let data,
@@ -270,12 +279,37 @@ final class RelayClient: ObservableObject {
         self.outboxLock.lock()
         if !self.outbox.isEmpty { self.outbox.removeFirst() }
         self.outboxLock.unlock()
+        self.stateLock.lock()
+        self.resultRetryAttempt = 0
+        self.stateLock.unlock()
         self.flushOutbox(gen, done: done)
       } else {
-        self.publish(state: self.state, error: "结果回传失败，稍后重试")
-        done()
+        // 快速失败时不能立刻 done()：那会让 poll 以 0 间隔重试形成紧循环。
+        self.publishError("结果回传失败，稍后重试")
+        self.scheduleFlushRetry(gen, done: done)
       }
     }.resume()
+  }
+
+  /// 结果回传退避：1.2s → 3s → 5s（之后保持 5s），成功或 404 才继续下一轮 poll。
+  private func scheduleFlushRetry(_ gen: UInt64, done: @escaping () -> Void) {
+    stateLock.lock()
+    resultRetryAttempt += 1
+    let delay: TimeInterval = resultRetryAttempt <= 1 ? 1.2 : (resultRetryAttempt == 2 ? 3 : 5)
+    stateLock.unlock()
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self else { return }
+      self.stateLock.lock()
+      let live = self.started && self.foreground
+      self.stateLock.unlock()
+      guard live, gen == self.generation else { return }
+      self.flushOutbox(gen, done: done)
+    }
+  }
+
+  /// 只更新错误文案；不读取 @Published state（后台线程读同样不安全）。
+  private func publishError(_ message: String) {
+    DispatchQueue.main.async { self.lastError = message }
   }
 
   // MARK: - 工具

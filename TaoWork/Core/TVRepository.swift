@@ -349,6 +349,10 @@ final class TVRepository: ObservableObject {
   /// 空字符串 = 全部已导入源合并加载（兼容旧行为）；非空 = 只加载该条订阅源。
   @Published private(set) var activeSourceInput: String = ""
   @Published private(set) var activeLiveSourceURL: String = ""
+  /// 源注册表版本号：每次增删源都递增，驱动订阅页 cards 重算。
+  /// savedSources()/savedLiveSources() 直接读 UserDefaults，不经过 @Published，
+  /// 过去删源只写 plist 不触发视图刷新，卡片还在 → 用户以为「删不掉」。
+  @Published private(set) var sourceRevision: Int = 0
 
   /// 新键：订阅源列表（JSON 数组 [{name,input}]）。保留 v2 的 tv_source_registry 读取兼容。
   private let registryKey = "tv_source_registry"
@@ -732,6 +736,8 @@ final class TVRepository: ObservableObject {
       activeSourceInput = ""
       UserDefaults.standard.removeObject(forKey: activeSourceKey)
     }
+    // 源注册表变更 → 递增版本号，订阅页 @ObservedObject 收到通知后重算 cards。
+    sourceRevision += 1
   }
 
   // MARK: - 当前使用源（mm `activeSite` 语义）
@@ -884,6 +890,7 @@ final class TVRepository: ObservableObject {
   func removeLiveURL(_ url: String) {
     var list = savedLiveSources()
     list.removeAll { $0.url == url }
+    NetworkClient.shared.removeCache(forKey: "live|" + url)
     saveLiveSources(list)
     if activeLiveSourceURL == url {
       activeLiveSourceURL = list.first?.url ?? ""
@@ -901,6 +908,8 @@ final class TVRepository: ObservableObject {
   func removeSources(inputs: [String]) {
     var list = savedSources()
     list.removeAll { inputs.contains($0.input) }
+    // 精确清掉被删源的配置缓存，防止重载时从缓存复活已删源。
+    for input in inputs { NetworkClient.shared.removeCache(forKey: "config|" + input) }
     saveSources(list)
     if inputs.contains(activeSourceInput) {
       activeSourceInput = list.first?.input ?? ""
@@ -925,6 +934,7 @@ final class TVRepository: ObservableObject {
   func removeLiveSources(urls: [String]) {
     var list = savedLiveSources()
     list.removeAll { urls.contains($0.url) }
+    for url in urls { NetworkClient.shared.removeCache(forKey: "live|" + url) }
     saveLiveSources(list)
     if urls.contains(activeLiveSourceURL) {
       activeLiveSourceURL = list.first?.url ?? ""
@@ -947,6 +957,7 @@ final class TVRepository: ObservableObject {
       activeLiveSourceURL = ""
       UserDefaults.standard.removeObject(forKey: activeLiveSourceKey)
     }
+    sourceRevision += 1
   }
 
   /// 兼容旧调用。
@@ -1193,6 +1204,7 @@ final class TVRepository: ObservableObject {
   func removeSource(input: String) {
     var list = savedSources()
     list.removeAll { $0.input == input }
+    NetworkClient.shared.removeCache(forKey: "config|" + input)
     saveSources(list)
     if activeSourceInput == input {
       activeSourceInput = list.first?.input ?? ""

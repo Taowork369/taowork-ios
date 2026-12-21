@@ -1,78 +1,71 @@
 import SwiftUI
 
-/// 完整 TV 板块 — 1:1 复刻 MarcoMovie iOS 的沉浸式影院首页。
+/// TV 板块（单页三分类）
 ///
-/// 关键规范（取自 MarcoMovie `HomeViewController.swift` / `VideoDetailViewController.swift`）：
-/// - 全屏 hero：全 Bleed y=0，iPhone 竖屏高度 = 屏高 ×0.76（820+ 屏钳制 630–710）。
-/// - 顶部浮动玻璃胶囊 header（Floating Header Glass Pill），搜索 / 片源 / 分类。
-/// - hero 底部 smoothstep 渐隐（跨度约 280pt）融入内容层，无分割线。
-/// - 分类 chip 横滑 + 继续观看横卡 + 2:3 固定比例海报墙（多 archetype shelf）。
-/// - 点海报进全屏海报详情页 `DetailView`。
-///
-/// 数据全部接 TVRepository（真实 maccms 源），不内置任何内容。
+/// 页面组织：顶部搜索框 + 右上角「最近播放」→ 新作品轮播（豆瓣真实新片，超清封面）
+/// → 电影 / 电视剧 / 直播 三分类同级切换：
+///   · 电影 / 电视剧：豆瓣动态标签分类 + 超清海报网格；点击先匹配本地片库，未匹配带片名跳搜索。
+///   · 直播：m3u/txt 源的 LiveGroup 分组切换 + 频道列表，收藏频道时同步收藏源。
+/// 发现层用豆瓣解决「看什么」，播放仍走用户自己导入的片源；缓存、防抖、预加载、
+/// 起播缓冲、多线路聚合等既有性能资产全部保留。
 struct TVHomeView: View {
   @EnvironmentObject var theme: AppTheme
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
-  @Environment(\.presentationMode) var presentationMode
   @ObservedObject private var tv = TVRepository.shared
   @ObservedObject private var history = WatchHistory.shared
+  @ObservedObject private var discovery = DoubanDiscoveryService.shared
 
-  @State private var selectedChip = "全部"
-  /// 真实热播榜（豆瓣热门榜 → 本地片库匹配），Netflix 风格 Trending Now 行。
-  @ObservedObject private var hot = HotRankingService.shared
-  /// F5：分类按需加载状态（正在加载 / 加载失败的分类名）。
-  @State private var loadingCategories: Set<String> = []
-  @State private var failedCategories: Set<String> = []
+  // 三分类：0 电影 / 1 电视剧 / 2 直播
+  @State private var tab: Int = 0
+  @State private var searchText = ""
+  @State private var hasSearched = false
+  @State private var searching = false
+  @State private var searchGeneration = 0
+  @State private var searchResults: [VodItem] = []
   @State private var showSources = false
   @State private var showSearch = false
+  @State private var showHistory = false
   @State private var heroIndex = 0
-  /// Hero 粘性快照：候选池为空但已导入源时不切占位，避免刷新瞬间轮播闪成灰块。
-  @State private var featured: [VodItem] = []
+
   /// 预热治理：已预热 URL 不重复；items 稳定 1.2s 后才预热新增封面，加载中不预热。
   @State private var prefetchedCovers: Set<String> = []
   @State private var prefetchWork: DispatchWorkItem?
 
-  /// 首页分类用源 `ac=list` 返回的真实分类（对齐 V2），源没给时回退到内容里出现的分类。
-  private var entries: [String] { tv.realCategoryNames }
+  /// 直播：分组切换 + 收藏（与 LiveView 共用 key，收藏频道时同步收藏源）。
+  @State private var selectedLiveGroup: String = ""
+  @State private var favoriteChannelIDs: Set<String> = []
+  @State private var playingChannel: LiveChannel?
+  @State private var showLines = false
+  @State private var playURL: PlayableURL?
+  @State private var showPlayError = false
+  @State private var playErrorText = ""
+  private let favChannelsKey = "live.favorite.channels"
+  private let favSourcesKey = "tv.favorite.sources"
+
+  private enum Tab: Int { case movie = 0, tvShow = 1, live = 2 }
 
   var body: some View {
     ZStack(alignment: .top) {
-      // Layer 0：全屏内容底色
       theme.canvas.ignoresSafeArea()
 
       ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
           VStack(alignment: .leading, spacing: 0) {
+            searchBar
             heroStage.id("tvTop")
-            categoryBar(proxy)
-            // Netflix 行序：轮播(新作品) → 最近观看 → 真实热播榜 → 各分类。
-            if !history.entries.isEmpty { continueShelf }
-            if !hot.titles.isEmpty { hotTrendingShelf }
-            if tv.state == .loaded {
-              ForEach(entries, id: \.self) { entry in
-                posterShelf(entry)
-              }
-              liveEntry
-            } else {
-              stateView
-            }
-            footerNote
+            tabSwitcher
 
-            // 小豆在 TV 板块内打开详情 / 直达播放。
-            if let request = router.detailRequest, chrome.mmDockActive {
-              NavigationLink(
-                destination: DetailView(item: request.item, autoPlayEpisode: request.episode),
-                isActive: Binding(
-                  get: { router.detailRequest != nil },
-                  set: { if !$0 { router.detailRequest = nil } }
-                )
-              ) { EmptyView() }
-              .frame(width: 0, height: 0)
-              .hidden()
+            if hasSearched {
+              searchResultsSection
+            } else if tab == Tab.live.rawValue {
+              liveSection
+            } else {
+              discoverySection
             }
+
+            footerNote
           }
-          // 给 mm Dock 留出安全空间，最后一张海报不被遮挡。
           .padding(.bottom, 104)
         }
         .ignoresSafeArea(edges: .top)
@@ -83,50 +76,50 @@ struct TVHomeView: View {
           MMDockBar(
             onHome: {
               withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
-              selectedChip = "全部"
+              hasSearched = false
+              searchText = ""
             },
             onSearch: { showSearch = true },
             onExitTV: { router.openTV = false }
           )
         }
+        .overlay(alignment: .top) { floatingHeader }
       }
-
-      // 浮动玻璃胶囊 header
-      floatingHeader
     }
     .navigationBarHidden(true)
     .onAppear {
       tv.loadIfNeeded()
-      updateFeatured(tv.items)
-      // 真实热榜：冷启动先显缓存；片库已就绪时才刷新，空片库留给 onChange 二次触发，
-      // 避免用空快照匹配后 inFlight 锁住、片库加载完也无法再匹配。
-      if !tv.items.isEmpty { hot.refresh(localItems: { TVRepository.shared.items }) }
-      // 进入 TV = 进入 mm：自有 Dock 让位给 mm Dock。
+      discovery.loadIfNeeded()
+      discovery.refreshNewReleases()
+      favoriteChannelIDs = Set(Store.shared.string(favChannelsKey)?.split(separator: "|").map(String.init) ?? [])
+      tv.loadLiveChannels { }
       chrome.setMMDock(true)
+      DebugRegistry.shared.register("tv.home") { router.openTV = false }
+      DebugRegistry.shared.register("tv.search") { searchText = "热门" }
+      DebugRegistry.shared.register("tv.tab.movie") { tab = 0 }
+      DebugRegistry.shared.register("tv.tab.tv") { tab = 1 }
+      DebugRegistry.shared.register("tv.tab.live") { tab = 2 }
     }
     .onDisappear { chrome.setMMDock(false) }
     .onReceive(NotificationCenter.default.publisher(for: Notification.Name("tv.data.didClear"))) { _ in
-      featured = []
       heroIndex = 0
       prefetchedCovers = []
       prefetchWork?.cancel()
       prefetchWork = nil
-      selectedChip = "全部"
+      searchResults = []
+      hasSearched = false
+      searchText = ""
     }
-    .onChange(of: tv.items) { newItems in
-      updateFeatured(newItems)
-      // 片库就绪后再匹配一次真实热榜（首次可能片库为空导致匹配不到）。
-      if !newItems.isEmpty { hot.refresh(localItems: { TVRepository.shared.items }) }
+    .onChange(of: tab) { newTab in
+      if newTab != Tab.live.rawValue {
+        discovery.activate(type: newTab == Tab.tvShow.rawValue ? .tv : .movie)
+      }
+      hasSearched = false
+      searchText = ""
     }
-    .onChange(of: featured.count) { count in
-      if count > 0 { heroIndex = min(max(heroIndex, 0), count - 1) }
-    }
-    // 预热治理：不再 .task(id: items.count) 每次增量都开 96 张预热风暴。
-    // items 稳定 1.2s 后只预热「新增且未预热过」的封面，单批最多 36 张，820px 不触发 1200 升级。
     .onChange(of: tv.items) { newItems in
       prefetchWork?.cancel()
       guard tv.state != .loading else { return }
-      // View 是值类型，不能 weak 捕获；@State 的 wrappedValue setter 是非变更的，可直接写回。
       let work = DispatchWorkItem {
         let fresh = Array(newItems.compactMap { item -> String? in
           let pic = item.pic.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,216 +148,453 @@ struct TVHomeView: View {
       .environmentObject(router)
     }
     .sheet(isPresented: $showSearch) { SearchView() }
+    .sheet(isPresented: $showHistory) { historySheet }
+    .sheet(isPresented: $showLines) {
+      if let channel = playingChannel { liveLineSheet(channel) }
+    }
+    .fullScreenCover(item: $playURL) { item in
+      SystemPlayer(
+        url: item.url,
+        title: item.title.isEmpty ? item.url.lastPathComponent : item.title,
+        onClose: { playURL = nil },
+        autoLandscape: true,
+        enablePiP: Store.shared.bool("player.pip", default: true),
+        onFailure: { PlaybackFailureStore.shared.record(url: item.url.absoluteString) },
+        onPlaying: { PlaybackFailureStore.shared.clear(url: item.url.absoluteString) }
+      )
+      .ignoresSafeArea()
+    }
+    .alert("无法播放", isPresented: $showPlayError) {
+      Button("知道了", role: .cancel) {}
+    } message: { Text(playErrorText) }
   }
 
-  // MARK: - 全屏 Hero（y=0，×0.76 屏高，底部渐隐）
-  private var heroStage: some View {
-    Group {
-      let slides = heroItems
-      if slides.isEmpty {
-        heroPlaceholder
-      } else {
-        TabView(selection: $heroIndex) {
-          ForEach(slides.indices, id: \.self) { index in
-            NavigationLink(destination: DetailView(item: slides[index])) {
-              heroSlide(slides[index])
+  // MARK: - 搜索框（页面第一优先级）
+  private var searchBar: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(theme.tertiaryText)
+      TextField("搜索片名，从你的片源里找", text: $searchText)
+        .font(AppFont.callout())
+        .foregroundStyle(theme.primaryText)
+        .submitLabel(.search)
+        .onSubmit { runSearch() }
+      if !searchText.isEmpty {
+        Button {
+          searchText = ""
+          hasSearched = false
+          searchResults = []
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 16))
+            .foregroundStyle(theme.tertiaryText)
+        }
+        .buttonStyle(.plain)
+      }
+      Button { runSearch() } label: {
+        Text(searching ? "搜索中" : "搜索")
+          .font(AppFont.callout(.semibold))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 14).frame(height: 32)
+          .background(Capsule().fill(theme.accentFill))
+      }
+      .buttonStyle(.plain)
+      .disabled(searching || searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    .padding(.horizontal, 12)
+    .frame(height: 44)
+    .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous)
+        .stroke(theme.hairline, lineWidth: 0.5)
+    )
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, max(56, ScreenMetrics.topSafeInset + 48))
+  }
+
+  private func runSearch() {
+    let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return }
+    searchGeneration += 1
+    let generation = searchGeneration
+    hasSearched = true
+    searching = true
+    searchResults = []
+    tv.search(keyword: q) { items in
+      DispatchQueue.main.async {
+        guard generation == self.searchGeneration else { return }
+        self.searching = false
+        self.searchResults = items
+      }
+    }
+  }
+
+  // MARK: - 三分类切换（电影 / 电视剧 / 直播，同级）
+  private var tabSwitcher: some View {
+    HStack(spacing: 0) {
+      ForEach([Tab.movie, .tvShow, .live], id: \.rawValue) { item in
+        Button {
+          guard item.rawValue != tab else { return }
+          tab = item.rawValue
+        } label: {
+          Text(item == .movie ? "电影" : item == .tvShow ? "电视剧" : "直播")
+            .font(AppFont.callout(.semibold))
+            .foregroundStyle(item.rawValue == tab ? theme.primaryText : theme.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(item.rawValue == tab ? theme.accentFill.opacity(0.16) : Color.clear)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(item.rawValue == tab ? .isSelected : [])
+      }
+    }
+    .background(theme.secondaryFill, in: Capsule())
+    .overlay(Capsule().stroke(theme.hairline, lineWidth: 0.5))
+    .frame(maxWidth: 320)
+    .padding(.top, 18)
+    .frame(maxWidth: .infinity, alignment: .center)
+  }
+
+  // MARK: - 电影 / 电视剧：豆瓣动态标签 + 超清海报网格
+  private var discoverySection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(discovery.tags, id: \.self) { tag in
+            Button { discovery.selectTag(tag) } label: {
+              Text(tag)
+                .font(AppFont.callout(.medium))
+                .foregroundStyle(tag == discovery.selectedTag ? .white : theme.secondaryText)
+                .padding(.horizontal, 14).frame(height: 32)
+                .background(Capsule().fill(tag == discovery.selectedTag ? theme.accentFill : theme.secondaryFill))
             }
             .buttonStyle(.plain)
-            .tag(index)
+          }
+        }
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+      }
+      .padding(.top, 14)
+
+      sectionTitle(discovery.selectedTag, count: discovery.titles.count)
+      if discovery.titles.isEmpty && discovery.loading {
+        HStack(spacing: 8) {
+          ProgressView().tint(theme.accent)
+          Text("正在整理片单…").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 40)
+      } else if discovery.titles.isEmpty {
+        VStack(spacing: 12) {
+          Text("暂时没有片单，检查网络后重新进入影院即可重试")
+            .font(AppFont.callout()).foregroundStyle(theme.tertiaryText)
+            .multilineTextAlignment(.center)
+          Button { discovery.loadIfNeeded() } label: {
+            Text("重新加载").font(AppFont.callout(.semibold)).foregroundStyle(theme.accentFill)
+          }.buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 40)
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+          spacing: 16
+        ) {
+          ForEach(discovery.titles) { title in
+            Button { openDiscoveryTitle(title) } label: {
+              VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                  CoverImage(urlString: title.cover, cornerRadius: DesignToken.Radius.standard, maxPixel: 1600)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                    .frame(maxWidth: .infinity).clipped()
+                    .cornerRadius(DesignToken.Radius.standard)
+                  if !title.rating.isEmpty {
+                    Text(title.rating)
+                      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                      .padding(.horizontal, 6).padding(.vertical, 2)
+                      .background(Color.black.opacity(0.6), in: Capsule()).padding(6)
+                  }
+                }
+                Text(title.name).font(AppFont.callout(.medium))
+                  .foregroundStyle(theme.primaryText).lineLimit(1)
+              }
+            }
+            .buttonStyle(PressableCard())
+            .onAppear { discovery.loadMoreIfNeeded(current: title) }
+          }
+        }
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+        if discovery.loading {
+          ProgressView().tint(theme.accent).frame(maxWidth: .infinity).padding(.vertical, 12)
+        }
+      }
+    }
+    .padding(.top, 4)
+  }
+
+  /// 方案 C：豆瓣片名先在片库按名匹配，匹配到直接进详情；未匹配带片名跳搜索框。
+  private func openDiscoveryTitle(_ title: DiscoveryTitle) {
+    if let matched = TVRepository.shared.items.first(where: {
+      Self.normalized($0.name) == Self.normalized(title.name)
+    }) {
+      router.detailRequest = XiaoDouDetailRequest(item: matched, episode: nil)
+    } else {
+      searchText = title.name
+      runSearch()
+    }
+  }
+
+  private static func normalized(_ s: String) -> String {
+    s.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+  }
+
+  // MARK: - 直播：LiveGroup 分组 + 频道列表（每频道带收藏）
+  private var liveSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if tv.liveGroups.isEmpty {
+        Text("导入 m3u / txt 直播源后，这里会按分组显示频道")
+          .font(AppFont.callout()).foregroundStyle(theme.tertiaryText)
+          .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 40)
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(tv.liveGroups, id: \.id) { group in
+              let isSelected = (selectedLiveGroup.isEmpty ? tv.liveGroups.first?.id : selectedLiveGroup) == group.id
+              Button { selectedLiveGroup = group.id } label: {
+                Text(group.name)
+                  .font(AppFont.callout(.medium))
+                  .foregroundStyle(isSelected ? .white : theme.secondaryText)
+                  .padding(.horizontal, 14).frame(height: 32)
+                  .background(Capsule().fill(isSelected ? theme.accentFill : theme.secondaryFill))
+              }
+              .buttonStyle(.plain)
+            }
+          }
+          .padding(.horizontal, DesignToken.Layout.contentInset)
+        }
+
+        let channels = currentLiveGroup?.channels ?? []
+        sectionTitle(currentLiveGroup?.name ?? "直播频道", count: channels.count)
+        LazyVStack(spacing: 8) {
+          ForEach(channels, id: \.id) { channel in
+            HStack(spacing: 10) {
+              Button { open(channel) } label: {
+                HStack(spacing: 8) {
+                  Image(systemName: "play.circle.fill")
+                    .font(.system(size: 16)).foregroundStyle(theme.accentFill)
+                  Text(channel.name).font(AppFont.callout(.medium))
+                    .foregroundStyle(theme.primaryText).lineLimit(1)
+                  Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12).frame(height: 44)
+              }
+              .buttonStyle(.plain)
+              Button { toggleFavorite(channel) } label: {
+                Image(systemName: favoriteChannelIDs.contains(channel.id) ? "star.fill" : "star")
+                  .font(.system(size: 16))
+                  .foregroundStyle(favoriteChannelIDs.contains(channel.id) ? .yellow : theme.tertiaryText)
+                  .frame(width: 44, height: 44).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(favoriteChannelIDs.contains(channel.id) ? "取消收藏频道" : "收藏频道")
+            }
+            .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.standard, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DesignToken.Radius.standard, style: .continuous)
+              .stroke(theme.hairline, lineWidth: 0.5))
+          }
+        }
+        .padding(.horizontal, DesignToken.Layout.contentInset)
+      }
+    }
+    .padding(.top, 14)
+  }
+
+  private var currentLiveGroup: LiveGroup? {
+    guard let first = tv.liveGroups.first else { return nil }
+    if selectedLiveGroup.isEmpty { return first }
+    return tv.liveGroups.first { $0.id == selectedLiveGroup } ?? first
+  }
+
+  private func open(_ channel: LiveChannel) {
+    playingChannel = channel
+    if channel.urls.count == 1 {
+      play(url: channel.urls[0], title: channel.name)
+    } else {
+      showLines = true
+    }
+  }
+
+  private func toggleFavorite(_ channel: LiveChannel) {
+    let wasFavorite = favoriteChannelIDs.contains(channel.id)
+    if wasFavorite { favoriteChannelIDs.remove(channel.id) }
+    else { favoriteChannelIDs.insert(channel.id) }
+    Store.shared.setString(favoriteChannelIDs.joined(separator: "|"), favChannelsKey)
+    if !wasFavorite && !channel.sourceURL.isEmpty {
+      var sources = Set(Store.shared.string(favSourcesKey)?.split(separator: "|").map(String.init) ?? [])
+      sources.insert(channel.sourceURL)
+      Store.shared.setString(sources.joined(separator: "|"), favSourcesKey)
+    }
+    router.notify(wasFavorite ? "已取消收藏频道" : "已收藏频道与源")
+  }
+
+  private func liveLineSheet(_ channel: LiveChannel) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(channel.name).font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+        .padding(.horizontal, DesignToken.Layout.contentInset).padding(.top, 16).padding(.bottom, 12)
+      List {
+        ForEach(0..<channel.urls.count, id: \.self) { idx in
+          Button {
+            showLines = false
+            play(url: channel.urls[idx], title: channel.name)
+          } label: {
+            HStack {
+              Text("线路 \(idx + 1)").foregroundStyle(theme.primaryText)
+              Spacer()
+              Image(systemName: "play.circle.fill").foregroundStyle(theme.accentFill)
+            }
+          }
+        }
+      }
+      .listStyle(.plain)
+    }
+    .background(theme.canvas)
+  }
+
+  private func play(url: String, title: String) {
+    guard let u = URL(string: url) else { return }
+    guard PlaybackSupport.supports(url) else {
+      playErrorText = PlaybackSupport.reason(url)
+      showPlayError = true
+      return
+    }
+    playURL = PlayableURL(url: u, title: title)
+  }
+
+  // MARK: - 新作品轮播（豆瓣 sort=time 真实新片，方案 C）
+  private var heroStage: some View {
+    Group {
+      let slides = discovery.newReleases[tab == Tab.tvShow.rawValue ? .tv : .movie] ?? []
+      if slides.isEmpty { heroPlaceholder } else {
+        TabView(selection: $heroIndex) {
+          ForEach(Array(slides.prefix(5).enumerated()), id: \.offset) { index, entry in
+            Button { openHeroTitle(entry) } label: { heroSlide(entry) }
+              .buttonStyle(.plain).tag(index)
           }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .frame(height: heroHeight)
-        .overlay(alignment: .bottom) { heroDots(slides.count) }
+        .overlay(alignment: .bottom) { heroDots(min(5, slides.count)) }
       }
     }
     .frame(height: heroHeight)
   }
 
-  /// 轮播只展示新作品：源列表按更新时间返回，取有封面的前 5 条。
-  private var heroItems: [VodItem] {
-    Array(featured.prefix(5))
-  }
-
-  /// 新作品候选池非空才更新粘性快照；池空但已导入源时保留旧 featured。
-  /// 下方「热播作品」会主动避开这 5 条，避免同一部片在上下重复出现。
-  /// 只有「无源且完全无数据」才显示空占位（文案也只在该态出现）。
-  private func updateFeatured(_ allItems: [VodItem]) {
-    let pool = allItems.filter {
-      !$0.pic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  private func openHeroTitle(_ entry: DiscoveryTitle) {
+    if let matched = TVRepository.shared.items.first(where: {
+      Self.normalized($0.name) == Self.normalized(entry.name)
+    }) {
+      router.detailRequest = XiaoDouDetailRequest(item: matched, episode: nil)
+    } else {
+      searchText = entry.name
+      runSearch()
     }
-    if !pool.isEmpty {
-      featured = Array(pool.prefix(5))
-    } else if tv.savedSources().isEmpty && allItems.isEmpty {
-      featured = []
-    }
-  }
-
-  private var showHeroPlaceholder: Bool {
-    featured.isEmpty && tv.savedSources().isEmpty && tv.items.isEmpty
   }
 
   private var heroHeight: CGFloat {
-    // 用屏幕长边：横屏播放器退出后 bounds 的宽高会互换，按 height 算会让 hero 突然变矮。
     let b = UIScreen.main.bounds
     let h = max(b.width, b.height)
-    let target = floor(h * 0.76)
-    return h >= 820 ? min(max(target, 630), 710) : target
+    let target = floor(h * 0.62)
+    return h >= 820 ? min(max(target, 520), 620) : target
   }
 
   @ViewBuilder
-  private func heroSlide(_ item: VodItem) -> some View {
+  private func heroSlide(_ entry: DiscoveryTitle) -> some View {
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: item.pic, cornerRadius: 0, maxPixel: 1200, priority: .hero)
-        .frame(width: UIScreen.main.bounds.width, height: heroHeight)
-        .clipped()
-
-      // 顶部压暗，保证浮动胶囊文字可读
-      LinearGradient(
-        colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)],
-        startPoint: .top, endPoint: .center
-      )
-      .frame(height: heroHeight * 0.4)
-      .frame(maxHeight: .infinity, alignment: .top)
-      .allowsHitTesting(false)
-
-      // 底部 smoothstep 渐隐：海报 → 内容底色，零分割线
-      LinearGradient(
-        stops: [
+      CoverImage(urlString: entry.cover, cornerRadius: 0, maxPixel: 2160, priority: .hero)
+        .frame(width: UIScreen.main.bounds.width, height: heroHeight).clipped()
+      LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)],
+        startPoint: .top, endPoint: .center)
+        .frame(height: heroHeight * 0.4).frame(maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+      LinearGradient(stops: [
           .init(color: theme.canvas.opacity(0), location: 0.0),
           .init(color: theme.canvas.opacity(0.35), location: 0.45),
           .init(color: theme.canvas.opacity(0.92), location: 0.82),
           .init(color: theme.canvas, location: 1.0),
-        ],
-        startPoint: .top, endPoint: .bottom
-      )
-      .frame(height: 280)
-      .frame(maxHeight: .infinity, alignment: .bottom)
-      .allowsHitTesting(false)
-
-      VStack(alignment: .leading, spacing: 10) {
-        if !item.remarks.isEmpty {
-          Text(item.remarks)
-            .font(AppFont.micro())
-            .foregroundStyle(.white.opacity(0.82))
+        ], startPoint: .top, endPoint: .bottom)
+        .frame(height: 240).frame(maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+      VStack(alignment: .leading, spacing: 8) {
+        Text("新作品").font(AppFont.micro()).foregroundStyle(.white.opacity(0.82))
+        Text(entry.name).font(AppFont.hero(.bold)).foregroundStyle(.white).lineLimit(2)
+        if !entry.rating.isEmpty {
+          Text("豆瓣 \(entry.rating)").font(AppFont.callout()).foregroundStyle(.white.opacity(0.75))
         }
-        Text(item.name)
-          .font(.system(size: 30, weight: .bold, design: .rounded))
-          .foregroundStyle(.white)
-          .lineLimit(2)
-        HStack(spacing: 12) {
-          if !item.year.isEmpty {
-            Label(item.year, systemImage: "calendar").font(AppFont.micro())
-          }
-          if !item.area.isEmpty {
-            Label(item.area, systemImage: "globe").font(AppFont.micro())
-          }
-          if !item.category.isEmpty {
-            Label(item.category, systemImage: "film").font(AppFont.micro())
-          }
-        }
-        .foregroundStyle(.white.opacity(0.75))
-
         HStack(spacing: 8) {
           Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
-          Text("查看详情").font(AppFont.callout(.semibold))
+          Text("查看 / 播放").font(AppFont.callout(.semibold))
         }
-        .foregroundStyle(.black)
-        .padding(.horizontal, 20).frame(height: 42)
-        .background(Capsule().fill(.white))
-        .padding(.top, 4)
+        .foregroundStyle(.black).padding(.horizontal, 20).frame(height: 42)
+        .background(Capsule().fill(.white)).padding(.top, 4)
       }
-      .padding(.horizontal, DesignToken.Layout.contentInset)
-      .padding(.bottom, 34)
+      .padding(.horizontal, DesignToken.Layout.contentInset).padding(.bottom, 30)
     }
-    .frame(width: UIScreen.main.bounds.width, height: heroHeight)
-    .clipped()
+    .frame(width: UIScreen.main.bounds.width, height: heroHeight).clipped()
   }
 
   private func heroDots(_ count: Int) -> some View {
     HStack(spacing: 6) {
       ForEach(0..<count, id: \.self) { i in
-        Capsule()
-          .fill(i == heroIndex ? Color.white : Color.white.opacity(0.4))
+        Capsule().fill(i == heroIndex ? Color.white : Color.white.opacity(0.4))
           .frame(width: i == heroIndex ? 18 : 6, height: 5)
           .animation(.easeInOut(duration: 0.25), value: heroIndex)
       }
     }
-    .padding(.bottom, 20)
+    .padding(.bottom, 18)
   }
 
   private var heroPlaceholder: some View {
     ZStack {
-      LinearGradient(
-        colors: theme.aurora.map { $0.opacity(0.5) },
-        startPoint: .topLeading, endPoint: .bottomTrailing
-      )
+      LinearGradient(colors: theme.aurora.map { $0.opacity(0.5) },
+        startPoint: .topLeading, endPoint: .bottomTrailing)
       VStack(spacing: 14) {
-        Image(systemName: "film.stack")
-          .font(.system(size: 44, weight: .light))
+        Image(systemName: "film.stack").font(.system(size: 44, weight: .light))
           .foregroundStyle(.white.opacity(0.9))
-        Text("影院")
-          .font(.system(size: 30, weight: .bold, design: .rounded))
-          .foregroundStyle(.white)
-        Text(showHeroPlaceholder ? "导入片源后，这里会显示为你精选的影片" : "正在准备精选内容…")
-          .font(AppFont.callout())
-          .foregroundStyle(.white.opacity(0.72))
-        // 空态只保留一个 CTA：下方 stateView 已有「重试/去订阅源」入口，不再重复放按钮。
+        Text("影院").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(.white)
+        Text(discovery.loading ? "正在准备新作品…" : "检查网络后重新进入影院即可加载新作品")
+          .font(AppFont.callout()).foregroundStyle(.white.opacity(0.72))
+          .multilineTextAlignment(.center)
       }
-      .multilineTextAlignment(.center)
-      .padding(.horizontal, 32)
-      .padding(.bottom, 40)
+      .padding(.horizontal, 32).padding(.bottom, 40)
     }
     .frame(height: heroHeight)
   }
 
-  // MARK: - 浮动玻璃胶囊 Header（对齐 MarcoMovie Floating Header Glass Pill）
+  // MARK: - 浮动玻璃胶囊 Header（返回 / 最近播放 / 源）
   private var floatingHeader: some View {
     HStack(spacing: 10) {
-      // 返回 TaoWork 首页：全屏板块必须有一个明确、常驻的出口。
       Button { router.openTV = false } label: {
-        Image(systemName: "chevron.left")
-          .font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(.white)
-          .frame(width: 38, height: 38)
+        Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(.white).frame(width: 38, height: 38)
           .background(.ultraThinMaterial, in: Capsule())
           .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("返回首页")
-      .accessibilityIdentifier("tv.home")
-      .onAppear {
-        DebugRegistry.shared.register("tv.home") { router.openTV = false }
-      }
-
-      Button { showSearch = true } label: {
-        HStack(spacing: 6) {
-          Image(systemName: "magnifyingglass")
-            .font(.system(size: 15, weight: .semibold))
-          Text("搜索影片").font(AppFont.callout(.medium))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14).frame(height: 38)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-      }
-      .buttonStyle(.plain)
+      .buttonStyle(.plain).accessibilityLabel("返回首页")
 
       Spacer(minLength: 4)
 
-      // 片源胶囊：Button + maxWidth + 截断，长源名不撑破顶部条。
+      Button { showHistory = true } label: {
+        Image(systemName: "clock.arrow.circlepath").font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(.white).frame(width: 38, height: 38)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+      }
+      .buttonStyle(.plain).accessibilityLabel("最近播放")
+
       Button { showSources = true } label: {
         HStack(spacing: 6) {
-          Image(systemName: "server.rack")
-            .font(.system(size: 14, weight: .semibold))
+          Image(systemName: "server.rack").font(.system(size: 14, weight: .semibold))
           Text(tv.activeSourceInput.isEmpty ? "全部源(\(tv.sites.count))" : tv.activeSourceDisplayName)
-            .font(AppFont.callout(.semibold))
-            .lineLimit(1)
-            .truncationMode(.tail)
+            .font(AppFont.callout(.semibold)).lineLimit(1).truncationMode(.tail)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14).frame(height: 38)
-        .frame(maxWidth: 190)
+        .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 38).frame(maxWidth: 190)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
       }
@@ -374,311 +604,82 @@ struct TVHomeView: View {
     .padding(.top, max(10, ScreenMetrics.topSafeInset))
   }
 
-  // MARK: - 分类 chip 横滑
-  private func categoryBar(_ proxy: ScrollViewProxy) -> some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(["全部"] + entries, id: \.self) { chip in
-          Button {
-            withAnimation(.easeInOut(duration: 0.2)) { selectedChip = chip }
-            // 点分类后滚到对应 shelf（qoder 反馈）；"全部"回顶部。
-            if chip == "全部" {
-              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
-            } else {
-              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("shelf-\(chip)", anchor: .top) }
-            }
-          } label: {
-            Text(chip)
-              .font(AppFont.callout(.semibold))
-              .foregroundStyle(selectedChip == chip ? theme.primaryText : theme.secondaryText)
-              .padding(.horizontal, 16).frame(height: 34)
-              .background(
-                Capsule().fill(selectedChip == chip ? theme.accent.opacity(0.16) : theme.secondaryFill)
-              )
-              .overlay(
-                Capsule().stroke(selectedChip == chip ? theme.accent.opacity(0.5) : Color.clear, lineWidth: 0.5)
-              )
-          }
-          .buttonStyle(.plain)
-        }
+  // MARK: - 最近播放（右上角时钟弹出）
+  private var historySheet: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Text("最近播放").font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+        Spacer()
+        Button("完成") { showHistory = false }.font(AppFont.callout()).foregroundStyle(theme.accentFill)
       }
-      .padding(.horizontal, DesignToken.Layout.contentInset)
-    }
-    .padding(.top, 12)
-    .padding(.bottom, 4)
-  }
-
-  // MARK: - 真实热播榜（Netflix Trending Now：豆瓣真实热门榜 → 本地片库匹配）
-  private var hotTrendingShelf: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      sectionTitle("最近热播", count: hot.titles.count)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .top, spacing: 12) {
-          ForEach(Array(hot.titles.prefix(20)), id: \.id) { entry in
-            let matched = tv.items.first { $0.id == entry.localID }
-            NavigationLink(destination: DetailView(item: matched ?? VodItem(
-              id: entry.localID, name: entry.name, pic: entry.cover,
-              remarks: entry.rating, category: "", year: "", area: "", tag: ""
-            ))) {
-              VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .bottomLeading) {
-                  // 优先用本地片源真实封面（超清），无封面时用豆瓣榜的高清封面兜底。
-                  CoverImage(
-                    urlString: (matched?.pic.isEmpty == false) ? matched!.pic : entry.cover,
-                    cornerRadius: DesignToken.Radius.standard, maxPixel: 1200, priority: .visible
-                  )
-                  .frame(width: 116, height: 174)
-                  .clipped()
-                  .cornerRadius(DesignToken.Radius.standard)
-                  // Netflix Top 10 角标风格：名次徽标。
-                  Text("\(entry.rank + 1)")
-                    .font(.system(size: 15, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .shadow(radius: 2)
-                    .padding(.leading, 6).padding(.bottom, 2)
+      .padding(.horizontal, DesignToken.Layout.contentInset).padding(.vertical, 14)
+      if history.entries.isEmpty {
+        Text("还没有观看记录").font(AppFont.callout()).foregroundStyle(theme.tertiaryText)
+          .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 60)
+      } else {
+        List {
+          ForEach(history.entries.prefix(60), id: \.id) { entry in
+            Button {
+              showHistory = false
+              router.detailRequest = XiaoDouDetailRequest(item: entry.toVodItem(), episode: nil)
+            } label: {
+              HStack(spacing: 12) {
+                CoverImage(urlString: entry.pic, cornerRadius: DesignToken.Radius.small, maxPixel: 620)
+                  .frame(width: 48, height: 68).clipped()
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(entry.name).font(AppFont.callout(.medium)).foregroundStyle(theme.primaryText).lineLimit(1)
+                  Text([entry.year, entry.category].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(AppFont.micro()).foregroundStyle(theme.tertiaryText).lineLimit(1)
                 }
-                Text(entry.name)
-                  .font(AppFont.callout(.medium))
-                  .foregroundStyle(theme.primaryText)
-                  .lineLimit(1)
-                if !entry.rating.isEmpty {
-                  Text("豆瓣 \(entry.rating)")
-                    .font(AppFont.micro())
-                    .foregroundStyle(theme.tertiaryText)
-                }
+                Spacer(minLength: 0)
               }
-              .frame(width: 116, alignment: .leading)
-            }
-            .buttonStyle(PressableCard())
-          }
-        }
-        .padding(.horizontal, DesignToken.Layout.contentInset)
-      }
-    }
-    .padding(.top, 18)
-  }
-
-  // MARK: - 继续观看（MarcoMovie Continue Watching 横卡）
-  private var continueShelf: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      sectionTitle("继续观看")
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 12) {
-          ForEach(history.entries.prefix(12), id: \.id) { entry in
-            NavigationLink(destination: DetailView(item: entry.toVodItem())) {
-              VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .bottomLeading) {
-                  CoverImage(urlString: entry.pic, cornerRadius: 10)
-                    .frame(width: 190, height: 108)
-                  // 进度条
-                  Rectangle()
-                    .fill(theme.accent)
-                    .frame(width: 190 * progress(for: entry.id), height: 3)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Text(entry.name)
-                  .font(AppFont.callout(.medium))
-                  .foregroundStyle(theme.primaryText)
-                  .lineLimit(1)
-              }
-              .frame(width: 190, alignment: .leading)
             }
             .buttonStyle(.plain)
           }
         }
-        .padding(.horizontal, DesignToken.Layout.contentInset)
+        .listStyle(.plain)
       }
     }
-    .padding(.top, 14)
+    .background(theme.canvas)
   }
 
-  private func progress(for id: String) -> CGFloat {
-    // 优先读最近观看集；读不到回退旧 key，避免老用户进度归零（C4）。
-    var p = 0.0, d = 0.0
-    let ep = Store.shared.string("playback.\(id).lastEpisode") ?? ""
-    if !ep.isEmpty {
-      p = Store.shared.double("playback.\(id).\(ep).position") ?? 0
-      d = Store.shared.double("playback.\(id).\(ep).duration") ?? 0
-    }
-    if d <= 0 {
-      p = Store.shared.double("playback.\(id).position") ?? 0
-      d = Store.shared.double("playback.\(id).duration") ?? 0
-    }
-    guard d > 0 else { return 0 }
-    return CGFloat(min(max(p / d, 0), 1))
-  }
-
-  // MARK: - 海报墙 shelf（按 chip 过滤，2:3 固定比例）
-  private func posterShelf(_ entry: String) -> some View {
-    let pool = chipItems(for: entry)
-    let isActiveEmpty = selectedChip == entry && pool.isEmpty
-    return Group {
-      if !pool.isEmpty {
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle(entry, count: pool.count)
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-              ForEach(pool.prefix(24), id: \.id) { item in
-                NavigationLink(destination: DetailView(item: item)) {
-                  posterCard(item)
-                }
-                .buttonStyle(PressableCard())
-              }
-            }
-            .padding(.horizontal, DesignToken.Layout.contentInset)
-          }
-        }
-        .padding(.top, 18)
-        .id("shelf-\(entry)")
-      } else if isActiveEmpty {
-        // F5：选中的分类为空时，按需加载 / 显示空态 + 重试，不再整页空白。
-        categoryPlaceholder(entry)
-          .id("shelf-\(entry)")
-      }
-    }
-    .onAppear {
-      if isActiveEmpty, !loadingCategories.contains(entry), !failedCategories.contains(entry) {
-        loadingCategories.insert(entry)
-        loadCategory(entry)
-      }
-    }
-  }
-
-  private func loadCategory(_ name: String) {
-    let id = tv.categoryID(for: name)
-    guard !id.isEmpty else { return }
-    tv.loadCategoryIfNeeded(categoryID: id, categoryName: name) { ok in
-      DispatchQueue.main.async {
-        loadingCategories.remove(name)
-        if !ok { failedCategories.insert(name) } else { failedCategories.remove(name) }
-      }
-    }
-  }
-
-  private func categoryPlaceholder(_ name: String) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      sectionTitle(name, count: 0)
-      if loadingCategories.contains(name) {
+  // MARK: - 搜索结果
+  private var searchResultsSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      sectionTitle("搜索结果", count: searchResults.count)
+      if searching {
         HStack(spacing: 8) {
-          ProgressView().tint(theme.brandTint)
-          Text("正在加载分类…").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
+          ProgressView().tint(theme.accent)
+          Text("正在从你的片源里查找…").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 40)
+      } else if searchResults.isEmpty {
+        Text("没有找到可用片源，换个关键词试试。内容来自你导入的片源，App 不内置资源。")
+          .font(AppFont.callout()).foregroundStyle(theme.tertiaryText)
+          .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 40)
       } else {
-        HStack(spacing: 8) {
-          Text("该分类暂无内容").font(.system(size: 13)).foregroundStyle(theme.secondaryText)
-          Button {
-            failedCategories.remove(name)
-            loadingCategories.insert(name)
-            loadCategory(name)
-          } label: {
-            Text("重试").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
+        LazyVStack(spacing: 0) {
+          ForEach(searchResults.prefix(80)) { item in
+            NavigationLink(destination: DetailView(item: item)) {
+              HStack(spacing: 12) {
+                CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.small, maxPixel: 620)
+                  .frame(width: 48, height: 68).clipped()
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(item.name).font(AppFont.callout(.medium)).foregroundStyle(theme.primaryText).lineLimit(1)
+                  Text([item.year, item.category, item.remarks].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(AppFont.micro()).foregroundStyle(theme.tertiaryText).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 13)).foregroundStyle(theme.tertiaryText)
+              }
+              .padding(.horizontal, DesignToken.Layout.contentInset).padding(.vertical, 10)
+            }
+            .buttonStyle(.plain)
           }
-          .buttonStyle(.plain)
         }
-        .padding(.vertical, 20)
       }
     }
-    .padding(.horizontal, DesignToken.Layout.contentInset)
     .padding(.top, 18)
-  }
-
-  private func chipItems(for entry: String) -> [VodItem] {
-    // 每个分类只展示有封面的作品（真实热播榜单独成行，见 hotTrendingShelf）。
-    if selectedChip != "全部" && selectedChip != entry { return [] }
-    return tv.items(inCategory: entry).filter {
-      !$0.pic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-  }
-
-  @ViewBuilder
-  private func posterCard(_ item: VodItem) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      ZStack(alignment: .topTrailing) {
-        CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.standard, maxPixel: 1200)
-          .frame(width: 116, height: 174)
-          .clipped()
-          .cornerRadius(DesignToken.Radius.standard)
-        if !item.remarks.isEmpty {
-          Text(item.remarks)
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(Color.black.opacity(0.6), in: Capsule())
-            .padding(5)
-            .lineLimit(1)
-        }
-      }
-      Text(item.name)
-        .font(AppFont.callout(.medium))
-        .foregroundStyle(theme.primaryText)
-        .lineLimit(1)
-      if !item.year.isEmpty {
-        Text(item.year)
-          .font(.system(size: 10))
-          .foregroundStyle(theme.tertiaryText)
-      }
-    }
-    .frame(width: 116, alignment: .leading)
-  }
-
-  // MARK: - 直播入口
-  private var liveEntry: some View {
-    NavigationLink(destination: LiveView()) {
-      HStack(spacing: 14) {
-        Image(systemName: "bolt.fill")
-          .font(.system(size: 22, weight: .semibold))
-          .foregroundStyle(.white)
-          .frame(width: 46, height: 46)
-          .background(Capsule().fill(Color(red: 0.62, green: 0.62, blue: 0.65)))
-        VStack(alignment: .leading, spacing: 3) {
-          Text("直播频道").font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
-          Text("导入 m3u / txt 直播源后即可观看").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
-        }
-        Spacer()
-        Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(theme.tertiaryText)
-      }
-      .padding(14)
-      .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.panel, style: .continuous))
-      .padding(.horizontal, DesignToken.Layout.contentInset)
-    }
-    .buttonStyle(PressableCard())
-    .padding(.top, 20)
-  }
-
-  // MARK: - 状态视图
-  @ViewBuilder
-  private var stateView: some View {
-    switch tv.state {
-    case .loading:
-      HStack(spacing: 10) {
-        ProgressView().tint(theme.secondaryText)
-        Text("正在加载片源…").font(AppFont.callout()).foregroundStyle(theme.secondaryText)
-      }
-      .frame(maxWidth: .infinity, alignment: .center)
-      .padding(.top, 40)
-    case .failed(let msg):
-      VStack(spacing: 12) {
-        Image(systemName: "wifi.exclamationmark").font(.system(size: 30))
-          .foregroundStyle(theme.tertiaryText)
-        Text(msg).font(AppFont.callout()).foregroundStyle(theme.secondaryText)
-          .multilineTextAlignment(.center)
-        Button { tv.requestReloadAll(immediate: true) } label: {
-          Text("重试").font(AppFont.callout(.semibold)).foregroundStyle(.white)
-            .padding(.horizontal, 20).frame(height: 36)
-            .background(Capsule().fill(theme.accent))
-        }
-        .buttonStyle(.plain)
-      }
-      .frame(maxWidth: .infinity).padding(.top, 40)
-    case .idle:
-      EmptyView()
-    case .loaded:
-      EmptyView()
-    }
   }
 
   private func sectionTitle(_ title: String, count: Int? = nil) -> some View {
@@ -691,10 +692,8 @@ struct TVHomeView: View {
   }
 
   private var footerNote: some View {
-    Text("内容来自你导入的片源 · 上滑查看更多")
-      .font(AppFont.micro())
-      .foregroundStyle(theme.tertiaryText)
-      .frame(maxWidth: .infinity, alignment: .center)
-      .padding(.top, 28)
+    Text("发现来自豆瓣真实片单 · 播放来自你导入的片源")
+      .font(AppFont.micro()).foregroundStyle(theme.tertiaryText)
+      .frame(maxWidth: .infinity, alignment: .center).padding(.top, 28)
   }
 }
