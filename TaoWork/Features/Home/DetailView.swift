@@ -141,10 +141,10 @@ struct DetailView: View {
             enablePiP: Store.shared.bool("player.pip", default: true),
             controller: systemController,
             onProgress: { position, duration in recordProgress(position, duration) },
-            showsNativeControls: true,
-            sourceID: target.id.uuidString,
             onFailure: { PlaybackFailureStore.shared.record(url: target.url.absoluteString) },
-            onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) }
+            onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) },
+            showsNativeControls: true,
+            sourceID: target.id.uuidString
           )
           // 系统播放器原生控件不一定给出可靠的关闭入口（全屏 cover 下尤其）。
           // 补两个明确的悬浮操作：关闭返回详情、切回内置影院。

@@ -53,7 +53,9 @@ final class DoubanDiscoveryService: ObservableObject {
         url, cacheKey: "douban|new|\(type.rawValue)", ttl: 6 * 3600,
         priority: .background, timeout: 8, retries: 0
       ) { [weak self] data in
-        guard let self, let list = Self.parse(data), !list.isEmpty else { return }
+        guard let self else { return }
+        let list = Self.parse(data)
+        guard !list.isEmpty else { return }
         let superClear = list.map { item -> DiscoveryTitle in
           DiscoveryTitle(id: item.id, name: item.name, rating: item.rating,
                          cover: Self.upscaleCover(item.cover))
