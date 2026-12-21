@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 首页 shelf 用到的卡片组件。尺寸全部来自 DesignToken，
 /// 对齐 Kumone `Theme.swift`（card 160 / coverShelf 206 / artistShelf 160）。
-/// 美化：continuous 大圆角 + 顶部高光 + 底部柔和投影，贴近原生卡片质感。
+/// 视觉：continuous 圆角 + 发丝线 + 克制的柔和投影，贴近原生卡片质感。
 
 // MARK: - 入口卡（报数 / 班次工时）
 
@@ -15,76 +15,54 @@ struct EntryCard: View {
   let kind: Kind
   let isDark: Bool
 
-  private var gradient: [Color] {
-    kind == .report ? themeReport : themeShift
-  }
-  private var themeReport: [Color] {
-    isDark
-      ? [Color(red: 0.95, green: 0.55, blue: 0.28), Color(red: 0.78, green: 0.32, blue: 0.16)]
-      : [Color(red: 1.0, green: 0.72, blue: 0.42), Color(red: 0.94, green: 0.46, blue: 0.22)]
-  }
-  private var themeShift: [Color] {
-    isDark
-      ? [Color(red: 0.28, green: 0.72, blue: 0.52), Color(red: 0.12, green: 0.48, blue: 0.34)]
-      : [Color(red: 0.42, green: 0.84, blue: 0.62), Color(red: 0.16, green: 0.62, blue: 0.42)]
-  }
+  @EnvironmentObject var theme: AppTheme
 
-  private var glyph: String { kind == .report ? "chart.bar.fill" : "clock.fill" }
+  private var glyph: String { kind == .report ? "chart.bar" : "clock" }
+
+  /// 浅色淡蓝底只承载图标，强调色只染图标本身（HIG：染色不染文字）。
+  private var iconFill: Color {
+    isDark ? Color.white.opacity(0.10) : Color(red: 0.933, green: 0.961, blue: 1.0)
+  }
 
   var body: some View {
-    ZStack(alignment: .topLeading) {
-      LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
-
-      // 顶部高光 + 右下角大号水印符号，制造层次，避免「一块纯色」。
-      RadialGradient(
-        colors: [Color.white.opacity(0.28), Color.white.opacity(0)],
-        center: .topLeading, startRadius: 0, endRadius: 150
-      )
-      .blendMode(.screen)
-      Image(systemName: glyph)
-        .font(.system(size: 96, weight: .bold))
-        .foregroundStyle(.white.opacity(0.10))
-        .rotationEffect(.degrees(-12))
-        .offset(x: 92, y: 66)
-        .clipped()
-
-      VStack(alignment: .leading, spacing: 8) {
-        ZStack {
-          Circle()
-            .fill(Color.white.opacity(0.16))
-          Circle()
-            .stroke(Color.white.opacity(0.75), lineWidth: 1.5)
-          Image(systemName: glyph)
-            .font(.system(size: 24, weight: .semibold))
-            .foregroundStyle(.white)
-        }
-        .frame(width: 52, height: 52)
-
-        Spacer(minLength: 0)
-
-        Text(kind.rawValue)
-          .font(AppFont.title(.bold))
-          .foregroundStyle(.white)
-        Text(kind == .report ? "录入 · 预览 · 复制" : "班次 · 休息 · 结算")
-          .font(AppFont.micro(.medium))
-          .foregroundStyle(.white.opacity(0.82))
+    VStack(alignment: .leading, spacing: 8) {
+      ZStack {
+        Circle()
+          .fill(iconFill)
+        Image(systemName: glyph)
+          .font(.system(size: 26, weight: .semibold))
+          .foregroundStyle(theme.accent)
       }
-      .padding(16)
+      .frame(width: 52, height: 52)
+
+      Spacer(minLength: 0)
+
+      Text(kind.rawValue)
+        .font(AppFont.title(.bold))
+        .foregroundStyle(theme.primaryText)
+      Text(kind == .report ? "录入 · 预览 · 复制" : "班次 · 休息 · 结算")
+        .font(AppFont.micro(.medium))
+        .foregroundStyle(theme.tertiaryText)
     }
-    .frame(width: DesignToken.Layout.entryCardWidth, height: DesignToken.Layout.coverShelfHeight)
+    .padding(16)
+    .frame(width: DesignToken.Layout.entryCardWidth, height: DesignToken.Layout.coverShelfHeight, alignment: .topLeading)
+    .background(theme.panel)
+    .overlay(
+      RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous)
+        .stroke(theme.hairline, lineWidth: 0.5)
+    )
     .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous))
-    .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12), radius: 14, x: 0, y: 8)
+    .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.05), radius: 3, x: 0, y: 1)
     .accessibilityLabel(kind.rawValue)
   }
 }
 
-// MARK: - 内容卡片（封面 shelf：TV 分类 / 热播 / Music 占位）
+// MARK: - 内容卡片（封面 shelf：首页 TV 入口 / 壁纸入口）
 
 struct ContentCard: View {
   let title: String
   let subtitle: String
   let symbol: String
-  let tint: Color
   let imageURL: String
   let badge: String?
 
@@ -93,6 +71,14 @@ struct ContentCard: View {
   /// 影视海报统一 2:3 比例，与详情/网格/搜索页一致。
   private var posterHeight: CGFloat {
     DesignToken.Layout.posterHeight(width: DesignToken.Layout.cardSize)
+  }
+
+  /// 无封面时统一中性灰占位；强调色只留给选中态与主操作，不做彩虹 tint。
+  private var neutralPlaceholder: [Color] {
+    theme.isDark
+      ? [Color(white: 0.20), Color(white: 0.13)]
+      : [Color(red: 0.914, green: 0.918, blue: 0.940),
+         Color(red: 0.780, green: 0.792, blue: 0.827)]
   }
 
   var body: some View {
@@ -105,20 +91,16 @@ struct ContentCard: View {
         )
         .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
 
-        // 占位渐变色：无封面时用符号 + 低饱和色块，避免灰方块（反 slop）。
+        // 无封面时统一中性灰占位 + 灰符号；强调色只留给选中态与主操作。
         if imageURL.isEmpty {
           ZStack {
             LinearGradient(
-              colors: [tint.opacity(0.9), tint.opacity(0.55)],
+              colors: neutralPlaceholder,
               startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            RadialGradient(
-              colors: [Color.white.opacity(0.22), Color.white.opacity(0)],
-              center: .topLeading, startRadius: 0, endRadius: 120
             )
             Image(systemName: symbol)
               .font(.system(size: 36, weight: .semibold))
-              .foregroundStyle(.white.opacity(0.95))
+              .foregroundStyle(theme.secondaryText)
           }
           .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
           .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
@@ -162,9 +144,9 @@ struct ShelfHeader: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 9) {
-      // 品牌色小竖条：分区的签名记号，克制且统一。
+      // 分区小竖条：与全局唯一强调色统一，不做第二种品牌色。
       Capsule()
-        .fill(theme.brandTint)
+        .fill(theme.accent)
         .frame(width: 3, height: 15)
       Text(title)
         .font(AppFont.title(.semibold))

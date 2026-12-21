@@ -1,16 +1,14 @@
 import SwiftUI
 
-/// 首页（万物）。Kumone 首页的完成度：大标题靠左 + 单「工作」tab + 多段横向 shelf。
-/// 美化方向：原生骨架 + 极光内容层——标题用 SF Pro Rounded 做大字标，
-/// 顶部一抹极光氛围光作为签名元素（只在内容层，玻璃只属于悬浮 chrome）。
-/// 三段 shelf：①报数/工时入口卡 ②TV 板块入口 ③Music / 壁纸（观看历史已按要求移除）。
+/// 首页（万物）。大标题靠左 + 单「工作」分组标题 + 多段横向 shelf。
+/// 视觉：灰阶为主、单一强调蓝；玻璃只属于悬浮 chrome，内容层不用彩色渐变与假控件。
+/// 三段 shelf：①报数/工时入口卡 ②TV 板块入口 ③壁纸。
 /// 导航用 iOS 15 兼容的 `NavigationLink(destination:)`，不用 NavigationPath（iOS 16+）。
 struct HomeView: View {
   @EnvironmentObject var theme: AppTheme
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
-  @State private var showNotifyAlert = false
 
   var body: some View {
     NavigationView {
@@ -20,8 +18,7 @@ struct HomeView: View {
           header.appearIn(delay: 0.02)
           entryShelf.appearIn(delay: 0.07)
           tvCategoryShelf.appearIn(delay: 0.11)
-          musicShelf.appearIn(delay: 0.19)
-          wallpaperShelf.appearIn(delay: 0.23)
+          wallpaperShelf.appearIn(delay: 0.19)
 
           // 小豆指令的无形入口：打开影片详情（TV 进入改由全屏板块承载，见 body 的 fullScreenCover）。
           if let request = router.detailRequest, !chrome.mmDockActive {
@@ -38,7 +35,7 @@ struct HomeView: View {
         }
         .padding(.bottom, DesignToken.Layout.clearance(hasMiniPlayer: false))
       }
-      // 完全沉浸：内容从物理屏幕顶端 y=0 开始，状态栏图标区显示极光/内容。
+      // 完全沉浸：内容从物理屏幕顶端 y=0 开始，状态栏图标区显示内容。
       .ignoresSafeArea(edges: .top)
       .coordinateSpace(name: "homeScroll")
       .background(theme.canvas.ignoresSafeArea())
@@ -46,9 +43,6 @@ struct HomeView: View {
     }
     .navigationViewStyle(.stack)
     .onAppear { tv.loadIfNeeded() }
-    .alert("通知", isPresented: $showNotifyAlert) {
-      Button("知道了", role: .cancel) {}
-    } message: { Text("通知功能即将上线") }
     // TV 是独立板块：全屏覆盖，完全脱离首页导航栈与自有 Dock。
     // 小豆 `navigate tv` 与首页入口共用同一个开关。
     .fullScreenCover(isPresented: $router.openTV) {
@@ -57,22 +51,22 @@ struct HomeView: View {
     }
   }
 
-  // MARK: - 顶部：品牌字标 + 签名极光 + 单「工作」tab + 铃铛
+  // MARK: - 顶部：品牌字标 + 单「工作」分组标题
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .center) {
         VStack(alignment: .leading, spacing: 3) {
-          // 签名大字标：Rounded semibold，中间「·」用品牌色点亮。
+          // 大字标：系统字体（中文落回 PingFang，字重一致），「·」同主文色。
           HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text("Tao")
-              .font(AppFont.hero(.bold))
+              .font(.system(.largeTitle, design: .default).weight(.bold))
               .foregroundStyle(theme.primaryText)
             Text("·")
-              .font(AppFont.hero(.bold))
-              .foregroundStyle(theme.brandTint)
+              .font(.system(.largeTitle, design: .default).weight(.bold))
+              .foregroundStyle(theme.primaryText)
             Text("万物")
-              .font(AppFont.hero(.bold))
+              .font(.system(.largeTitle, design: .default).weight(.bold))
               .foregroundStyle(theme.primaryText)
           }
           // 副标：给大字标一个安静的注脚，克制不喧宾夺主。
@@ -82,19 +76,6 @@ struct HomeView: View {
         }
 
         Spacer(minLength: 8)
-
-        Button {
-          showNotifyAlert = true
-        } label: {
-          Image(systemName: "bell")
-            .font(.system(size: 19, weight: .semibold))
-            .foregroundStyle(theme.primaryText)
-            .frame(width: DesignToken.Layout.minTouchTarget,
-                   height: DesignToken.Layout.minTouchTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("通知")
       }
 
       // 非交互的分组小标题（H1）：去掉下划线与可点击暗示。
@@ -104,19 +85,9 @@ struct HomeView: View {
         .frame(height: DesignToken.Layout.minTouchTarget, alignment: .leading)
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    // 文字控件按状态栏高度内缩，背景/极光仍从 y=0 铺满（mm 的 floating header 同款分层）。
+    // 文字控件按状态栏高度内缩，背景从 y=0 铺满（mm 的 floating header 同款分层）。
     .padding(.top, ScreenMetrics.topSafeInset + 10)
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
-    .background(
-      // 极光只在标题区域淡淡铺一层，随滚动被内容盖过，不侵入卡片层。
-      LinearGradient(
-        colors: theme.aurora.map { $0.opacity(theme.isDark ? 0.16 : 0.11) },
-        startPoint: .topLeading, endPoint: .bottomTrailing
-      )
-      .blur(radius: 34)
-      .offset(y: -40)
-      .allowsHitTesting(false)
-    )
   }
 
   // MARK: - ① 报数 / 工时入口卡（可横滑、可扩展）
@@ -137,14 +108,13 @@ struct HomeView: View {
 
   // MARK: - ② TV 板块入口（单一入口 → 完整影院板块）
 
-  /// 「澳门的朋友」板块：与 Music 同构的横向卡片 shelf。
+  /// 「澳门的朋友」板块：横向卡片 shelf，每张卡都有明确落点。
   /// 每张卡都有明确落点：视频资源进原 TV 全屏板块，喜欢/历史/导入源/直播进对应页面。
   private var tvCategoryShelf: some View {
     Shelf(header: "澳门的朋友") {
       Button { router.openTV = true } label: {
         ContentCard(
-          title: "视频资源", subtitle: "剧集 · 电影 · 综艺", symbol: "play.rectangle.fill",
-          tint: Color(red: 0.62, green: 0.42, blue: 0.86),
+          title: "视频资源", subtitle: "剧集 · 电影 · 综艺", symbol: "play.rectangle",
           imageURL: tv.cover(forEntry: "剧集"), badge: "TV"
         )
       }
@@ -152,8 +122,7 @@ struct HomeView: View {
 
       NavigationLink(destination: FavoritesView()) {
         ContentCard(
-          title: "喜欢", subtitle: "我的收藏", symbol: "heart.fill",
-          tint: Color(red: 0.92, green: 0.38, blue: 0.52),
+          title: "喜欢", subtitle: "我的收藏", symbol: "heart",
           imageURL: "", badge: nil
         )
       }
@@ -162,7 +131,6 @@ struct HomeView: View {
       NavigationLink(destination: TVHistoryView()) {
         ContentCard(
           title: "播放历史", subtitle: "继续观看", symbol: "clock.arrow.circlepath",
-          tint: Color(red: 0.28, green: 0.62, blue: 0.82),
           imageURL: "", badge: nil
         )
       }
@@ -170,8 +138,7 @@ struct HomeView: View {
 
       NavigationLink(destination: SourceManageView()) {
         ContentCard(
-          title: "导入源", subtitle: "管理订阅", symbol: "square.and.arrow.down.fill",
-          tint: Color(red: 0.30, green: 0.72, blue: 0.56),
+          title: "导入源", subtitle: "管理订阅", symbol: "square.and.arrow.down",
           imageURL: "", badge: nil
         )
       }
@@ -180,7 +147,6 @@ struct HomeView: View {
       NavigationLink(destination: LiveView()) {
         ContentCard(
           title: "直播频道", subtitle: "m3u / txt", symbol: "antenna.radiowaves.left.and.right",
-          tint: Color(red: 0.94, green: 0.58, blue: 0.28),
           imageURL: "", badge: nil
         )
       }
@@ -189,32 +155,7 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ Music 占位 shelf
-
-  private var musicCats: [(String, String, Color)] {
-    [
-      ("排行榜", "chart.bar.fill", Color(red: 0.89, green: 0.38, blue: 0.56)),
-      ("歌单", "music.note.list", Color(red: 0.94, green: 0.56, blue: 0.31)),
-      ("歌手", "mic.fill", Color(red: 0.29, green: 0.61, blue: 0.91)),
-      ("新歌", "disc.fill", Color(red: 0.53, green: 0.45, blue: 0.81)),
-    ]
-  }
-
-  private var musicShelf: some View {
-    // H1：整组标注「即将上线」，卡片不可点击，去掉误导性定位。
-    Shelf(header: "Music · 即将上线") {
-      ForEach(musicCats, id: \.0) { cat in
-        ContentCard(
-          title: cat.0, subtitle: "即将上线", symbol: cat.1, tint: cat.2,
-          imageURL: "", badge: nil
-        )
-        .frame(width: DesignToken.Layout.cardSize)
-      }
-    }
-    .padding(.bottom, DesignToken.Layout.sectionSpacing)
-  }
-
-  // MARK: - ⑤ 壁纸 shelf（与 TV/Music 同构）
+  // MARK: - ③ 壁纸 shelf（与 TV 同构）
 
   private var wallpaperShelf: some View {
     Shelf(header: "壁纸", actionTitle: "更多") {
