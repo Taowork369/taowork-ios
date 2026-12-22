@@ -11,6 +11,9 @@ struct XiaoDouDetailRequest: Identifiable {
   let id = UUID()
   let item: VodItem
   let episode: String?
+  /// 方案 C：从豆瓣发现页点进来时携带豆瓣封面，详情页首屏沿用，
+  /// 避免「列表看到一张海报、点进去变成片源另一张」的封面突变。
+  var coverOverride: String? = nil
 }
 
 final class XiaoDouRouter: ObservableObject {

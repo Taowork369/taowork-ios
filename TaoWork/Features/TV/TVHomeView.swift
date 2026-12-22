@@ -23,7 +23,6 @@ struct TVHomeView: View {
   @State private var searching = false
   @State private var searchGeneration = 0
   @State private var searchResults: [VodItem] = []
-  @State private var showSources = false
   @State private var showSearch = false
   @State private var showHistory = false
   @State private var heroIndex = 0
@@ -52,8 +51,10 @@ struct TVHomeView: View {
       ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
           VStack(alignment: .leading, spacing: 0) {
-            searchBar
-            heroStage.id("tvTop")
+            searchBar.id("tvTop")
+            // 直播分类不展示电影/剧集的新作品轮播，避免内容错配；
+            // 电影 / 电视剧才显示豆瓣真实新片轮播。
+            if tab != Tab.live.rawValue { heroStage }
             tabSwitcher
 
             if hasSearched {
@@ -66,22 +67,12 @@ struct TVHomeView: View {
 
             footerNote
           }
-          .padding(.bottom, 104)
+          // 已移除悬浮 Dock，无需再为其预留 104pt；只留系统 Home Indicator 空间。
+          .padding(.bottom, 34)
         }
         .ignoresSafeArea(edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: .xiaodouScrollTop)) { _ in
           withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
-        }
-        .overlay(alignment: .bottom) {
-          MMDockBar(
-            onHome: {
-              withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
-              hasSearched = false
-              searchText = ""
-            },
-            onSearch: { showSearch = true },
-            onExitTV: { router.openTV = false }
-          )
         }
         .overlay(alignment: .top) { floatingHeader }
       }
@@ -93,6 +84,8 @@ struct TVHomeView: View {
       discovery.refreshNewReleases()
       favoriteChannelIDs = Set(Store.shared.string(favChannelsKey)?.split(separator: "|").map(String.init) ?? [])
       tv.loadLiveChannels { }
+      // TV 板块已移除悬浮 Dock：这里仍标记 mmDockActive 是为了让宿主隐藏主 Dock，
+      // 但不再渲染任何 Dock 视图，页面底部完全留白给内容。
       chrome.setMMDock(true)
       DebugRegistry.shared.register("tv.home") { router.openTV = false }
       DebugRegistry.shared.register("tv.search") { searchText = "热门" }
@@ -117,6 +110,11 @@ struct TVHomeView: View {
       hasSearched = false
       searchText = ""
     }
+    // 小豆 tv.navigate(live) 通过 mmTabToken 下发；Dock 移除后由本页接管切到直播分类。
+    .onReceive(router.$mmTabToken) { _ in
+      guard router.mmTabToken > 0 else { return }
+      if router.mmTab == 1 { tab = Tab.live.rawValue }
+    }
     .onChange(of: tv.items) { newItems in
       prefetchWork?.cancel()
       guard tv.state != .loading else { return }
@@ -132,20 +130,6 @@ struct TVHomeView: View {
       }
       prefetchWork = work
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
-    }
-    .sheet(isPresented: $showSources) {
-      NavigationView {
-        SourceManageView()
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-              Button("完成") { showSources = false }
-            }
-          }
-      }
-      .navigationViewStyle(.stack)
-      .environmentObject(theme)
-      .environmentObject(router)
     }
     .sheet(isPresented: $showSearch) { SearchView() }
     .sheet(isPresented: $showHistory) { historySheet }
@@ -163,6 +147,24 @@ struct TVHomeView: View {
         onPlaying: { PlaybackFailureStore.shared.clear(url: item.url.absoluteString) }
       )
       .ignoresSafeArea()
+    }
+    // TV 板块自己承载详情：HomeView 的详情入口被 mmDockActive 屏蔽，
+    // 方案 C（豆瓣点片名）、最近播放、小豆 detail 指令都靠这里真正打开详情页。
+    // fullScreenCover(item:) 的 dismiss 不会自动清空 binding，故在消失时手动复位，
+    // 避免下次点同一部片因 detailRequest 仍旧而打不开。
+    .fullScreenCover(item: $router.detailRequest) { request in
+      NavigationView {
+        DetailView(
+          item: request.item,
+          autoPlayEpisode: request.episode,
+          coverOverride: request.coverOverride
+        )
+        .onDisappear { router.detailRequest = nil }
+      }
+      .navigationViewStyle(.stack)
+      .environmentObject(theme)
+      .environmentObject(router)
+      .environmentObject(chrome)
     }
     .alert("无法播放", isPresented: $showPlayError) {
       Button("知道了", role: .cancel) {}
@@ -334,7 +336,10 @@ struct TVHomeView: View {
     if let matched = TVRepository.shared.items.first(where: {
       Self.normalized($0.name) == Self.normalized(title.name)
     }) {
-      router.detailRequest = XiaoDouDetailRequest(item: matched, episode: nil)
+      // 透传豆瓣封面：列表看到的海报与详情页首屏保持一致，避免封面突变。
+      router.detailRequest = XiaoDouDetailRequest(
+        item: matched, episode: nil, coverOverride: Self.upscaledCover(title.cover)
+      )
     } else {
       searchText = title.name
       runSearch()
@@ -490,11 +495,19 @@ struct TVHomeView: View {
     if let matched = TVRepository.shared.items.first(where: {
       Self.normalized($0.name) == Self.normalized(entry.name)
     }) {
-      router.detailRequest = XiaoDouDetailRequest(item: matched, episode: nil)
+      router.detailRequest = XiaoDouDetailRequest(
+        item: matched, episode: nil, coverOverride: Self.upscaledCover(entry.cover)
+      )
     } else {
       searchText = entry.name
       runSearch()
     }
+  }
+
+  /// 豆瓣 s_ratio_poster 缩略图升级为 large 超清，供详情页沿用列表封面时保持清晰。
+  private static func upscaledCover(_ url: String) -> String {
+    guard !url.isEmpty else { return url }
+    return url.replacingOccurrences(of: "s_ratio_poster", with: "large")
   }
 
   private var heroHeight: CGFloat {
@@ -567,41 +580,37 @@ struct TVHomeView: View {
     .frame(height: heroHeight)
   }
 
-  // MARK: - 浮动玻璃胶囊 Header（返回 / 最近播放 / 源）
+  // MARK: - 顶部悬浮导航（返回 / 影院 / 最近播放）
+  /// 设计收紧：整条玻璃容器，去掉右上角源管理入口与三个碎片胶囊。
+  /// 玻璃只用于悬浮功能层（HIG two-layer），内容层一律实色。
   private var floatingHeader: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 8) {
       Button { router.openTV = false } label: {
         Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(.white).frame(width: 38, height: 38)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+          .foregroundStyle(theme.primaryText)
+          .frame(width: 40, height: 40).contentShape(Rectangle())
       }
       .buttonStyle(.plain).accessibilityLabel("返回首页")
+
+      Text("影院")
+        .font(AppFont.title(.bold))
+        .foregroundStyle(theme.primaryText)
 
       Spacer(minLength: 4)
 
       Button { showHistory = true } label: {
-        Image(systemName: "clock.arrow.circlepath").font(.system(size: 16, weight: .semibold))
-          .foregroundStyle(.white).frame(width: 38, height: 38)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+        Image(systemName: "clock.arrow.circlepath").font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(theme.primaryText)
+          .frame(width: 40, height: 40).contentShape(Rectangle())
       }
       .buttonStyle(.plain).accessibilityLabel("最近播放")
-
-      Button { showSources = true } label: {
-        HStack(spacing: 6) {
-          Image(systemName: "server.rack").font(.system(size: 14, weight: .semibold))
-          Text(tv.activeSourceInput.isEmpty ? "全部源(\(tv.sites.count))" : tv.activeSourceDisplayName)
-            .font(AppFont.callout(.semibold)).lineLimit(1).truncationMode(.tail)
-        }
-        .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 38).frame(maxWidth: 190)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-      }
-      .buttonStyle(.plain)
     }
+    .padding(.horizontal, 8)
+    .frame(height: 48)
+    .background(.regularMaterial, in: Capsule())
+    .overlay(Capsule().stroke(theme.hairline, lineWidth: 0.5))
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, max(10, ScreenMetrics.topSafeInset))
+    .padding(.top, max(6, ScreenMetrics.topSafeInset - 8))
   }
 
   // MARK: - 最近播放（右上角时钟弹出）
@@ -621,7 +630,11 @@ struct TVHomeView: View {
           ForEach(history.entries.prefix(60), id: \.id) { entry in
             Button {
               showHistory = false
-              router.detailRequest = XiaoDouDetailRequest(item: entry.toVodItem(), episode: nil)
+              // sheet 先 dismiss，稍后再 present 详情，避免两个 presentation 同帧冲突。
+              let request = XiaoDouDetailRequest(item: entry.toVodItem(), episode: nil)
+              DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                router.detailRequest = request
+              }
             } label: {
               HStack(spacing: 12) {
                 CoverImage(urlString: entry.pic, cornerRadius: DesignToken.Radius.small, maxPixel: 620)

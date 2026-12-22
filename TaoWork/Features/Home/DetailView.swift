@@ -14,6 +14,9 @@ struct DetailView: View {
   let item: VodItem
   /// 小豆「播放 / 找集」指令直达指定集数；nil 表示不自动播放。
   var autoPlayEpisode: String? = nil
+  /// 方案 C：豆瓣发现页点进来的封面透传。首屏用它，避免封面突变；
+  /// 片源详情接口返回更大封面时仍允许覆盖（同一部片的更清晰版本）。
+  var coverOverride: String? = nil
 
   @State private var detail: VodDetail?
   /// 详情页接口往往返回比列表页更大 size 的封面，优先用它做全屏背景。
@@ -124,6 +127,9 @@ struct DetailView: View {
     .onAppear {
       favorite = isFavorite(item.id)
       activePlayerMode = PlayerMode.current
+      // 方案 C：从豆瓣发现页点进来时先把来源封面设为首屏，
+      // 保证「列表看到的海报」与「点进去的海报」是同一张，不突变。
+      if let cover = coverOverride, !cover.isEmpty { heroPic = cover }
       load()
     }
     .alert("无法播放", isPresented: $showError) {
@@ -587,7 +593,9 @@ struct DetailView: View {
           pic: meta.pic.isEmpty ? item.pic : meta.pic,
           content: meta.content, remarks: item.remarks, lines: []
         )
-        if !meta.pic.isEmpty { self.heroPic = meta.pic }
+        // 方案 C：带豆瓣封面进来时不被片源封面覆盖（保持视觉一致）；
+        // 只有没有来源封面时才用详情接口返回的更大封面。
+        if self.heroPic.isEmpty, !meta.pic.isEmpty { self.heroPic = meta.pic }
       }
       if self.selectedLineID.isEmpty || !lines.contains(where: { $0.id == self.selectedLineID }) {
         self.selectedLineID = lines.first?.id ?? ""
