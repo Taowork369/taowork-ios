@@ -364,9 +364,8 @@ final class XiaoDouServer: ObservableObject {
       return Self.ok(["history": list])
     }
     if method == "GET" && path == "/api/tv/favorites" {
-      let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-      let list = TVRepository.shared.items.filter { ids.contains($0.id) }.map { item in
-        ["id": item.id, "name": item.name, "pic": item.pic, "category": item.category] as [String: Any]
+      let list = FavoriteStore.shared.entries.map { entry in
+        ["id": entry.id, "name": entry.name, "pic": entry.pic, "category": entry.category] as [String: Any]
       }
       return Self.ok(["favorites": list])
     }

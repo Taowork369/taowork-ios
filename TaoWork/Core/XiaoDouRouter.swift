@@ -22,7 +22,6 @@ final class XiaoDouRouter: ObservableObject {
   // MARK: - 导航 / 页面状态
 
   @Published var openTV = false
-  @Published var openMusic = false
   /// 当前底部 tab（供调试桥 routeSummary / ui 读取，ContentView 的 selection 镜像）。
   @Published var currentTab: Int = 0
   @Published var targetTab: Int? = nil
@@ -91,10 +90,8 @@ final class XiaoDouRouter: ObservableObject {
 
     case "favorite":
       guard let item = findItem(obj) else { notify("没有找到对应影片"); return }
-      var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-      if set.contains(item.id) { set.remove(item.id); notify("已取消收藏") }
-      else { set.insert(item.id); notify("已收藏") }
-      Store.shared.setString(set.joined(separator: ","), "tv.favorites")
+      let added = FavoriteStore.shared.toggle(item)
+      notify(added ? "已收藏" : "已取消收藏")
 
     case "live/search":
       let keyword = Self.string(obj, "keyword") ?? Self.string(obj, "q") ?? ""
@@ -190,14 +187,11 @@ final class XiaoDouRouter: ObservableObject {
       targetTab = 1
     case "search":
       targetTab = 2
-    case "music":
-      openMusic = true
-      targetTab = 0
-      notify("已进入 Music")
-    case "wallpaper":
+    case "music", "wallpaper":
       // 占位板块在首页 shelf：回到首页即可看到，并给出明确提示。
       targetTab = 0
-      notify("免费壁纸：全网高质量壁纸一键设置，敬请期待")
+      notify(target == "music" ? "Music：免费听全网歌曲，敬请期待"
+                               : "免费壁纸：全网高质量壁纸一键设置，敬请期待")
     default:
       break
     }

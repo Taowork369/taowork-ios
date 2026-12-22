@@ -43,8 +43,7 @@ struct DetailView: View {
   @State private var activePlayerMode: PlayerMode = PlayerMode.current
 
   private func isFavorite(_ id: String) -> Bool {
-    let set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-    return set.contains(id)
+    FavoriteStore.shared.contains(id)
   }
 
   private var currentLine: VodPlayLine? {
@@ -238,7 +237,7 @@ struct DetailView: View {
       .background(.ultraThinMaterial, in: Capsule())
       Spacer()
       playerModeMenu
-      Button { favorite.toggle(); toggleFavorite() } label: {
+      Button { toggleFavorite() } label: {
         Image(systemName: favorite ? "heart.fill" : "heart")
           .font(.system(size: 16, weight: .semibold))
           .foregroundStyle(favorite ? .red : .white)
@@ -575,9 +574,10 @@ struct DetailView: View {
   }
 
   private func toggleFavorite() {
-    var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-    if favorite { set.insert(item.id) } else { set.remove(item.id) }
-    Store.shared.setString(set.joined(separator: ","), "tv.favorites")
+    // 用详情页当前显示的封面入库，保证首页「喜欢」卡片与用户点爱心时看到的封面一致。
+    var favored = item
+    if !heroPic.isEmpty { favored.pic = heroPic }
+    favorite = FavoriteStore.shared.toggle(favored)
   }
 
   private func load() {
