@@ -51,6 +51,29 @@ jobs:
           fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # 图标必须在 xcodegen generate 之前生成：xcodegen 扫描 Assets.xcassets 建立工程时，
+      # 若 AppIcon.png 还不存在，actool 就把空 appiconset 编进工程 → 图标缺失、包从 7.8MB 掉到 2.3MB。
+      # 之前把这一步放在 generate 之后，正是图标时有时无的根因。
+      - name: Apply custom app icon
+        run: |
+          ruby -rjson -e '
+            set = "TaoWork/Resources/Assets.xcassets/AppIcon.appiconset"
+            src = "assets/app_icon_1024.png"
+            if File.exist?(src)
+              JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
+                next unless img["filename"]
+                side = img["size"].split("x").first.to_f
+                scale = img["scale"].to_s[/\d+/].to_f
+                px = (side * scale).round
+                system("sips", "-z", px.to_s, px.to_s, src, "--out", "#{set}/#{img["filename"]}")
+              end
+            else
+              abort("::error::图标源图 assets/app_icon_1024.png 缺失")
+            end
+          '
+          test -f TaoWork/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
+            || { echo "::error::AppIcon.png 生成失败"; exit 1; }
+
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
@@ -80,40 +103,19 @@ jobs:
             | xargs -0 -P 8 -I {} sh -c 'swiftc -parse "$1" 2>"$1.err" || { echo "::error::Swift 语法错误: $1"; cat "$1.err"; exit 1; }' _ {}
           echo "预检通过：所有 Swift 文件语法解析成功"
 
-      - name: Apply custom app icon
-        run: |
-          ruby -rjson -e '
-            set = "TaoWork/Resources/Assets.xcassets/AppIcon.appiconset"
-            src = "assets/app_icon_1024.png"
-            if File.exist?(src)
-              JSON.parse(File.read("#{set}/Contents.json"))["images"].each do |img|
-                next unless img["filename"]
-                side = img["size"].split("x").first.to_f
-                scale = img["scale"].to_s[/\d+/].to_f
-                px = (side * scale).round
-                system("sips", "-z", px.to_s, px.to_s, src, "--out", "#{set}/#{img["filename"]}")
-              end
-            end
-          '
-
       # 增量编译：缓存 derivedData，未改动的 Swift 文件不再重编。首次全量，后续通常省一半以上。
       - name: Cache derivedData
         uses: actions/cache@v4
         with:
           path: build
-          key: deriveddata-${{ runner.os }}-${{ github.sha }}
+          # v2：图标步骤已前移到 xcodegen 之前，旧缓存里是无图标的空 Assets.car，
+          # 用新前缀确保这次全新编译一次，之后再走增量。
+          key: deriveddata-v2-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            deriveddata-${{ runner.os }}-
+            deriveddata-v2-${{ runner.os }}-
 
       - name: Build iOS release without code signing
         run: |
-          # derivedData 缓存会带回上一次的 Assets.car（当时 AppIcon.png 尚未生成，
-          # 是个 18KB 空壳）。xcodebuild 见资源时间戳未变就复用它，导致 IPA 无图标、
-          # 包从 7.8MB 掉到 2.3MB。这里强制清掉旧的资产品物，让 actool 重新编译；
-          # Swift 目标文件不受影响，增量编译速度基本保留。
-          find build -name 'Assets.car' -delete
-          find build -name 'assetcatalog_dependencies' -delete
-          find build -name 'assetcatalog_generated_info.plist' -delete
           xcodebuild -project TaoWork.xcodeproj -scheme TaoWork \
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' \
