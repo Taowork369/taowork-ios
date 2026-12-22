@@ -190,7 +190,7 @@ final class XiaoDouCommand {
     switch action {
     case "ping":
       let data: [String: Any] = [
-        "app": "Tao work", "version": "3.0.3",
+        "app": "Tao work", "version": "3.0.4",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "relay": RelayClient.shared.state.label, "online": true,
@@ -200,7 +200,7 @@ final class XiaoDouCommand {
 
     case "status":
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.3",
+        "app": "Tao work", "version": "3.0.4",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "port": Int(XiaoDouServer.shared.port),
@@ -223,7 +223,7 @@ final class XiaoDouCommand {
         return
       }
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.3",
+        "app": "Tao work", "version": "3.0.4",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "server": "relay+local",

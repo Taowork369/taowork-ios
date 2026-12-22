@@ -165,7 +165,8 @@ struct TVHomeView: View {
         DetailView(
           item: request.item,
           autoPlayEpisode: request.episode,
-          coverOverride: request.coverOverride
+          coverOverride: request.coverOverride,
+          isModalRoot: true
         )
         .onDisappear { router.detailRequest = nil }
       }
@@ -232,6 +233,7 @@ struct TVHomeView: View {
           .font(.system(size: 17, weight: .semibold))
           .foregroundStyle(theme.primaryText)
           .frame(width: 44, height: 44)
+          .background(.ultraThinMaterial, in: Circle())
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -251,14 +253,10 @@ struct TVHomeView: View {
           Text("历史")
             .font(AppFont.callout(.medium))
         }
-        .foregroundStyle(theme.secondaryText)
-        .frame(height: 34)
-        .padding(.horizontal, 10)
-        .background(theme.secondaryFill, in: Capsule())
         .frame(minHeight: 44)
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.bordered)
+      .tint(theme.primaryText)
       .accessibilityLabel("最近播放")
     }
     .padding(.horizontal, DesignToken.Layout.contentInset - 6)
@@ -312,28 +310,17 @@ struct TVHomeView: View {
   }
 
   // MARK: - 三分类切换（电影 / 电视剧 / 直播，同级）
+  /// 原生分段控件：电影 / 电视剧 / 直播同级，支持按住横向拖动选择，
+  /// 在 iOS 26+ 自动获得系统 Liquid Glass 材质与 44pt 命中区。
   private var tabSwitcher: some View {
-    HStack(spacing: 0) {
-      ForEach([Tab.movie, .tvShow, .live], id: \.rawValue) { item in
-        Button {
-          guard item.rawValue != tab else { return }
-          tab = item.rawValue
-        } label: {
-          Text(item == .movie ? "电影" : item == .tvShow ? "电视剧" : "直播")
-            .font(AppFont.callout(.semibold))
-            .foregroundStyle(item.rawValue == tab ? theme.primaryText : theme.secondaryText)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(item.rawValue == tab ? theme.accentFill.opacity(0.16) : Color.clear)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(item.rawValue == tab ? .isSelected : [])
-      }
+    Picker("分类", selection: $tab) {
+      Text("电影").tag(Tab.movie.rawValue)
+      Text("电视剧").tag(Tab.tvShow.rawValue)
+      Text("直播").tag(Tab.live.rawValue)
     }
-    .background(theme.secondaryFill, in: Capsule())
-    .overlay(Capsule().stroke(theme.hairline, lineWidth: 0.5))
-    .frame(maxWidth: 320)
+    .pickerStyle(.segmented)
+    .padding(.horizontal, DesignToken.Layout.contentInset)
     .padding(.top, 18)
-    .frame(maxWidth: .infinity, alignment: .center)
   }
 
   /// 两列海报网格的固定尺寸：屏宽减去左右边距与列间距后二等分，高度按 2:3。
@@ -350,16 +337,22 @@ struct TVHomeView: View {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
           ForEach(discovery.tags, id: \.self) { tag in
-            Button { discovery.selectTag(tag) } label: {
-              Text(tag)
-                .font(AppFont.callout(.medium))
-                .foregroundStyle(tag == discovery.selectedTag ? .white : theme.secondaryText)
-                .padding(.horizontal, 14).frame(height: 32)
-                .background(Capsule().fill(tag == discovery.selectedTag ? theme.accentFill : theme.secondaryFill))
-                .frame(height: 44)
-                .contentShape(Rectangle())
+            Group {
+              if tag == discovery.selectedTag {
+                Button { discovery.selectTag(tag) } label: {
+                  Text(tag).font(AppFont.callout(.medium)).lineLimit(1)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(theme.accent)
+              } else {
+                Button { discovery.selectTag(tag) } label: {
+                  Text(tag).font(AppFont.callout(.medium)).lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .tint(theme.primaryText)
+              }
             }
-            .buttonStyle(.plain)
+            .frame(minHeight: 44)
             .accessibilityAddTraits(tag == discovery.selectedTag ? .isSelected : [])
           }
         }
@@ -457,16 +450,24 @@ struct TVHomeView: View {
           HStack(spacing: 8) {
             ForEach(tv.liveGroups, id: \.id) { group in
               let isSelected = (selectedLiveGroup.isEmpty ? tv.liveGroups.first?.id : selectedLiveGroup) == group.id
-              Button { selectedLiveGroup = group.id } label: {
-                Text(group.name)
-                  .font(AppFont.callout(.medium))
-                  .foregroundStyle(isSelected ? .white : theme.secondaryText)
-                  .padding(.horizontal, 14).frame(height: 32)
-                  .background(Capsule().fill(isSelected ? theme.accentFill : theme.secondaryFill))
-                  .frame(height: 44)
-                  .contentShape(Rectangle())
+              // 原生 bordered / borderedProminent 按钮：iOS 15+ 系统样式，
+              // iOS 26+ 自动获得 Liquid Glass 观感，44pt 命中区与 VoiceOver 支持齐全。
+              Group {
+                if isSelected {
+                  Button { selectedLiveGroup = group.id } label: {
+                    Text(group.name).font(AppFont.callout(.medium)).lineLimit(1)
+                  }
+                  .buttonStyle(.borderedProminent)
+                  .tint(theme.accent)
+                } else {
+                  Button { selectedLiveGroup = group.id } label: {
+                    Text(group.name).font(AppFont.callout(.medium)).lineLimit(1)
+                  }
+                  .buttonStyle(.bordered)
+                  .tint(theme.primaryText)
+                }
               }
-              .buttonStyle(.plain)
+              .frame(minHeight: 44)
               .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
           }

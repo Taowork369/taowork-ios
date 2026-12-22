@@ -17,6 +17,8 @@ struct DetailView: View {
   /// 方案 C：豆瓣发现页点进来的封面透传。首屏用它，避免封面突变；
   /// 片源详情接口返回更大封面时仍允许覆盖（同一部片的更清晰版本）。
   var coverOverride: String? = nil
+  /// fullScreenCover 内的根视图没有导航栈上一级，toolbar 显示原生「关闭」而非返回箭头。
+  var isModalRoot: Bool = false
 
   @State private var detail: VodDetail?
   /// 详情页接口往往返回比列表页更大 size 的封面，优先用它做全屏背景。
@@ -117,10 +119,29 @@ struct DetailView: View {
       }
       .ignoresSafeArea(edges: .top)
 
-      // 顶部悬浮操作栏
-      topBar
     }
-    .navigationBarHidden(true)
+    // 系统原生导航栏：自动提供 iOS 边缘侧滑返回、44pt 命中区与 Liquid Glass 材质；
+    // 工具栏只承载原生操作，不再自绘返回箭头压在内容上。
+    .navigationTitle(item.name)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if isModalRoot {
+        ToolbarItem(placement: .navigationBarLeading) {
+          Button("关闭") { presentationMode.wrappedValue.dismiss() }
+        }
+      }
+      ToolbarItemGroup(placement: .navigationBarTrailing) {
+        sourceBadge
+        playerModeMenu
+        Button { toggleFavorite() } label: {
+          Image(systemName: favorite ? "heart.fill" : "heart")
+            .foregroundStyle(favorite ? .red : theme.primaryText)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(favorite ? "取消喜欢" : "喜欢")
+      }
+    }
     // 二级页必须隐藏悬浮 chrome，否则 mini player + Dock 会浮在剧集列表上造成遮挡。
     .hidesFloatingChrome()
     .onAppear {
@@ -211,43 +232,17 @@ struct DetailView: View {
     if duration > 0 { Store.shared.setDouble(duration, "playback.\(item.id).\(ep).duration") }
   }
 
-  // MARK: - 顶部悬浮栏
-  private var topBar: some View {
-    HStack(spacing: 12) {
-      Button { presentationMode.wrappedValue.dismiss() } label: {
-        Image(systemName: "chevron.left")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(.white)
-          .frame(width: 36, height: 36)
-          .background(.ultraThinMaterial, in: Circle())
-          .frame(width: 44, height: 44)
-          .contentShape(Rectangle())
-      }
-      .accessibilityLabel("返回上一级")
-      Spacer()
-      // 片源胶囊（显示当前站点名）
-      HStack(spacing: 5) {
-        Image(systemName: "tv.and.hifispeaker.fill").font(.system(size: 13))
-        Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
-          .font(.system(size: 13, weight: .semibold))
-          .lineLimit(1)
-      }
-      .foregroundStyle(.white)
-      .padding(.horizontal, 14).frame(height: 36)
-      .background(.ultraThinMaterial, in: Capsule())
-      Spacer()
-      playerModeMenu
-      Button { toggleFavorite() } label: {
-        Image(systemName: favorite ? "heart.fill" : "heart")
-          .font(.system(size: 16, weight: .semibold))
-          .foregroundStyle(favorite ? .red : .white)
-          .frame(width: 40, height: 40)
-          .background(.ultraThinMaterial, in: Circle())
-      }
+  // MARK: - 导航栏操作（由系统原生 toolbar 承载，自带玻璃材质与 44pt 命中区）
+  private var sourceBadge: some View {
+    HStack(spacing: 4) {
+      Image(systemName: "tv.and.hifispeaker.fill").font(.system(size: 12))
+      Text(tv.sourceName.isEmpty ? "片源" : tv.sourceName)
+        .font(AppFont.micro(.semibold))
+        .lineLimit(1)
     }
-    .padding(.horizontal, 16)
-    .padding(.top, max(8, ScreenMetrics.topSafeInset))
-    .padding(.bottom, 8)
+    .foregroundStyle(theme.primaryText)
+    .padding(.horizontal, 10).frame(height: 32)
+    .background(.ultraThinMaterial, in: Capsule())
   }
 
   /// 播放器切换入口：进入播放前也能明确选择内置影院 / 系统播放器。
@@ -270,9 +265,10 @@ struct DetailView: View {
     } label: {
       Image(systemName: "rectangle.on.rectangle")
         .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(.white)
-        .frame(width: 40, height: 40)
+        .foregroundStyle(theme.primaryText)
+        .frame(width: 44, height: 44)
         .background(.ultraThinMaterial, in: Circle())
+        .contentShape(Rectangle())
     }
     .accessibilityLabel("切换播放器")
   }

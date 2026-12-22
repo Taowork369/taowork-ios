@@ -157,10 +157,10 @@ struct SourceManageView: View {
       HStack(spacing: 10) {
         Button { urlText = UIPasteboard.general.string ?? "" } label: {
           Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
-            .font(AppFont.callout(.semibold)).foregroundStyle(theme.accent)
-            .frame(minHeight: 36).padding(.horizontal, 12)
-            .background(theme.secondaryFill).cornerRadius(DesignToken.Radius.standard)
-        }.buttonStyle(.plain)
+            .font(AppFont.callout(.semibold))
+        }
+        .buttonStyle(.bordered)
+        .tint(theme.accent)
         if !stagedURLs.isEmpty {
           Text("识别：点播 \(max(0, stagedURLs.count - stagedLiveCount)) · 直播 \(stagedLiveCount)")
             .font(AppFont.micro()).foregroundStyle(theme.secondaryText).lineLimit(1)
@@ -180,10 +180,11 @@ struct SourceManageView: View {
           Image(systemName: "square.and.arrow.down").font(.system(size: 16, weight: .semibold))
           Text(importing ? "探测中 \(probeDone)/\(probeTotal)" : "导入并加载").font(AppFont.body(.semibold))
         }
-        .foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: DesignToken.Layout.minTouchTarget)
-        .background(theme.accent).cornerRadius(DesignToken.Radius.large)
+        .frame(maxWidth: .infinity, minHeight: DesignToken.Layout.minTouchTarget)
       }
-      .buttonStyle(.plain).disabled(importing || stagedURLs.isEmpty)
+      .buttonStyle(.borderedProminent)
+      .tint(theme.accent)
+      .disabled(importing || stagedURLs.isEmpty)
       .opacity(stagedURLs.isEmpty ? 0.45 : 1)
       .animation(.easeInOut(duration: DesignToken.Motion.quick), value: stagedURLs.isEmpty)
 
@@ -272,10 +273,10 @@ struct SourceManageView: View {
           Text("检测中…").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
         } else if totalCount > 0 {
           Button { testSources() } label: {
-            Text("检测有效性").font(AppFont.micro(.semibold)).foregroundStyle(theme.accent)
-              .frame(height: DesignToken.Layout.minTouchTarget)
+            Text("检测有效性").font(AppFont.callout(.semibold))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.bordered)
+          .tint(theme.accent)
           .accessibilityLabel("检测源有效性")
         }
       }
@@ -345,10 +346,11 @@ struct SourceManageView: View {
               Image(systemName: "trash")
               Text("删除选中（\(selectedSources.count + selectedLive.count)）").font(AppFont.body(.semibold))
             }
-            .foregroundStyle(.red).frame(maxWidth: .infinity, minHeight: DesignToken.Layout.minTouchTarget)
-            .background(Color.red.opacity(0.1)).cornerRadius(DesignToken.Radius.standard)
+            .frame(maxWidth: .infinity, minHeight: DesignToken.Layout.minTouchTarget)
           }
-          .buttonStyle(.plain).disabled(selectedSources.isEmpty && selectedLive.isEmpty)
+          .buttonStyle(.bordered)
+          .tint(.red)
+          .disabled(selectedSources.isEmpty && selectedLive.isEmpty)
         }
       }
     }
