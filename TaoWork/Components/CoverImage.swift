@@ -145,10 +145,13 @@ final class ImageCache {
   private var prefetchRunning = false
 
   init() {
-    memory.totalCostLimit = 180 * 1024 * 1024
-    memory.countLimit = 600
-    rawMemory.totalCostLimit = 72 * 1024 * 1024
-    rawMemory.countLimit = 160
+    // cost 现在按真实像素计（见 set），保守设 220MB 真实位图上限：
+    // 真机曾冲到 884MB 被 jetsam 杀掉，这里留足安全余量；配合收到内存警告即清空，
+    // 磁盘缓存仍保留原始字节可随时重采样，命中率不受太大影响。
+    memory.totalCostLimit = 220 * 1024 * 1024
+    memory.countLimit = 96
+    rawMemory.totalCostLimit = 64 * 1024 * 1024
+    rawMemory.countLimit = 120
     if let dir = diskDir {
       try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       diskQueue.async { [weak self] in
@@ -175,8 +178,14 @@ final class ImageCache {
   }
 
   private func set(_ image: UIImage, key: String, maxPixel: CGFloat) {
-    // cost 用像素估算，绝不调用 pngData()（旧版卡主线程的根因）。
-    let cost = Int(image.size.width * image.size.height * 4)
+    // 【内存真凶修复】image.size 是「点尺寸(pt)」不是像素。解码图 scale=2.0 时，
+    // 2160px 的图 size 只有 1080pt，用 size*4 估算 cost 会把真实位图内存低估 4 倍，
+    // 导致 totalCostLimit=180MB 实际放行约 720MB 位图——真机实测内存飙到 884MB，
+    // 触发系统内存压缩把主线程拖到 7s、进而被 jetsam 杀掉（foreground-crash）。
+    // 必须用 cgImage 的真实像素字节数计 cost，绝不调用 pngData()（旧版卡主线程根因）。
+    let pixelW = image.cgImage?.width ?? Int(image.size.width * image.scale)
+    let pixelH = image.cgImage?.height ?? Int(image.size.height * image.scale)
+    let cost = pixelW * pixelH * 4
     memory.setObject(image, forKey: Self.imageKey(key, maxPixel: maxPixel) as NSString, cost: cost)
   }
 

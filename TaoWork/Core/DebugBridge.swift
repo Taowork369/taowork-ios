@@ -211,8 +211,11 @@ final class HangWatch {
           // 主线程已恢复，同步读取不会死锁（本队列非主队列）。
           route = DispatchQueue.main.sync { DebugBridge.routeSummary() }
         }
-        DebugBridge.shared.addHang(ms: ms, route: route)
-        DebugLog.shared.add("hang", "主线程阻塞 \(ms)ms \(route)")
+        // 附带此刻内存 footprint，便于区分「纯主线程解码」与「内存压力拖死主线程」。
+        let memMB = DebugBridge.memoryFootprintMB()
+        let routeWithMem = "\(route) mem=\(Int(memMB))MB"
+        DebugBridge.shared.addHang(ms: ms, route: routeWithMem)
+        DebugLog.shared.add("hang", "主线程阻塞 \(ms)ms \(routeWithMem)")
       }
       usleep(500_000)
     }
@@ -784,7 +787,7 @@ final class DebugBridge {
     min(max(value, low), high)
   }
 
-  private static func memoryFootprintMB() -> Double {
+  fileprivate static func memoryFootprintMB() -> Double {
     #if canImport(Darwin)
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
