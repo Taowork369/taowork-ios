@@ -28,10 +28,19 @@ settings:
     CLANG_ENABLE_MODULES: YES
     SWIFT_EMIT_LOC_STRINGS: YES
 
+packages:
+  # GPL-3.0-only · Copyright (C) 2026 Pilipala · https://github.com/Pilipala9919/MarcoMovie
+  # 全量源码位于 Vendor/MarcoMovie/ios；以本地 SwiftPM 嵌入 MM 原生体验。
+  MarcoMovieIOS:
+    path: Vendor/MarcoMovie/ios
+
 targets:
   TaoWork:
     type: application
     platform: iOS
+    dependencies:
+      - package: MarcoMovieIOS
+        product: MarcoMovieIOS
     sources:
       - path: TaoWork
         excludes:

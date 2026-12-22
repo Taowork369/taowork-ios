@@ -1,0 +1,281 @@
+{
+  "name": "Marco Movie · 极简纯白",
+  "badges": [
+    {
+      "id": "res_8k",
+      "group": "Resolution",
+      "label": "8K",
+      "icon": "Resolution/res_8k.png"
+    },
+    {
+      "id": "res_4k",
+      "group": "Resolution",
+      "label": "4K",
+      "icon": "Resolution/res_4k.png"
+    },
+    {
+      "id": "res_2k",
+      "group": "Resolution",
+      "label": "2K",
+      "icon": "Resolution/res_2k.png"
+    },
+    {
+      "id": "res_1080p",
+      "group": "Resolution",
+      "label": "1080P",
+      "icon": "Resolution/res_1080p.png"
+    },
+    {
+      "id": "res_720p",
+      "group": "Resolution",
+      "label": "720P",
+      "icon": "Resolution/res_720p.png"
+    },
+    {
+      "id": "res_sd",
+      "group": "Resolution",
+      "label": "SD",
+      "icon": "Resolution/res_sd.png"
+    },
+    {
+      "id": "src_remux",
+      "group": "Source",
+      "label": "REMUX",
+      "icon": "Source/src_remux.png"
+    },
+    {
+      "id": "src_bluray",
+      "group": "Source",
+      "label": "Blu-ray",
+      "icon": "Source/src_bluray.png"
+    },
+    {
+      "id": "src_webdl",
+      "group": "Source",
+      "label": "WEB-DL",
+      "icon": "Source/src_webdl.png"
+    },
+    {
+      "id": "src_webrip",
+      "group": "Source",
+      "label": "WEBRip",
+      "icon": "Source/src_webrip.png"
+    },
+    {
+      "id": "src_hdtv",
+      "group": "Source",
+      "label": "HDTV",
+      "icon": "Source/src_hdtv.png"
+    },
+    {
+      "id": "dr_dv",
+      "group": "Dynamic Range",
+      "label": "Dolby Vision",
+      "icon": "Dynamic Range/dr_dv.png"
+    },
+    {
+      "id": "dr_hdr10plus",
+      "group": "Dynamic Range",
+      "label": "HDR10+",
+      "icon": "Dynamic Range/dr_hdr10plus.png"
+    },
+    {
+      "id": "dr_hdr10",
+      "group": "Dynamic Range",
+      "label": "HDR10",
+      "icon": "Dynamic Range/dr_hdr10.png"
+    },
+    {
+      "id": "dr_hlg",
+      "group": "Dynamic Range",
+      "label": "HLG",
+      "icon": "Dynamic Range/dr_hlg.png"
+    },
+    {
+      "id": "dr_hdr",
+      "group": "Dynamic Range",
+      "label": "HDR",
+      "icon": "Dynamic Range/dr_hdr.png"
+    },
+    {
+      "id": "dr_sdr",
+      "group": "Dynamic Range",
+      "label": "SDR",
+      "icon": "Dynamic Range/dr_sdr.png"
+    },
+    {
+      "id": "vid_av1",
+      "group": "Video Codec",
+      "label": "AV1",
+      "icon": "Video Codec/vid_av1.png"
+    },
+    {
+      "id": "vid_hevc",
+      "group": "Video Codec",
+      "label": "H.265 HEVC",
+      "icon": "Video Codec/vid_hevc.png"
+    },
+    {
+      "id": "vid_vp9",
+      "group": "Video Codec",
+      "label": "VP9",
+      "icon": "Video Codec/vid_vp9.png"
+    },
+    {
+      "id": "vid_avc",
+      "group": "Video Codec",
+      "label": "H.264 AVC",
+      "icon": "Video Codec/vid_avc.png"
+    },
+    {
+      "id": "aud_atmos",
+      "group": "Audio Codec",
+      "label": "Dolby Atmos",
+      "icon": "Audio Codec/aud_atmos.png"
+    },
+    {
+      "id": "aud_dtsx",
+      "group": "Audio Codec",
+      "label": "DTS:X",
+      "icon": "Audio Codec/aud_dtsx.png"
+    },
+    {
+      "id": "aud_truehd",
+      "group": "Audio Codec",
+      "label": "TrueHD",
+      "icon": "Audio Codec/aud_truehd.png"
+    },
+    {
+      "id": "aud_dtshd_ma",
+      "group": "Audio Codec",
+      "label": "DTS-HD Master Audio",
+      "icon": "Audio Codec/aud_dtshd_ma.png"
+    },
+    {
+      "id": "aud_dtshd",
+      "group": "Audio Codec",
+      "label": "DTS-HD",
+      "icon": "Audio Codec/aud_dtshd.png"
+    },
+    {
+      "id": "aud_dts",
+      "group": "Audio Codec",
+      "label": "DTS",
+      "icon": "Audio Codec/aud_dts.png"
+    },
+    {
+      "id": "aud_ddp",
+      "group": "Audio Codec",
+      "label": "Dolby Digital Plus",
+      "icon": "Audio Codec/aud_ddp.png"
+    },
+    {
+      "id": "aud_dd",
+      "group": "Audio Codec",
+      "label": "Dolby Digital",
+      "icon": "Audio Codec/aud_dd.png"
+    },
+    {
+      "id": "aud_flac",
+      "group": "Audio Codec",
+      "label": "FLAC",
+      "icon": "Audio Codec/aud_flac.png"
+    },
+    {
+      "id": "aud_lpcm",
+      "group": "Audio Codec",
+      "label": "LPCM",
+      "icon": "Audio Codec/aud_lpcm.png"
+    },
+    {
+      "id": "aud_opus",
+      "group": "Audio Codec",
+      "label": "Opus",
+      "icon": "Audio Codec/aud_opus.png"
+    },
+    {
+      "id": "aud_aac",
+      "group": "Audio Codec",
+      "label": "AAC",
+      "icon": "Audio Codec/aud_aac.png"
+    },
+    {
+      "id": "ch_7_1",
+      "group": "Audio Channels",
+      "label": "7.1 CH",
+      "icon": "Audio Channels/ch_7_1.png"
+    },
+    {
+      "id": "ch_5_1",
+      "group": "Audio Channels",
+      "label": "5.1 CH",
+      "icon": "Audio Channels/ch_5_1.png"
+    },
+    {
+      "id": "ch_2_0",
+      "group": "Audio Channels",
+      "label": "2.0 CH",
+      "icon": "Audio Channels/ch_2_0.png"
+    },
+    {
+      "id": "ctr_mkv",
+      "group": "Container",
+      "label": "MKV",
+      "icon": "Container/ctr_mkv.png"
+    },
+    {
+      "id": "ctr_mp4",
+      "group": "Container",
+      "label": "MP4",
+      "icon": "Container/ctr_mp4.png"
+    },
+    {
+      "id": "ctr_ts",
+      "group": "Container",
+      "label": "TS",
+      "icon": "Container/ctr_ts.png"
+    },
+    {
+      "id": "ctr_iso",
+      "group": "Container",
+      "label": "ISO",
+      "icon": "Container/ctr_iso.png"
+    },
+    {
+      "id": "plt_nf",
+      "group": "Platform",
+      "label": "Netflix",
+      "icon": "Platform/plt_nf.png"
+    },
+    {
+      "id": "plt_amzn",
+      "group": "Platform",
+      "label": "Amazon Prime Video",
+      "icon": "Platform/plt_amzn.png"
+    },
+    {
+      "id": "plt_atvp",
+      "group": "Platform",
+      "label": "Apple TV+",
+      "icon": "Platform/plt_atvp.png"
+    },
+    {
+      "id": "plt_dsnp",
+      "group": "Platform",
+      "label": "Disney+",
+      "icon": "Platform/plt_dsnp.png"
+    },
+    {
+      "id": "plt_max",
+      "group": "Platform",
+      "label": "Max",
+      "icon": "Platform/plt_max.png"
+    },
+    {
+      "id": "plt_bili",
+      "group": "Platform",
+      "label": "bilibili",
+      "icon": "Platform/plt_bili.png"
+    }
+  ]
+}

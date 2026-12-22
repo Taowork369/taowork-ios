@@ -13,6 +13,8 @@ struct HomeView: View {
   @ObservedObject private var history = WatchHistory.shared
   /// 调试桥 hook：驱动报数入口卡的真实 push（tap home.report）。
   @State private var debugPushReport = false
+  /// 调试桥 hook：驱动 MM 入口卡的真实 push（tap home.mm）。
+  @State private var debugPushMM = false
 
   var body: some View {
     NavigationView {
@@ -167,6 +169,19 @@ struct HomeView: View {
         )
       }
       .buttonStyle(PressableCard())
+
+      // MM：Marco Movie 完整原生体验（GPL-3.0-only，详见 Vendor/MarcoMovie/LICENSE）。
+      NavigationLink(destination: MMHostView(), isActive: $debugPushMM) {
+        ContentCard(
+          title: "MM", subtitle: "Marco Movie · 原生引擎", symbol: "film",
+          imageURL: "", badge: nil, localImageName: "MMCard"
+        )
+      }
+      .buttonStyle(PressableCard())
+      .accessibilityIdentifier("home.mm")
+      .onAppear {
+        DebugRegistry.shared.register("home.mm") { debugPushMM = true }
+      }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
