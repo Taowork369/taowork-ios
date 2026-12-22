@@ -195,7 +195,15 @@ final class ImageCache {
     let preferHighRes = maxPixel >= 1100
     guard let data = await byteData(key: key, priority: priority, preferHighRes: preferHighRes,
                                     requestPixel: maxPixel) else { return nil }
-    guard let image = Self.downsample(data: data, maxPixel: maxPixel) else { return nil }
+    // 关键性能修复：降采样必须在后台线程做。
+    // 此前 loadAsync 被 @MainActor 的 CoverImage.load() 调用，await 挂起后延续回到主线程，
+    // 紧随其后的 downsample 里 CGImageSourceCreateThumbnailAtIndex / UIGraphicsImageRenderer /
+    // preparingForDisplay() 全部同步跑在主线程 —— TV 页 5 张 2160px 轮播 + 大量网格封面
+    // 陆续解码，实测主线程阻塞 3.5~5s。放到 detached 后台解码，主线程只做 NSCache 写入。
+    let image = await Task.detached(priority: .utility) {
+      Self.downsample(data: data, maxPixel: maxPixel)
+    }.value
+    guard let image else { return nil }
     set(image, key: key, maxPixel: maxPixel)
     return image
   }

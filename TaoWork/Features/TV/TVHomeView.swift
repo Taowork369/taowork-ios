@@ -54,9 +54,9 @@ struct TVHomeView: View {
             // 顶部行（影院标题 + 最近播放）在内容流内，跟随滚动，不悬浮遮挡内容。
             topHeaderRow.id("tvTop")
             searchBar
-            // 直播分类不展示电影/剧集的新作品轮播，避免内容错配；
-            // 电影 / 电视剧才显示豆瓣真实新片轮播。
-            if tab != Tab.live.rawValue { heroStage }
+            // 轮播只在「非搜索 + 非直播」的浏览态显示：
+            // 搜索结果页用户要的是结果列表，轮播占满屏且无关，隐藏之；直播页避免电影内容错配。
+            if !hasSearched && tab != Tab.live.rawValue { heroStage }
             tabSwitcher
 
             if hasSearched {
@@ -563,39 +563,38 @@ struct TVHomeView: View {
     }
   }
 
+  /// 横版轮播：高度按屏幕宽度取 16:9 附近（约 0.56），不再用长边 0.62 的近 600pt 竖版大图。
+  /// 豆瓣只提供竖版海报，横版容器里用 scaledToFill 居中裁切，观感为横向剧照带，主体不被拉变形。
   private var heroHeight: CGFloat {
-    let b = UIScreen.main.bounds
-    let h = max(b.width, b.height)
-    let target = floor(h * 0.62)
-    return h >= 820 ? min(max(target, 520), 620) : target
+    let w = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
+    return floor(w * 0.56)
   }
 
   @ViewBuilder
   private func heroSlide(_ entry: DiscoveryTitle) -> some View {
+    // 横版卡片：豆瓣封面是竖版海报，用 scaledToFill 居中裁切成横带，取上部（人脸/片名）区域；
+    // maxPixel 从 2160 降到 1200 —— 卡片只有屏宽大小，1200 足够清晰，且显著降低解码耗时与内存。
     ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: entry.cover, cornerRadius: 0, maxPixel: 2160, priority: .hero)
-        .frame(width: UIScreen.main.bounds.width, height: heroHeight).clipped()
-      LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)],
-        startPoint: .top, endPoint: .center)
-        .frame(height: heroHeight * 0.4).frame(maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(false)
+      CoverImage(urlString: entry.cover, cornerRadius: 0, maxPixel: 1200, priority: .hero)
+        .frame(width: UIScreen.main.bounds.width, height: heroHeight)
+        .clipped()
       LinearGradient(stops: [
-          .init(color: theme.canvas.opacity(0), location: 0.0),
-          .init(color: theme.canvas.opacity(0.35), location: 0.45),
-          .init(color: theme.canvas.opacity(0.92), location: 0.82),
-          .init(color: theme.canvas, location: 1.0),
+          .init(color: Color.black.opacity(0.0), location: 0.35),
+          .init(color: Color.black.opacity(0.55), location: 0.68),
+          .init(color: Color.black.opacity(0.88), location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
-        .frame(height: 240).frame(maxHeight: .infinity, alignment: .bottom)
         .allowsHitTesting(false)
-      VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 4) {
         Text("新作品").font(AppFont.micro()).foregroundStyle(.white.opacity(0.82))
-        Text(entry.name).font(AppFont.hero(.bold)).foregroundStyle(.white).lineLimit(2)
-        if !entry.rating.isEmpty {
-          Text("豆瓣 \(entry.rating)").font(AppFont.callout()).foregroundStyle(.white.opacity(0.75))
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(.white).lineLimit(1)
+          if !entry.rating.isEmpty {
+            Text("豆瓣 \(entry.rating)").font(AppFont.callout()).foregroundStyle(.white.opacity(0.8))
+          }
         }
-        // 播放按钮已移除：整张轮播卡即点击区，文案只提示「点按查看」，避免误导为直接播放。
+        // 播放按钮已移除：整张轮播卡即点击区。
       }
-      .padding(.horizontal, DesignToken.Layout.contentInset).padding(.bottom, 30)
+      .padding(.horizontal, DesignToken.Layout.contentInset).padding(.bottom, 14)
     }
     .frame(width: UIScreen.main.bounds.width, height: heroHeight).clipped()
   }
