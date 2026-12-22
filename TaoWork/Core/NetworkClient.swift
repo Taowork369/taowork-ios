@@ -40,7 +40,7 @@ final class NetworkClient {
   }
 
   private var channels: [Priority: Channel] = [
-    .interactive: Channel(maxConcurrent: 8),
+    .interactive: Channel(maxConcurrent: 16),
     .background: Channel(maxConcurrent: 24)
   ]
 
@@ -246,7 +246,7 @@ final class NetworkClient {
         // 仅瞬态失败（超时 / 连接中断）且调用方允许时才重试。
         let transient = error != nil && response == nil
         if transient, retries > 0 {
-          self.dataTask(url: url, timeout: timeout, retries: retries - 1, done: done)
+          self.dataTask(url: url, timeout: timeout, retries: retries - 1, headers: headers, done: done)
         } else {
           done(nil)
         }

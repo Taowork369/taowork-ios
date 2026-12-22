@@ -190,7 +190,7 @@ final class XiaoDouCommand {
     switch action {
     case "ping":
       let data: [String: Any] = [
-        "app": "Tao work", "version": "3.0.2",
+        "app": "Tao work", "version": "3.0.3",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "relay": RelayClient.shared.state.label, "online": true,
@@ -200,7 +200,7 @@ final class XiaoDouCommand {
 
     case "status":
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.2",
+        "app": "Tao work", "version": "3.0.3",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "port": Int(XiaoDouServer.shared.port),
@@ -223,7 +223,7 @@ final class XiaoDouCommand {
         return
       }
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.2",
+        "app": "Tao work", "version": "3.0.3",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "server": "relay+local",
@@ -459,9 +459,9 @@ final class XiaoDouCommand {
       onMain { router.search(keyword) }
       let once = Once()
       let timer = DispatchWorkItem {
-        once.fire(self.fail("搜索超时（8 秒）")) { logged($0) }
+        once.fire(self.fail("搜索超时（6 秒）")) { logged($0) }
       }
-      DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timer)
+      DispatchQueue.global().asyncAfter(deadline: .now() + 6, execute: timer)
       tv.search(keyword: keyword) { items in
         timer.cancel()
         let rows = items.map(self.itemDict)

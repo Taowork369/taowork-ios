@@ -17,25 +17,32 @@ final class PlayerController: ObservableObject {
 
   func applyRate(_ value: Float) {
     rate = value
-    // defaultRate 是 iOS 16+ API；iOS 15 用 playImmediately(atRate:) 保持倍速。
-    if #available(iOS 16.0, *) { player?.defaultRate = value }
-    if isPlaying { player?.playImmediately(atRate: value) }
+    guard let player else { return }
+    // defaultRate 是 iOS 16+ API；iOS 15 直接设置 rate。
+    // 关键：不用 playImmediately(atRate:)。该 API 会跳过已有缓冲立即起播，
+    // 缓冲不足时被迫重新拉流，正是「恢复播放 / 长按倍速后偶发卡一下」的来源。
+    if #available(iOS 16.0, *) { player.defaultRate = value }
+    if isPlaying { player.rate = value }
   }
 
   func togglePlay() {
     isPlaying.toggle()
+    guard let player else { return }
     if isPlaying {
-      if #available(iOS 16.0, *) { player?.defaultRate = rate }
-      player?.playImmediately(atRate: rate)
+      if #available(iOS 16.0, *) { player.defaultRate = rate }
+      player.rate = rate
     } else {
-      player?.pause()
+      player.pause()
       flushProgress?()
     }
   }
 
   func seek(to seconds: Double) {
     guard seconds.isFinite, seconds >= 0 else { return }
-    player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+    // ±0.5s 容差让 AVPlayer 落到最近可解码位置，避免精确 seek 等待关键帧造成卡顿。
+    let target = CMTime(seconds: seconds, preferredTimescale: 600)
+    let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
+    player?.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
   }
 
   func clearError() { errorMessage = nil }
@@ -67,13 +74,17 @@ struct SystemPlayer: UIViewControllerRepresentable {
   var showsNativeControls: Bool = true
   /// 播放身份：同一 URL 的「重试」也要重建 AVPlayerItem，不能只靠 URL 比较。
   var sourceID: String? = nil
+  /// 前向预缓冲秒数：0 = 交给系统按网络与码率自动选择（点播默认）。
+  /// 旧版写死 2 秒，网络稍有抖动就耗尽缓冲，是「播放中偶尔明显卡顿」的主因；
+  /// 直播页可显式传较小值（如 6s）兼顾低延迟与抗抖动。
+  var preferredForwardBufferDuration: TimeInterval = 0
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
-    // 显式用 AVPlayerItem 创建：可配置预缓冲时长，起播更符合 HLS 分片节奏，
-    // 减少"点开先转圈"（缓冲优化）。AVPlayer(url:) 无法调整该参数。
+    // 视频播放期间关闭后台静音保活，避免双音频引擎并发导致音频路由切换卡顿。
+    BackgroundKeeper.shared.pauseForVideo()
     let item = AVPlayerItem(url: url)
-    item.preferredForwardBufferDuration = 2
+    item.preferredForwardBufferDuration = preferredForwardBufferDuration
     let player = AVPlayer(playerItem: item)
     player.automaticallyWaitsToMinimizeStalling = true
     vc.player = player
@@ -102,6 +113,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     if let item = player.currentItem {
       coordinator.observeSize(item: item)
       coordinator.observeStatus(item: item)
+      coordinator.observeStalls(item: item, player: player)
     }
     coordinator.observeTime(player: player)
 
@@ -128,13 +140,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.didRequestLandscape = false
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
+    coordinator.clearStallObservers()
     if let observer = coordinator.timeObserver {
       vc.player?.removeTimeObserver(observer)
       coordinator.timeObserver = nil
     }
 
     let item = AVPlayerItem(url: url)
-    item.preferredForwardBufferDuration = 2
+    item.preferredForwardBufferDuration = preferredForwardBufferDuration
     vc.player?.replaceCurrentItem(with: item)
     coordinator.controller?.errorMessage = nil
     coordinator.controller?.progress = 0
@@ -143,13 +156,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
     if let player = vc.player {
       let rate = coordinator.controller?.rate ?? 1
       if #available(iOS 16.0, *) { player.defaultRate = rate }
-      player.playImmediately(atRate: rate)
+      player.rate = rate
     }
-    if let item = vc.player?.currentItem {
+    if let player = vc.player, let item = player.currentItem {
       coordinator.observeSize(item: item)
       coordinator.observeStatus(item: item)
+      coordinator.observeStalls(item: item, player: player)
+      coordinator.observeTime(player: player)
     }
-    if let player = vc.player { coordinator.observeTime(player: player) }
   }
 
   static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Coordinator) {
@@ -159,6 +173,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     vc.player?.pause()
     coordinator.sizeObservation = nil
     coordinator.statusObservation = nil
+    coordinator.clearStallObservers()
     if let observer = coordinator.timeObserver {
       vc.player?.removeTimeObserver(observer)
       coordinator.timeObserver = nil
@@ -167,6 +182,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     coordinator.controller?.flushProgress = nil
     // 退出播放器必须恢复竖屏（关键修复）。
     OrientationManager.shared.lockPortrait()
+    BackgroundKeeper.shared.resumeAfterVideo()
   }
 
   func makeCoordinator() -> Coordinator {
@@ -192,6 +208,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var sizeObservation: NSKeyValueObservation?
     var statusObservation: NSKeyValueObservation?
     var timeObserver: Any?
+    private var stallObservers: [NSObjectProtocol] = []
+    private var stallTimes: [Date] = []
     fileprivate var didRequestLandscape = false
     private var startY: CGFloat = 0
     private var startX: CGFloat = 0
@@ -230,18 +248,55 @@ struct SystemPlayer: UIViewControllerRepresentable {
       }
     }
 
-    /// 每 0.5s 回写进度，供 HUD 显示与观看历史记录。
+    /// 播放卡顿观测：记录 stall 与失败原因到调试日志，并轻量重新驱动缓冲。
+    /// 不重建 item、不 seek，避免诊断动作本身造成二次卡顿。
+    func observeStalls(item: AVPlayerItem, player: AVPlayer) {
+      clearStallObservers()
+      let center = NotificationCenter.default
+      stallObservers.append(center.addObserver(
+        forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main
+      ) { [weak self, weak player] _ in
+        guard let self, let player else { return }
+        let now = Date()
+        self.stallTimes = self.stallTimes.filter { now.timeIntervalSince($0) < 30 }
+        self.stallTimes.append(now)
+        DebugLog.shared.add(
+          "player",
+          "stall #\(self.stallTimes.count) t=\(Int(player.currentTime().seconds)) rate=\(player.rate)"
+        )
+        if player.rate < 0.01 { player.play() }
+      })
+      stallObservers.append(center.addObserver(
+        forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
+      ) { [weak self] note in
+        let err = note.userInfo?[AVPlayerItem.failedToPlayToEndTimeErrorKey] as? Error
+        let msg = err?.localizedDescription ?? "视频加载失败"
+        DebugLog.shared.add("player", "failedToPlay \(msg)")
+        DispatchQueue.main.async { self?.controller?.errorMessage = msg }
+      })
+    }
+
+    func clearStallObservers() {
+      guard !stallObservers.isEmpty else { return }
+      let center = NotificationCenter.default
+      for observer in stallObservers { center.removeObserver(observer) }
+      stallObservers.removeAll()
+      stallTimes.removeAll()
+    }
+
+    /// 每 1s 回写 HUD 进度；仅在值变化时发布，避免 SwiftUI 每秒两次全量重绘。
     func observeTime(player: AVPlayer) {
       timeObserver = player.addPeriodicTimeObserver(
-        forInterval: CMTime(value: 1, timescale: 2), queue: .main
+        forInterval: CMTime(value: 1, timescale: 1), queue: .main
       ) { [weak self] time in
         guard let self else { return }
         let duration = player.currentItem?.duration.seconds ?? 0
         let finiteDuration = duration.isFinite ? duration : 0
-        self.controller?.progress = time.seconds
-        self.controller?.duration = finiteDuration
-        self.controller?.isPlaying = player.rate > 0.01
-        // 落盘节流：0.5s 更新 HUD，5s 才写一次 UserDefaults。
+        if self.controller?.progress ?? -1 != time.seconds { self.controller?.progress = time.seconds }
+        if self.controller?.duration ?? -1 != finiteDuration { self.controller?.duration = finiteDuration }
+        let playing = player.rate > 0.01
+        if self.controller?.isPlaying != playing { self.controller?.isPlaying = playing }
+        // 落盘节流：5s 才写一次 UserDefaults。
         let now = Date()
         if now.timeIntervalSince(self.lastProgressWrite) >= 5 {
           self.lastProgressWrite = now

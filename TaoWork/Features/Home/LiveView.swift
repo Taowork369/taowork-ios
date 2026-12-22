@@ -70,7 +70,8 @@ struct LiveView: View {
         title: item.title.isEmpty ? item.url.lastPathComponent : item.title,
         onClose: { playURL = nil },
         autoLandscape: true,
-        enablePiP: Store.shared.bool("player.pip", default: true)
+        enablePiP: Store.shared.bool("player.pip", default: true),
+        preferredForwardBufferDuration: 6
       )
       .ignoresSafeArea()
     }

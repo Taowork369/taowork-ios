@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// 后台保活：让小豆跨网中继在 App 退到后台 / 锁屏后仍能收到并执行指令。
 ///
@@ -19,6 +20,9 @@ final class BackgroundKeeper {
   private var observing = false
   private var sessionConfigured = false
   private var retryAttempt = 0
+  /// 视频播放期间挂起静音保活：AVPlayer 已持有 .playback 会话，无需双音频引擎并发。
+  private var pausedForVideo = false
+  private var resumeWork: DispatchWorkItem?
 
   private init() {}
 
@@ -31,9 +35,39 @@ final class BackgroundKeeper {
     }
   }
 
+  /// 进入视频播放器：停止静音 PCM 引擎，并阻止音频中断恢复把它重新拉起。
+  func pauseForVideo() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pausedForVideo = true
+      self.resumeWork?.cancel()
+      self.resumeWork = nil
+      guard let engine, engine.isRunning else { return }
+      engine.stop()
+      DebugLog.shared.add("bg", "视频播放中，暂停静音保活")
+    }
+  }
+
+  /// 退出视频播放器：延迟恢复，避免切播放器模式时短暂重建引擎引发音频抖动。
+  func resumeAfterVideo() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pausedForVideo = false
+      self.resumeWork?.cancel()
+      let work = DispatchWorkItem { [weak self] in
+        guard let self, !self.pausedForVideo,
+              UIApplication.shared.applicationState == .active else { return }
+        self.start()
+      }
+      self.resumeWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+  }
+
   // MARK: - 主线程实现
 
   private func startOnMain() {
+    guard !pausedForVideo else { return }
     observeIfNeeded()
     configureSessionIfNeeded()
     if let engine, engine.isRunning { return }
@@ -119,6 +153,7 @@ final class BackgroundKeeper {
 
   /// 引擎已被打断/停止时重新拉起；force 为 true 时无论 isRunning 都重建输出。
   private func recover(force: Bool) {
+    guard !pausedForVideo else { return }
     if !force, let engine, engine.isRunning { return }
     sessionConfigured = false
     configureSessionIfNeeded()
@@ -142,11 +177,11 @@ final class BackgroundKeeper {
 
   /// 启动失败时有限次重试（3s/10s/30s 各一次），避免失败时紧循环刷日志。
   private func scheduleRetry() {
-    guard retryAttempt < 3 else { return }
+    guard retryAttempt < 3, !pausedForVideo else { return }
     let delay: TimeInterval = retryAttempt == 0 ? 3 : (retryAttempt == 1 ? 10 : 30)
     retryAttempt += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-      guard let self else { return }
+      guard let self, !self.pausedForVideo else { return }
       guard self.engine?.isRunning != true else { return }
       self.sessionConfigured = false
       self.configureSessionIfNeeded()

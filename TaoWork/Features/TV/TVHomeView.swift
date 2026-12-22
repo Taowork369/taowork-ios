@@ -151,7 +151,8 @@ struct TVHomeView: View {
         autoLandscape: true,
         enablePiP: Store.shared.bool("player.pip", default: true),
         onFailure: { PlaybackFailureStore.shared.record(url: item.url.absoluteString) },
-        onPlaying: { PlaybackFailureStore.shared.clear(url: item.url.absoluteString) }
+        onPlaying: { PlaybackFailureStore.shared.clear(url: item.url.absoluteString) },
+        preferredForwardBufferDuration: 6
       )
       .ignoresSafeArea()
     }
@@ -295,13 +296,19 @@ struct TVHomeView: View {
     hasSearched = true
     searching = true
     searchResults = []
-    tv.search(keyword: q) { items in
+    // 渐进式搜索：首个站点命中即显示结果，后续站点增量补充，不等最慢的源。
+    tv.search(keyword: q, onUpdate: { items in
       DispatchQueue.main.async {
         guard generation == self.searchGeneration else { return }
         self.searching = false
         self.searchResults = items
       }
-    }
+    }, onFinish: {
+      DispatchQueue.main.async {
+        guard generation == self.searchGeneration else { return }
+        self.searching = false
+      }
+    })
   }
 
   // MARK: - 三分类切换（电影 / 电视剧 / 直播，同级）

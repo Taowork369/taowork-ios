@@ -2098,50 +2098,138 @@ final class TVRepository: ObservableObject {
 
   // MARK: - 搜索
 
-  /// 跨站点搜索（ac=detail&wd），与 v2 `MaccmsApi.search` 一致。
-  /// F4：单源模式只搜当前源；多源模式搜全部站点，用并发闸门限制在飞请求 ≤8，避免几十路同时发出。
-  func search(keyword: String, done: @escaping ([VodItem]) -> Void) {
+  /// 跨站点搜索（ac=detail&wd）— 渐进式返回。
+  ///
+  /// 旧实现等 DispatchGroup.notify（所有站点 + interactive 通道排队）才回调一次：
+  /// 15+ 源下慢源 6s 超时会排到 12s+，首屏长时间空白，调试桥 8s 直接超时。
+  /// 现在：首个有结果的站点 0.12s 内即刷新 UI，后续结果增量追加；
+  /// 单源 3.5s 超时、整轮 4.5s 硬收口，超时源写入退避供下一轮跳过。
+  func search(
+    keyword: String,
+    onUpdate: @escaping ([VodItem]) -> Void,
+    onFinish: (() -> Void)? = nil
+  ) {
     let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !q.isEmpty else { done([]); return }
+    guard !q.isEmpty else {
+      DispatchQueue.main.async { onUpdate([]); onFinish?() }
+      return
+    }
     // sites 本身就是当前生效源（单源/全部）解析出的站点集合；退避期内的死源直接跳过。
     let now = Date()
     let targets = sites.filter { site in
       guard let until = failedSites[site.api]?.addingTimeInterval(siteBackoff) else { return true }
       return until <= now
     }
-    guard !targets.isEmpty else { done([]); return }
+    guard !targets.isEmpty else {
+      DispatchQueue.main.async { onUpdate([]); onFinish?() }
+      return
+    }
 
-    // 去掉批次屏障：所有站点并发走 NetworkClient 的 interactive 通道（上限 8）。
-    var collected: [VodItem] = []
     let lock = NSLock()
-    let group = DispatchGroup()
+    var collected: [VodItem] = []
+    var seen: Set<String> = []
+    var settled = false
+    var latestSnapshot: [VodItem] = []
+    var flushWork: DispatchWorkItem?
+
+    func publish(_ snapshot: [VodItem]) {
+      DispatchQueue.main.async { onUpdate(snapshot) }
+    }
+
+    func schedulePublish() {
+      lock.lock()
+      flushWork?.cancel()
+      let work = DispatchWorkItem {
+        lock.lock()
+        let snapshot = latestSnapshot
+        lock.unlock()
+        publish(snapshot)
+      }
+      flushWork = work
+      lock.unlock()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    func finish() {
+      lock.lock()
+      guard !settled else { lock.unlock(); return }
+      settled = true
+      flushWork?.cancel()
+      let snapshot = latestSnapshot
+      lock.unlock()
+      DispatchQueue.main.async {
+        onUpdate(snapshot)
+        onFinish?()
+      }
+    }
+
+    // 4.5s 硬窗口：到点即收口，不让最后一个慢源拖住用户。
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 4.5) { finish() }
+
     for site in targets {
       guard let url = endpoint(site: site, params: ["ac": "detail", "wd": q]) else { continue }
-      group.enter()
       NetworkClient.shared.fetchText(
         url.absoluteString,
         cacheKey: site.api + "|search|" + q,
         ttl: NetworkClient.TTL.search,
         priority: .interactive,
-        timeout: 6,
+        timeout: 3.5,
         retries: 0
       ) { [weak self] text in
-        defer { group.leave() }
-        guard let strongSelf = self, let text, !text.isEmpty else { return }
+        guard let text, !text.isEmpty else {
+          lock.lock(); self?.failedSites[site.api] = Date(); lock.unlock()
+          return
+        }
+        guard let strongSelf = self else { return }
         let data = Data(text.utf8)
         let parsed = site.isXML
           ? strongSelf.parseItemsXML(data: data, base: site.api, site: site)
           : strongSelf.parseItemsJSON(data: data, base: site.api, site: site)
+        guard !parsed.isEmpty else { return }
         lock.lock()
-        collected.append(contentsOf: parsed)
+        guard !settled else { lock.unlock(); return }
+        for item in parsed where seen.insert(strongSelf.itemKey(item)).inserted {
+          collected.append(item)
+        }
+        // 标题命中关键词的排前面，避免无关结果占首屏。
+        latestSnapshot = strongSelf.rankSearchResults(collected, keyword: q)
         strongSelf.failedSites.removeValue(forKey: site.api)
         lock.unlock()
+        schedulePublish()
       }
     }
-    group.notify(queue: .main) {
-      var seen: Set<String> = []
-      done(collected.filter { seen.insert(self.itemKey($0)).inserted })
-    }
+  }
+
+  /// 兼容单次回调接口：首个有效结果或 4.5s 收口时回调一次，不再等全源。
+  func search(keyword: String, done: @escaping ([VodItem]) -> Void) {
+    let lock = NSLock()
+    var delivered = false
+    search(keyword: keyword, onUpdate: { items in
+      guard !items.isEmpty else { return }
+      lock.lock()
+      let first = !delivered
+      delivered = true
+      lock.unlock()
+      if first { done(items) }
+    }, onFinish: {
+      lock.lock()
+      let first = !delivered
+      delivered = true
+      lock.unlock()
+      if first { done([]) }
+    })
+  }
+
+  private func rankSearchResults(_ items: [VodItem], keyword: String) -> [VodItem] {
+    let q = keyword.lowercased()
+    return items.enumerated().sorted { a, b in
+      let na = a.element.name.lowercased()
+      let nb = b.element.name.lowercased()
+      let sa = na == q ? 2 : (na.contains(q) ? 1 : 0)
+      let sb = nb == q ? 2 : (nb.contains(q) ? 1 : 0)
+      if sa != sb { return sa > sb }
+      return a.offset < b.offset
+    }.map(\.element)
   }
 
   // MARK: - 详情 / 选集（cattv 交互：进详情 → 选线路 → 选集 → 系统播放器）

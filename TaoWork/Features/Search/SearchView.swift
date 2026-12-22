@@ -304,12 +304,17 @@ struct SearchView: View {
     let token = searchToken
     remoteResults = []
     isSearching = true
-    tv.search(keyword: q) { found in
+    tv.search(keyword: q, onUpdate: { found in
       DispatchQueue.main.async {
         guard token == self.searchToken else { return }
         self.remoteResults = found
         self.isSearching = false
       }
-    }
+    }, onFinish: {
+      DispatchQueue.main.async {
+        guard token == self.searchToken else { return }
+        self.isSearching = false
+      }
+    })
   }
 }
