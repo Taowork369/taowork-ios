@@ -141,6 +141,25 @@ jobs:
           echo "path=$APP" >> "$GITHUB_OUTPUT"
           echo "找到 app: $APP"
 
+      # 图标守卫：无图标的包 Assets.car 只有 ~18KB 且不含 AppIcon 字符串，
+      # 正常包 ~6MB。构建后立刻断言，杜绝再次静默产出 2.3MB 的坏包。
+      - name: Verify app icon compiled into Assets.car
+        run: |
+          APP="${{ steps.app.outputs.path }}"
+          CAR="$APP/Assets.car"
+          if [ ! -f "$CAR" ]; then echo "::error::Assets.car 缺失"; exit 1; fi
+          SIZE=$(stat -f%z "$CAR")
+          echo "Assets.car 大小: $SIZE bytes"
+          if ! strings "$CAR" | grep -q 'AppIcon'; then
+            echo "::error::Assets.car 不含 AppIcon，图标未编入（疑似缺 ASSETCATALOG_COMPILER_APPICON_NAME）"
+            exit 1
+          fi
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::Assets.car 仅 $SIZE bytes，远小于正常值(~6MB)，图标很可能丢失"
+            exit 1
+          fi
+          echo "图标校验通过：Assets.car 含 AppIcon 且大小正常"
+
       - name: Package ad-hoc signed IPA
         run: |
           rm -rf Payload
