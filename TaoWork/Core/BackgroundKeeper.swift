@@ -89,7 +89,10 @@ final class BackgroundKeeper {
 
   private func startEngine() {
     let engine = AVAudioEngine()
-    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    // 功耗优化：保活只需要音频会话保持活跃，不需要 CD 级采样率。
+    // 44100Hz 每秒约 44 次渲染回调、持续唤醒 CPU 与音频硬件；8000Hz 单声道静音
+    // 同样满足 UIBackgroundModes: audio 保活，回调频率降至约 1/5，显著降低待机功耗。
+    let format = AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1)!
     let silence = AVAudioSourceNode(format: format) { _, _, _, audioBufferList -> OSStatus in
       let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
       for buffer in buffers {

@@ -148,7 +148,8 @@ final class RelayClient: ObservableObject {
     stateLock.unlock()
     guard isStarted, gen == generation else { return }
     guard isForeground else {
-      scheduleNext(0.2, gen)
+      // 暂停态不需要 0.2s 高频空轮询，1s 兜底即可，避免无谓唤醒耗电。
+      scheduleNext(1.0, gen)
       return
     }
 

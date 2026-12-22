@@ -106,10 +106,49 @@ private final class CoverDataTask {
   init(_ task: Task<Data?, Never>) { self.task = task }
 }
 
+/// 解码并发闸门（对标大厂图片库）：Task.detached 无上限时会同时解码几十张大图，
+/// 造成内存尖峰与 CPU 争抢主线程。用异步计数信号量把并发解码限制在 3 个以内，
+/// 不阻塞 GCD/协作线程池线程（不用 DispatchSemaphore.wait 阻塞线程）。
+private final class DecodeGate {
+  private let limit = 3
+  private let lock = NSLock()
+  private var running = 0
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func acquire() async {
+    // 判定与入队必须在同一把锁内完成，否则 release 可能看到空 waiters 而丢名额。
+    await withCheckedContinuation { continuation in
+      lock.lock()
+      if running < limit {
+        running += 1
+        lock.unlock()
+        continuation.resume()
+      } else {
+        waiters.append(continuation)
+        lock.unlock()
+      }
+    }
+  }
+
+  func release() {
+    lock.lock()
+    if !waiters.isEmpty {
+      // 名额直接移交给下一个等待者，running 不变。
+      let next = waiters.removeFirst()
+      lock.unlock()
+      next.resume()
+    } else {
+      if running > 0 { running -= 1 }
+      lock.unlock()
+    }
+  }
+}
+
 /// 内存图片 + 原始字节 + URLCache + 磁盘缓存 + 请求合并。
 final class ImageCache {
   static let shared = ImageCache()
 
+  private let decodeGate = DecodeGate()
   private let memory = NSCache<NSString, UIImage>()
   /// 同一 URL 的原始字节：prefetch 与高清详情共用，避免重复下载。
   private let rawMemory = NSCache<NSString, NSData>()
@@ -139,6 +178,8 @@ final class ImageCache {
   /// 按 URL 合并，关键：尺寸不同不代表要下载两次。
   private var inFlight: [String: CoverDataTask] = [:]
   private var diskIndex: Set<String>?
+  /// 仅在 diskQueue 上读写：累计写入次数，每 24 次触发一次 LRU 裁剪。
+  private var writesSincePrune = 0
   /// 预热治理：单飞队列 + 已处理 URL 集合，避免同一 URL 反复预热 / 多个 detached Task 风暴。
   private var prefetchQueue: [String] = []
   private var prefetchedURLs: Set<String> = []
@@ -160,6 +201,8 @@ final class ImageCache {
         self.indexLock.lock()
         self.diskIndex = Set(names)
         self.indexLock.unlock()
+        // 启动时做一次 LRU 裁剪，防止长期积累占满磁盘。
+        self.pruneDiskCacheOnDiskQueue()
       }
     }
     NotificationCenter.default.addObserver(
@@ -209,9 +252,11 @@ final class ImageCache {
     // 紧随其后的 downsample 里 CGImageSourceCreateThumbnailAtIndex / UIGraphicsImageRenderer /
     // preparingForDisplay() 全部同步跑在主线程 —— TV 页 5 张 2160px 轮播 + 大量网格封面
     // 陆续解码，实测主线程阻塞 3.5~5s。放到 detached 后台解码，主线程只做 NSCache 写入。
+    await decodeGate.acquire()
     let image = await Task.detached(priority: .utility) {
       Self.downsample(data: data, maxPixel: maxPixel)
     }.value
+    await decodeGate.release()
     guard let image else { return nil }
     set(image, key: key, maxPixel: maxPixel)
     return image
@@ -363,6 +408,48 @@ final class ImageCache {
       self.indexLock.lock()
       self.diskIndex?.insert(path.lastPathComponent)
       self.indexLock.unlock()
+      // 每写入 24 张做一次 LRU 裁剪，均摊开销、不阻塞单次写入。
+      self.writesSincePrune += 1
+      if self.writesSincePrune >= 24 {
+        self.writesSincePrune = 0
+        self.pruneDiskCacheOnDiskQueue()
+      }
+    }
+  }
+
+  /// 磁盘封面缓存 LRU：超过 150MB 时按修改时间淘汰最旧文件，裁到 110MB。
+  /// 必须在 diskQueue 上调用（串行，无需额外锁）。
+  private func pruneDiskCacheOnDiskQueue() {
+    guard let dir = diskDir else { return }
+    guard let entries = try? FileManager.default.contentsOfDirectory(
+      at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+      options: [.skipsHiddenFiles]
+    ) else { return }
+    var items: [(url: URL, size: Int, date: Date)] = []
+    var total = 0
+    for url in entries {
+      guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+            let size = values.fileSize, let date = values.contentModificationDate else { continue }
+      items.append((url, size, date))
+      total += size
+    }
+    let maxBytes = 150 * 1024 * 1024
+    let targetBytes = 110 * 1024 * 1024
+    guard total > maxBytes else { return }
+    items.sort { $0.date < $1.date }
+    var evictedNames: [String] = []
+    for item in items {
+      if total <= targetBytes { break }
+      if (try? FileManager.default.removeItem(at: item.url)) != nil {
+        evictedNames.append(item.url.lastPathComponent)
+        total -= item.size
+      }
+    }
+    if !evictedNames.isEmpty {
+      let removed = Set(evictedNames)
+      indexLock.lock()
+      diskIndex?.subtract(removed)
+      indexLock.unlock()
     }
   }
 

@@ -196,6 +196,12 @@ final class HangWatch {
 
   private func loop() {
     while true {
+      // 功耗优化：后台不做主线程 ping（后台无需响应 UI，且保活期间每 0.5s 唤醒
+      // 主线程/utility 队列会白白耗电）。后台每 5s 检查一次场景状态即可。
+      if UIApplication.shared.applicationState == .background {
+        usleep(5_000_000)
+        continue
+      }
       let sem = DispatchSemaphore(value: 0)
       let begin = Date()
       DispatchQueue.main.async { sem.signal() }
