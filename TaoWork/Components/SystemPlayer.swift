@@ -269,7 +269,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
       stallObservers.append(center.addObserver(
         forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
       ) { [weak self] note in
-        let err = note.userInfo?[AVPlayerItem.failedToPlayToEndTimeErrorKey] as? Error
+        let err = note.userInfo?["AVPlayerItemFailedToPlayToEndTimeErrorKey"] as? Error
         let msg = err?.localizedDescription ?? "视频加载失败"
         DebugLog.shared.add("player", "failedToPlay \(msg)")
         DispatchQueue.main.async { self?.controller?.errorMessage = msg }
