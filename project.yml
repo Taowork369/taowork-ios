@@ -2,18 +2,18 @@ name: TaoWork
 options:
   bundleIdPrefix: com.taowork
   deploymentTarget:
-    iOS: '15.0'
+    iOS: '16.0'
   generateEmptyDirectories: true
   groupSortPosition: top
 
 settings:
   base:
     PRODUCT_NAME: TaoWork
-    MARKETING_VERSION: '3.0.2'
-    CURRENT_PROJECT_VERSION: '3'
+    MARKETING_VERSION: '3.0.0'
+    CURRENT_PROJECT_VERSION: '1'
     SWIFT_VERSION: '5.10'
     TARGETED_DEVICE_FAMILY: '1'
-    IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    IPHONEOS_DEPLOYMENT_TARGET: '16.0'
     GENERATE_INFOPLIST_FILE: NO
     INFOPLIST_FILE: TaoWork/Resources/Info.plist
     # 关键：让 xcodebuild 必然给 actool 传 --app-icon AppIcon，否则 appiconset 不会被
@@ -32,6 +32,28 @@ settings:
     SWIFT_EMIT_LOC_STRINGS: YES
 
 targets:
+  # Music 板块：完整移植 kumone 的 iOS 核心（独立静态库，避免与宿主类型重名）。
+  KumoneCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: TaoWork/Music/KumoneCore/Sources
+      - path: TaoWork/Music/KumoneCore/ObjC
+      - path: TaoWork/Music/KumoneCore/DSP
+    settings:
+      base:
+        PRODUCT_NAME: KumoneCore
+        PRODUCT_BUNDLE_IDENTIFIER: com.taowork.KumoneCore
+        SWIFT_VERSION: '5.10'
+        IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+        DEFINES_MODULE: YES
+        CLANG_ENABLE_MODULES: YES
+        # 让 KumoneCore 内的 `import KumoneObjC` / `import KumoneAudioDSP` 解析到本地 Clang 模块。
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge
+        HEADER_SEARCH_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge $(SRCROOT)/TaoWork/Music/KumoneCore/ObjC/include $(SRCROOT)/TaoWork/Music/KumoneCore/DSP/include
+        SWIFT_OBJC_INTERFACE_HEADER_NAME: ''
+        SKIP_INSTALL: NO
+        CODE_SIGNING_ALLOWED: NO
   TaoWork:
     type: application
     platform: iOS
@@ -39,17 +61,22 @@ targets:
       - path: TaoWork
         excludes:
           - Resources/Info.plist
+          - Music/KumoneCore
     resources:
       - path: TaoWork/Resources/Assets.xcassets
+      - path: TaoWork/Music/KumoneCore/Resources
+    dependencies:
+      - target: KumoneCore
+        embed: true
     info:
       path: TaoWork/Resources/Info.plist
       properties:
         CFBundleDisplayName: Tao work
         CFBundleIdentifier: com.taowork.taowork
-        CFBundleVersion: '3'
-        CFBundleShortVersionString: '3.0.2'
+        CFBundleVersion: '2'
+        CFBundleShortVersionString: '3.0.1'
         # 构建指纹：用于在真机状态里一眼确认装机版本，避免「以为装了新版」误判。
-        TWBuildTag: '20261222.favcards'
+        TWBuildTag: '20261222.gesture'
         # 显式声明 AppIcon：否则 xcodegen 重建 Info.plist 时可能丢失图标声明，
         # 导致 IPA 资源包无图标（Assets.car 从 6.2MB 掉到 18KB、包从 7.8MB 变 2.3MB）。
         CFBundleIcons:
