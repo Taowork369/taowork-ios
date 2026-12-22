@@ -171,12 +171,15 @@ final class DoubanDiscoveryService: ObservableObject {
     return subjects.compactMap { s in
       guard let id = s["id"] as? String, !id.isEmpty,
             let name = s["title"] as? String, !name.isEmpty else { return nil }
-      return DiscoveryTitle(
-        id: id,
-        name: name,
-        rating: (s["rate"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-        cover: (s["cover"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      )
+        // 保留豆瓣原始 s_ratio_poster（竖版海报）。MMPosterLoader 会按 maxPixel
+        // 统一升级到 l_ratio_poster，网格与详情走同一条升级路径，封面天然一致。
+        // 切勿在这里换成 large —— large 是横向剧照，会导致列表/详情封面错乱。
+        return DiscoveryTitle(
+          id: id,
+          name: name,
+          rating: (s["rate"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+          cover: (s["cover"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
   }
 

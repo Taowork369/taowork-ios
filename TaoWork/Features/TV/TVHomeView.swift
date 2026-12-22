@@ -51,7 +51,9 @@ struct TVHomeView: View {
       ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
           VStack(alignment: .leading, spacing: 0) {
-            searchBar.id("tvTop")
+            // 顶部行（影院标题 + 最近播放）在内容流内，跟随滚动，不悬浮遮挡内容。
+            topHeaderRow.id("tvTop")
+            searchBar
             // 直播分类不展示电影/剧集的新作品轮播，避免内容错配；
             // 电影 / 电视剧才显示豆瓣真实新片轮播。
             if tab != Tab.live.rawValue { heroStage }
@@ -74,7 +76,8 @@ struct TVHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .xiaodouScrollTop)) { _ in
           withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
         }
-        .overlay(alignment: .top) { floatingHeader }
+        // 悬浮层只留左上角返回按钮（44pt），其余操作都在内容流内，消除穿模遮挡。
+        .overlay(alignment: .topLeading) { floatingBackButton }
       }
     }
     .navigationBarHidden(true)
@@ -212,7 +215,50 @@ struct TVHomeView: View {
         .stroke(theme.hairline, lineWidth: 0.5)
     )
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, max(56, ScreenMetrics.topSafeInset + 48))
+    .padding(.top, 4)
+  }
+
+  /// 内容流顶部行：影院标题 + 最近播放。随内容滚动，不悬浮、不遮挡海报。
+  private var topHeaderRow: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Text("影院")
+        .font(AppFont.title(.bold))
+        .foregroundStyle(theme.primaryText)
+      Spacer(minLength: 4)
+      Button { showHistory = true } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "clock.arrow.circlepath")
+            .font(.system(size: 14, weight: .semibold))
+          Text("历史")
+            .font(AppFont.callout(.medium))
+        }
+        .foregroundStyle(theme.secondaryText)
+        .frame(height: 34)
+        .padding(.horizontal, 10)
+        .background(theme.secondaryFill, in: Capsule())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("最近播放")
+    }
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    // 给状态栏 + 左上角悬浮返回按钮留出安全空间。
+    .padding(.top, ScreenMetrics.topSafeInset + 4)
+    .padding(.bottom, 4)
+  }
+
+  /// 唯一悬浮元素：左上角返回按钮，固定在顶部，不改变内容层布局。
+  private var floatingBackButton: some View {
+    Button { router.openTV = false } label: {
+      Image(systemName: "chevron.left")
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(theme.primaryText)
+        .frame(width: 40, height: 40)
+        .background(.regularMaterial, in: Circle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("返回首页")
+    .padding(.leading, DesignToken.Layout.contentInset - 6)
+    .padding(.top, ScreenMetrics.topSafeInset - 2)
   }
 
   private func runSearch() {
@@ -256,6 +302,14 @@ struct TVHomeView: View {
     .padding(.top, 18)
     .frame(maxWidth: .infinity, alignment: .center)
   }
+
+  /// 两列海报网格的固定尺寸：屏宽减去左右边距与列间距后二等分，高度按 2:3。
+  /// 用确定值而非 aspectRatio + infinity，保证每张封面加载前后尺寸完全一致。
+  private var posterWidth: CGFloat {
+    let w = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) - DesignToken.Layout.contentInset * 2 - 12
+    return floor(w / 2)
+  }
+  private var posterHeight: CGFloat { floor(posterWidth * 3.0 / 2.0) }
 
   // MARK: - 电影 / 电视剧：豆瓣动态标签 + 超清海报网格
   private var discoverySection: some View {
@@ -302,10 +356,12 @@ struct TVHomeView: View {
           ForEach(discovery.titles) { title in
             Button { openDiscoveryTitle(title) } label: {
               VStack(alignment: .leading, spacing: 6) {
+                // 固定容器尺寸（2:3），封面一律 scaledToFill 填满：无论源图横竖，
+                // 所有格子高度一致，加载前后不跳动（HIG: 避免布局在内容加载后漂移）。
                 ZStack(alignment: .topTrailing) {
-                  CoverImage(urlString: title.cover, cornerRadius: DesignToken.Radius.standard, maxPixel: 1600)
-                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                    .frame(maxWidth: .infinity).clipped()
+                  CoverImage(urlString: title.cover, cornerRadius: 0, maxPixel: 1200)
+                    .frame(width: posterWidth, height: posterHeight)
+                    .clipped()
                     .cornerRadius(DesignToken.Radius.standard)
                   if !title.rating.isEmpty {
                     Text(title.rating)
@@ -314,8 +370,10 @@ struct TVHomeView: View {
                       .background(Color.black.opacity(0.6), in: Capsule()).padding(6)
                   }
                 }
+                .frame(width: posterWidth, height: posterHeight)
                 Text(title.name).font(AppFont.callout(.medium))
                   .foregroundStyle(theme.primaryText).lineLimit(1)
+                  .frame(width: posterWidth, alignment: .leading)
               }
             }
             .buttonStyle(PressableCard())
@@ -336,9 +394,10 @@ struct TVHomeView: View {
     if let matched = TVRepository.shared.items.first(where: {
       Self.normalized($0.name) == Self.normalized(title.name)
     }) {
-      // 透传豆瓣封面：列表看到的海报与详情页首屏保持一致，避免封面突变。
+      // 透传豆瓣封面：直接用列表那张原始 URL（loader 按同一规则升级），
+      // 保证「列表看到的」与「点进去详情的」是同一张图，不再二次换链接。
       router.detailRequest = XiaoDouDetailRequest(
-        item: matched, episode: nil, coverOverride: Self.upscaledCover(title.cover)
+        item: matched, episode: nil, coverOverride: title.cover
       )
     } else {
       searchText = title.name
@@ -496,18 +555,12 @@ struct TVHomeView: View {
       Self.normalized($0.name) == Self.normalized(entry.name)
     }) {
       router.detailRequest = XiaoDouDetailRequest(
-        item: matched, episode: nil, coverOverride: Self.upscaledCover(entry.cover)
+        item: matched, episode: nil, coverOverride: entry.cover
       )
     } else {
       searchText = entry.name
       runSearch()
     }
-  }
-
-  /// 豆瓣 s_ratio_poster 缩略图升级为 large 超清，供详情页沿用列表封面时保持清晰。
-  private static func upscaledCover(_ url: String) -> String {
-    guard !url.isEmpty else { return url }
-    return url.replacingOccurrences(of: "s_ratio_poster", with: "large")
   }
 
   private var heroHeight: CGFloat {
@@ -540,12 +593,7 @@ struct TVHomeView: View {
         if !entry.rating.isEmpty {
           Text("豆瓣 \(entry.rating)").font(AppFont.callout()).foregroundStyle(.white.opacity(0.75))
         }
-        HStack(spacing: 8) {
-          Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
-          Text("查看 / 播放").font(AppFont.callout(.semibold))
-        }
-        .foregroundStyle(.black).padding(.horizontal, 20).frame(height: 42)
-        .background(Capsule().fill(.white)).padding(.top, 4)
+        // 播放按钮已移除：整张轮播卡即点击区，文案只提示「点按查看」，避免误导为直接播放。
       }
       .padding(.horizontal, DesignToken.Layout.contentInset).padding(.bottom, 30)
     }
@@ -580,40 +628,9 @@ struct TVHomeView: View {
     .frame(height: heroHeight)
   }
 
-  // MARK: - 顶部悬浮导航（返回 / 影院 / 最近播放）
-  /// 设计收紧：整条玻璃容器，去掉右上角源管理入口与三个碎片胶囊。
-  /// 玻璃只用于悬浮功能层（HIG two-layer），内容层一律实色。
-  private var floatingHeader: some View {
-    HStack(spacing: 8) {
-      Button { router.openTV = false } label: {
-        Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(theme.primaryText)
-          .frame(width: 40, height: 40).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain).accessibilityLabel("返回首页")
+  // MARK: - 最近播放（顶部行「历史」按钮弹出）
 
-      Text("影院")
-        .font(AppFont.title(.bold))
-        .foregroundStyle(theme.primaryText)
 
-      Spacer(minLength: 4)
-
-      Button { showHistory = true } label: {
-        Image(systemName: "clock.arrow.circlepath").font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(theme.primaryText)
-          .frame(width: 40, height: 40).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain).accessibilityLabel("最近播放")
-    }
-    .padding(.horizontal, 8)
-    .frame(height: 48)
-    .background(.regularMaterial, in: Capsule())
-    .overlay(Capsule().stroke(theme.hairline, lineWidth: 0.5))
-    .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, max(6, ScreenMetrics.topSafeInset - 8))
-  }
-
-  // MARK: - 最近播放（右上角时钟弹出）
   private var historySheet: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
