@@ -52,6 +52,11 @@ targets:
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge
         HEADER_SEARCH_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge $(SRCROOT)/TaoWork/Music/KumoneCore/ObjC/include $(SRCROOT)/TaoWork/Music/KumoneCore/DSP/include
         SWIFT_OBJC_INTERFACE_HEADER_NAME: ''
+        # 关键：XcodeGen 默认把 framework 安装名写成 /Library/Frameworks/...，
+        # 嵌入 app 后 dyld 在真机上找不到该绝对路径，启动即闪退。
+        # 必须改为 @rpath，配合宿主 LD_RUNPATH_SEARCH_PATHS 从 app/Frameworks 加载。
+        DYLIB_INSTALL_NAME_BASE: '@rpath'
+        INSTALL_PATH: '@rpath'
         SKIP_INSTALL: NO
         CODE_SIGNING_ALLOWED: NO
     # 独立 Info.plist：否则会继承宿主 base 的 INFOPLIST_FILE（bundle id 为
@@ -118,6 +123,8 @@ targets:
       path: TaoWork/TaoWork.entitlements
       properties: {}
     settings:
+      base:
+        LD_RUNPATH_SEARCH_PATHS: '$(inherited) @executable_path/Frameworks @loader_path/Frameworks'
       configs:
         Debug:
           CODE_SIGNING_ALLOWED: NO
