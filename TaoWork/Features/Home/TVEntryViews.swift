@@ -23,21 +23,20 @@ struct FavoritesView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         if items.isEmpty {
-            emptyState("还没有收藏的影片，在详情页点右上角爱心即可加入")
-          } else {
-            LazyVGrid(columns: columns, spacing: 16) {
-              ForEach(items, id: \.id) { item in
-                NavigationLink(destination: DetailView(item: item)) {
-                  entryCard(item)
-                }
-                .buttonStyle(PressableCard())
+          emptyState("还没有收藏的影片，在详情页点右上角爱心即可加入")
+        } else {
+          LazyVGrid(columns: columns, spacing: 16) {
+            ForEach(items, id: \.id) { item in
+              NavigationLink(destination: DetailView(item: item)) {
+                entryCard(item)
               }
+              .buttonStyle(PressableCard())
             }
-            .padding(.horizontal, DesignToken.Layout.contentInset)
           }
+          .padding(.horizontal, DesignToken.Layout.contentInset)
         }
-        .padding(.bottom, 32)
       }
+      .padding(.bottom, 32)
     }
     .background(theme.canvas.ignoresSafeArea())
     // 系统原生导航栏：自带返回箭头、iOS 边缘侧滑返回与 Liquid Glass 材质。
@@ -88,51 +87,50 @@ struct TVHistoryView: View {
     ScrollView(.vertical, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         if history.entries.isEmpty {
-            VStack(spacing: 12) {
-              Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 32)).foregroundStyle(theme.tertiaryText)
-              Text("还没有播放记录")
-                .font(.system(size: DesignToken.Typography.footnote))
-                .foregroundStyle(theme.secondaryText)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 80)
-          } else {
-            LazyVStack(spacing: 10) {
-              ForEach(history.entries, id: \.id) { entry in
-                NavigationLink(destination: DetailView(item: entry.toVodItem())) {
-                  HStack(spacing: 12) {
-                    CoverImage(urlString: entry.pic, cornerRadius: DesignToken.Radius.standard)
-                      .frame(width: 54, height: 76)
-                      .clipped()
-                      .cornerRadius(DesignToken.Radius.standard)
-                    VStack(alignment: .leading, spacing: 4) {
-                      Text(entry.name)
-                        .font(.system(size: DesignToken.Typography.body, weight: .medium))
-                        .foregroundStyle(theme.primaryText)
-                        .lineLimit(2)
-                      if !entry.category.isEmpty {
-                        Text(entry.category)
-                          .font(.system(size: DesignToken.Typography.caption))
-                          .foregroundStyle(theme.tertiaryText)
-                      }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                      .font(.system(size: 12, weight: .semibold))
-                      .foregroundStyle(theme.tertiaryText)
-                  }
-                  .padding(10)
-                  .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
-                }
-                .buttonStyle(PressableCard())
-              }
-            }
-            .padding(.horizontal, DesignToken.Layout.contentInset)
+          VStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+              .font(.system(size: 32)).foregroundStyle(theme.tertiaryText)
+            Text("还没有播放记录")
+              .font(.system(size: DesignToken.Typography.footnote))
+              .foregroundStyle(theme.secondaryText)
           }
+          .frame(maxWidth: .infinity)
+          .padding(.top, 80)
+        } else {
+          LazyVStack(spacing: 10) {
+            ForEach(history.entries, id: \.id) { entry in
+              NavigationLink(destination: DetailView(item: entry.toVodItem())) {
+                HStack(spacing: 12) {
+                  CoverImage(urlString: entry.pic, cornerRadius: DesignToken.Radius.standard)
+                    .frame(width: 54, height: 76)
+                    .clipped()
+                    .cornerRadius(DesignToken.Radius.standard)
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.name)
+                      .font(.system(size: DesignToken.Typography.body, weight: .medium))
+                      .foregroundStyle(theme.primaryText)
+                      .lineLimit(2)
+                    if !entry.category.isEmpty {
+                      Text(entry.category)
+                        .font(.system(size: DesignToken.Typography.caption))
+                        .foregroundStyle(theme.tertiaryText)
+                    }
+                  }
+                  Spacer(minLength: 4)
+                  Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.tertiaryText)
+                }
+                .padding(10)
+                .background(theme.panel, in: RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+              }
+              .buttonStyle(PressableCard())
+            }
+          }
+          .padding(.horizontal, DesignToken.Layout.contentInset)
         }
-        .padding(.bottom, 32)
       }
+      .padding(.bottom, 32)
     }
     .background(theme.canvas.ignoresSafeArea())
     // 系统原生导航栏：自带返回箭头、iOS 边缘侧滑返回与 Liquid Glass 材质。
