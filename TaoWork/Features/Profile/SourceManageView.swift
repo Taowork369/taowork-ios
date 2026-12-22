@@ -54,8 +54,14 @@ struct SourceManageView: View {
   }
 
   private var cards: [SourceCard] {
+    // 关键修复：savedSources()/savedLiveSources() 是普通方法（直读 UserDefaults），
+    // 本身不构成 SwiftUI 观察依赖。删除后 TVRepository 只改 sourceRevision，
+    // 若这里不读它，body 不会重算 → 已删源仍留在界面上，表现为"删除失败"。
+    // revision 仅用于触发依赖追踪，不参与业务逻辑。
+    let revision = tv.sourceRevision
     let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
     var out: [SourceCard] = []
+    _ = revision
     for s in tv.savedSources() {
       let name = s.name.isEmpty ? Self.displayName(for: s.input) : s.name
       out.append(SourceCard(id: s.input, name: name, url: s.input, live: false,
@@ -329,6 +335,8 @@ struct SourceManageView: View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
           ForEach(cards) { card in sourceCard(card) }
         }
+        // 双保险：源注册表版本变化时强制重建网格，杜绝删除后旧卡片残留。
+        .id(tv.sourceRevision)
         if editMode {
           Button(role: .destructive) {
             showDeleteConfirm = true

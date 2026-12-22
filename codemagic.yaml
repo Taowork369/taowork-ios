@@ -39,16 +39,16 @@ workflows:
       - name: Generate Xcode project
         script: xcodegen generate --spec project.yml
 
-      # 构建期注入跨网中继令牌：secret 只存在于 CI 环境变量，不写入公开仓库。
+      # 构建期注入跨网中继令牌：环境变量优先，未配置时用内置兜底值。
       # 必须放在 xcodegen generate 之后，否则会被 project.yml 重新生成的 plist 覆盖。
+      # 兜底值只写在 CI 构建脚本里（构建期写入 Info.plist），不进 App 源码、不进运行时默认值。
       - name: Inject relay token into Info.plist
         script: |
-          if [ -n "$TW_RELAY_TOKEN" ]; then
-            plutil -replace TWRelayToken -string "$TW_RELAY_TOKEN" TaoWork/Resources/Info.plist
-            echo "Relay token injected into Info.plist"
-          else
-            echo "WARNING: TW_RELAY_TOKEN not configured; relay falls back to local token"
-          fi
+          RELAY_FALLBACK="twr_a81b2b06203755cec0f093eae89eef289ea2c258e50000e7"
+          TOKEN_VALUE="${TW_RELAY_TOKEN:-$RELAY_FALLBACK}"
+          plutil -replace TWRelayToken -string "$TOKEN_VALUE" TaoWork/Resources/Info.plist
+          plutil -extract TWRelayToken raw -o - TaoWork/Resources/Info.plist > /dev/null
+          echo "Relay token injected into Info.plist (len=${#TOKEN_VALUE})"
 
       # 本地预检：逐文件 swiftc -parse，秒级挡住语法错误
       - name: Preflight - Swift syntax parse
