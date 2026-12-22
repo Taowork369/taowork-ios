@@ -1,0 +1,8 @@
+module KumoneObjC {
+  header "KumoneObjC.h"
+  export *
+}
+module KumoneAudioDSP {
+  header "KumoneAudioDSP.h"
+  export *
+}
