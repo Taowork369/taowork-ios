@@ -101,6 +101,27 @@ final class XiaoDouCommand {
 
   // MARK: - 数据映射
 
+  /// 影片解析顺序：当前已加载片源 → 播放历史 → 我的喜欢。
+  /// 历史/收藏里保存的是完整条目，不依赖当前 TV 列表是否已加载该片，
+  /// 避免「从历史点播提示未找到可播放影片」。
+  private func resolveVodItem(id: String, name: String, siteKey: String = "") -> VodItem? {
+    let pools: [[VodItem]] = [
+      TVRepository.shared.items,
+      WatchHistory.shared.entries.map { $0.toVodItem() },
+      FavoriteStore.shared.entries.map { $0.toVodItem() }
+    ]
+    for pool in pools {
+      if let hit = pool.first(where: {
+        (!id.isEmpty && $0.id == id)
+          || (!siteKey.isEmpty && !name.isEmpty && $0.siteApi == siteKey && $0.name == name)
+      }) { return hit }
+    }
+    for pool in pools {
+      if !name.isEmpty, let hit = pool.first(where: { $0.name == name }) { return hit }
+    }
+    return nil
+  }
+
   private func itemDict(_ item: VodItem) -> [String: Any] {
     [
       "id": item.id, "name": item.name, "pic": item.pic,
@@ -472,11 +493,7 @@ final class XiaoDouCommand {
       let name = str(params, ["name", "keyword", "wd", "q", "title"])
       let id = str(params, ["id", "vod_id"])
       let siteKey = str(params, ["siteKey", "siteApi", "site"])
-      let pool = tv.items
-      let matched = pool.first { item in
-        (!id.isEmpty && item.id == id)
-          || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
-      } ?? pool.first { !name.isEmpty && $0.name == name }
+      let matched = resolveVodItem(id: id, name: name, siteKey: siteKey)
       guard let item = matched else {
         logged(fail("未找到对应影片，请先用 tv.search 获取 id / siteApi / name"))
         return
@@ -507,10 +524,7 @@ final class XiaoDouCommand {
       let name = str(params, ["name", "keyword", "wd", "q", "title"])
       let id = str(params, ["id", "vod_id"])
       let siteKey = str(params, ["siteKey", "siteApi", "site"])
-      let matched = tv.items.first { item in
-        (!id.isEmpty && item.id == id)
-          || (!siteKey.isEmpty && item.siteApi == siteKey && !name.isEmpty && item.name == name)
-      } ?? tv.items.first { !name.isEmpty && $0.name == name }
+      let matched = resolveVodItem(id: id, name: name, siteKey: siteKey)
       guard let item = matched else { logged(fail("未找到对应影片")); return }
       let episode = str(params, ["episode", "ep", "title"])
       onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
@@ -521,8 +535,7 @@ final class XiaoDouCommand {
     case "tv.play":
       let name = str(params, ["name", "keyword", "wd", "q", "title"])
       let id = str(params, ["id", "vod_id"])
-      let matched = tv.items.first { !id.isEmpty && $0.id == id }
-        ?? tv.items.first { !name.isEmpty && $0.name == name }
+      let matched = resolveVodItem(id: id, name: name)
       guard let item = matched else { logged(fail("未找到可播放影片")); return }
       let episode = str(params, ["episode", "ep"])
       onMain { router.openDetail(item, episode: episode.isEmpty ? nil : episode) }
@@ -537,8 +550,7 @@ final class XiaoDouCommand {
     case "tv.favorite":
       let name = str(params, ["name", "keyword", "wd", "q"])
       let id = str(params, ["id", "vod_id"])
-      let matched = tv.items.first { !id.isEmpty && $0.id == id }
-        ?? tv.items.first { !name.isEmpty && $0.name == name }
+      let matched = resolveVodItem(id: id, name: name)
       guard let item = matched else { logged(fail("未找到对应影片")); return }
       let added = FavoriteStore.shared.toggle(item)
       onMain { router.notify(added ? "已收藏" : "已取消收藏") }

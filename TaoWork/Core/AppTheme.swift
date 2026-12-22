@@ -45,23 +45,25 @@ enum DesignToken {
   }
 
   enum Layout {
-    /// 页面左右安全边距，Kumone contentInset = 24。
-    static let contentInset: CGFloat = 20
-    /// 分区之间的间距，Kumone iOS sectionSpacing = 20。
-    static let sectionSpacing: CGFloat = 26
-    /// 分区标题到卡片的间距，Kumone sectionHeaderSpacing = 10。
-    static let sectionHeaderSpacing: CGFloat = 12
-    /// shelf 卡片宽度，Kumone cardSize = 160。
-    static let cardSize: CGFloat = 160
+    /// 页面左右安全边距（HIG layout.md › Guides and safe areas：标准 24pt 边距）。
+    static let contentInset: CGFloat = 24
+    /// 分区之间的留白：负空间区分不同内容分组（HIG layout.md › Visual hierarchy）。
+    static let sectionSpacing: CGFloat = 34
+    /// 分区标题到卡片的间距。
+    static let sectionHeaderSpacing: CGFloat = 16
+    /// 横向 shelf 卡片间距：给每张封面足够呼吸空间（HIG collections.md › Best practices）。
+    static let shelfSpacing: CGFloat = 22
+    /// shelf 卡片宽度：由 160 缩至 138，让首页更疏朗、同类卡片更多留白。
+    static let cardSize: CGFloat = 138
     /// 影视海报标准比例 2:3（宽:高 = 0.667）。所有影片封面统一按此比例裁切，
     /// 避免正方形拉伸导致「封面不规范」（HIG：保持素材原始宽高比）。
     static let posterAspect: CGFloat = 2.0 / 3.0
     /// 按卡片宽度推算海报高度。
     static func posterHeight(width: CGFloat) -> CGFloat { width / posterAspect }
-    /// 入口卡（报数/工时）宽度，比普通卡片略宽。
-    static let entryCardWidth: CGFloat = 182
-    /// 封面 shelf 行高（封面 + 标题 + 副标题），Kumone coverShelfHeight = 206。
-    static let coverShelfHeight: CGFloat = 218
+    /// 入口卡宽度，随卡片整体缩小并保持略宽于普通卡片。
+    static let entryCardWidth: CGFloat = 156
+    /// 封面 shelf 行高（封面 + 标题 + 副标题）。
+    static let coverShelfHeight: CGFloat = 192
     /// 歌手圆形 shelf 行高，Kumone artistShelfHeight = 160。
     static let artistShelfHeight: CGFloat = 160
     /// 悬浮 Dock 高度：56pt 内容 + 2×4pt inset = 64（Kumone FloatingChrome.tabBarHeight）。

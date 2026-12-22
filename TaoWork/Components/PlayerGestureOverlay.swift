@@ -1,11 +1,15 @@
 import SwiftUI
 import UIKit
+import AVFoundation
+import MediaPlayer
 
 /// 播放器手势的居中临时反馈。
 enum PlayerGestureFeedback: Equatable {
   case playPause(Bool)
   case speed(Float)
   case seek(Double)
+  case volume(Float)
+  case brightness(CGFloat)
   case none
 }
 
@@ -17,7 +21,8 @@ enum PlayerGestureFeedback: Equatable {
 /// - 双击：播放 / 暂停
 /// - 长按（0.45s）：按住 2.0x 倍速，松手恢复原倍速
 /// - 左右滑动：快退 / 快进（松手提交 seek）
-/// - 向下拖动：关闭播放器（与 SystemPlayer 的下拉返回语义一致）
+/// - 竖向滑动：左半屏调亮度、右半屏调音量（顶部 22% 向下拖为关闭）
+/// - 顶部向下拖动：关闭播放器（与 SystemPlayer 的下拉返回语义一致）
 struct PlayerGestureOverlay: UIViewRepresentable {
   let controller: PlayerController
   var onClose: (() -> Void)?
@@ -83,8 +88,22 @@ struct PlayerGestureOverlay: UIViewRepresentable {
     private var seekAnchor: Double = 0
     private var seekDelta: Double = 0
     private var isHorizontalSeek = false
+    private var isVerticalAdjust = false
+    private var verticalMode: VerticalMode = .brightness
+    private var adjustStartY: CGFloat = 0
+    private var startBrightness: CGFloat = 0.5
+    private var startVolume: Float = 0.5
     private var panStartY: CGFloat = 0
+    private var panStartX: CGFloat = 0
     private var longPressDidFire = false
+    /// 系统音量唯一合法入口：MPVolumeView 自带的 UISlider（非私有 API）。
+    private lazy var volumeView: MPVolumeView = {
+      let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+      v.showsRouteButton = false
+      return v
+    }()
+
+    private enum VerticalMode { case brightness, volume, close }
 
     init(
       controller: PlayerController,
@@ -104,8 +123,8 @@ struct PlayerGestureOverlay: UIViewRepresentable {
       guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
       let v = pan.velocity(in: view)
       let horizontal = abs(v.x) >= 140 && abs(v.x) > abs(v.y) * 1.6
-      let downward = v.y >= 180 && v.y > abs(v.x) * 1.6
-      return horizontal || downward
+      let vertical = abs(v.y) >= 180 && abs(v.y) > abs(v.x) * 1.6
+      return horizontal || vertical
     }
 
     func gestureRecognizer(
@@ -160,11 +179,15 @@ struct PlayerGestureOverlay: UIViewRepresentable {
       switch gesture.state {
       case .began:
         isHorizontalSeek = false
+        isVerticalAdjust = false
         seekDelta = 0
-        panStartY = gesture.location(in: view).y
+        let loc = gesture.location(in: view)
+        panStartY = loc.y
+        panStartX = loc.x
 
       case .changed:
-        if !isHorizontalSeek, abs(t.x) > 24, abs(t.x) > abs(t.y) * 1.2 {
+        if !isHorizontalSeek, !isVerticalAdjust,
+           abs(t.x) > 24, abs(t.x) > abs(t.y) * 1.2 {
           isHorizontalSeek = true
           seekAnchor = controller.progress
         }
@@ -173,6 +196,34 @@ struct PlayerGestureOverlay: UIViewRepresentable {
           let usableWidth = max(160, view.bounds.width * 0.75)
           seekDelta = Double(t.x / usableWidth) * span
           onFeedback(.seek(seekDelta))
+          return
+        }
+        // 竖向手势：顶部 22% 向下拖为关闭；其余区域左半屏调亮度、右半屏调音量。
+        if !isVerticalAdjust, abs(t.y) > 24, abs(t.y) > abs(t.x) * 1.2 {
+          isVerticalAdjust = true
+          adjustStartY = t.y
+          startBrightness = UIScreen.main.brightness
+          startVolume = AVAudioSession.sharedInstance().outputVolume
+          if panStartY < view.bounds.height * 0.22, t.y > 0 {
+            verticalMode = .close
+          } else {
+            verticalMode = panStartX < view.bounds.width * 0.5 ? .brightness : .volume
+          }
+        }
+        if isVerticalAdjust, verticalMode != .close {
+          let delta = -t.y / max(180, view.bounds.height * 0.55)
+          switch verticalMode {
+          case .brightness:
+            let value = min(1, max(0, startBrightness + delta))
+            UIScreen.main.brightness = value
+            onFeedback(.brightness(value))
+          case .volume:
+            let value = min(1, max(0, startVolume + Float(delta)))
+            setSystemVolume(value)
+            onFeedback(.volume(value))
+          case .close:
+            break
+          }
         }
 
       case .ended:
@@ -185,22 +236,27 @@ struct PlayerGestureOverlay: UIViewRepresentable {
           onFeedback(.none)
           return
         }
-        // 向下拖动超过阈值 + 纵向主导 + 起点在上 70% 区域 → 关闭返回。
-        let downward = t.y > 90
-        let mostlyVertical = t.y > abs(t.x) * 1.2
-        let fromUpper = panStartY < view.bounds.height * 0.7
-        if downward, mostlyVertical, fromUpper {
+        if isVerticalAdjust, verticalMode == .close,
+           t.y - adjustStartY > 90, t.y > abs(t.x) * 1.2 {
           if let onClose { onClose() }
         }
+        isVerticalAdjust = false
+        onFeedback(.none)
 
       case .cancelled, .failed:
         isHorizontalSeek = false
+        isVerticalAdjust = false
         seekDelta = 0
         onFeedback(.none)
 
       default:
         break
       }
+    }
+
+    private func setSystemVolume(_ value: Float) {
+      guard let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider else { return }
+      slider.value = value
     }
   }
 }

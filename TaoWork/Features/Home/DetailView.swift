@@ -133,6 +133,7 @@ struct DetailView: View {
       ToolbarItemGroup(placement: .navigationBarTrailing) {
         sourceBadge
         playerModeMenu
+        gravityMenu
         Button { toggleFavorite() } label: {
           Image(systemName: favorite ? "heart.fill" : "heart")
             .foregroundStyle(favorite ? .red : theme.primaryText)
@@ -158,49 +159,20 @@ struct DetailView: View {
     .fullScreenCover(item: $playURL) { target in
       Group {
         if activePlayerMode == .system {
-          // 系统原生控制层：只叠加「关闭 / 切回内置」两个悬浮操作，不重造播放 HUD。
-          SystemPlayer(
+          // 系统原生播放器：由 UIKit modal present AVPlayerViewController，
+          // 系统自带「完成」返回与下拉关闭，不再叠加自绘关闭/切换按钮。
+          NativeSystemPlayer(
             url: target.url,
             title: item.name,
             onClose: { playURL = nil },
-            autoLandscape: true,
             enablePiP: Store.shared.bool("player.pip", default: true),
             controller: systemController,
             onProgress: { position, duration in recordProgress(position, duration) },
             onFailure: { PlaybackFailureStore.shared.record(url: target.url.absoluteString) },
             onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) },
-            showsNativeControls: true,
-            sourceID: target.id.uuidString
+            sourceID: target.id.uuidString,
+            videoGravity: PlayerVideoGravity.current.layerValue
           )
-          // 系统播放器原生控件不一定给出可靠的关闭入口（全屏 cover 下尤其）。
-          // 补两个明确的悬浮操作：关闭返回详情、切回内置影院。
-          .overlay(alignment: .top) {
-            HStack(spacing: 10) {
-              Button { playURL = nil } label: {
-                Image(systemName: "xmark")
-                  .font(.system(size: 16, weight: .semibold))
-                  .foregroundStyle(.white)
-                  .frame(width: 38, height: 38)
-                  .background(.black.opacity(0.42), in: Circle())
-              }
-              .accessibilityLabel("关闭播放器")
-              Spacer()
-              Button {
-                PlayerMode.current = .cinema
-                activePlayerMode = .cinema
-              } label: {
-                Text("内置")
-                  .font(.system(size: 13, weight: .semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 14)
-                  .frame(height: 36)
-                  .background(.black.opacity(0.42), in: Capsule())
-              }
-              .accessibilityLabel("切回内置播放器")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, max(10, ScreenMetrics.topSafeInset))
-          }
         } else {
           // 内置影院：自绘 HUD 是唯一控制层。
           EnhancedPlayerView(
@@ -218,6 +190,12 @@ struct DetailView: View {
         }
       }
       .ignoresSafeArea()
+      // 系统播放器的原生「完成」按钮可能直接 dismiss 自身而不改 SwiftUI 的 playURL；
+      // 监听整张 cover 的消失并复位 binding，保证一定能回到详情页、下次也能再次打开。
+      .onDisappear {
+        systemController.flushProgress?()
+        playURL = nil
+      }
     }
   }
 
@@ -271,6 +249,33 @@ struct DetailView: View {
         .contentShape(Rectangle())
     }
     .accessibilityLabel("切换播放器")
+  }
+
+  /// 画面显示面积：进入播放器前设定，内置影院内也可实时切换。
+  /// 设置项由 PlayerVideoGravity 持久化，系统原生播放器同样生效。
+  private var gravityMenu: some View {
+    Menu {
+      ForEach(PlayerVideoGravity.allCases) { mode in
+        Button {
+          PlayerVideoGravity.current = mode
+          systemController.applyVideoGravity?(mode.layerValue)
+        } label: {
+          HStack {
+            Image(systemName: mode.symbol)
+            Text(mode.title)
+            if mode == PlayerVideoGravity.current { Spacer(); Image(systemName: "checkmark") }
+          }
+        }
+      }
+    } label: {
+      Image(systemName: "aspectratio")
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(theme.primaryText)
+        .frame(width: 44, height: 44)
+        .background(.ultraThinMaterial, in: Circle())
+        .contentShape(Rectangle())
+    }
+    .accessibilityLabel("画面显示面积：\(PlayerVideoGravity.current.title)")
   }
 
   // MARK: - 全屏海报背景（hero）

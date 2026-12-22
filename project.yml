@@ -9,8 +9,8 @@ options:
 settings:
   base:
     PRODUCT_NAME: TaoWork
-    MARKETING_VERSION: '3.0.4'
-    CURRENT_PROJECT_VERSION: '5'
+    MARKETING_VERSION: '3.0.5'
+    CURRENT_PROJECT_VERSION: '6'
     SWIFT_VERSION: '5.10'
     TARGETED_DEVICE_FAMILY: '1'
     IPHONEOS_DEPLOYMENT_TARGET: '15.0'
@@ -43,10 +43,10 @@ targets:
       properties:
         CFBundleDisplayName: Tao work
         CFBundleIdentifier: com.taowork.taowork
-        CFBundleVersion: '5'
-        CFBundleShortVersionString: '3.0.4'
+        CFBundleVersion: '6'
+        CFBundleShortVersionString: '3.0.5'
         # 构建指纹：用于在真机状态里一眼确认装机版本，避免「以为装了新版」误判。
-        TWBuildTag: '20261222.nativeui'
+        TWBuildTag: '20261222.playerhig'
         # 显式声明 AppIcon：否则 xcodegen 重建 Info.plist 时可能丢失图标声明，
         # 导致 IPA 资源包无图标（Assets.car 从 6.2MB 掉到 18KB、包从 7.8MB 变 2.3MB）。
         CFBundleIcons:

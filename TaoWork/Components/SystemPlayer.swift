@@ -14,6 +14,8 @@ final class PlayerController: ObservableObject {
   weak var player: AVPlayer?
   /// 暂停 / 关闭 / 换集时补写一次进度（平时 5s 节流写一次）。
   var flushProgress: (() -> Void)?
+  /// 由播放器注入：实时切换 AVPlayerLayer.videoGravity（铺满 / 适配 / 拉伸）。
+  var applyVideoGravity: ((AVLayerVideoGravity) -> Void)?
 
   func applyRate(_ value: Float) {
     rate = value
@@ -78,92 +80,43 @@ struct SystemPlayer: UIViewControllerRepresentable {
   /// 旧版写死 2 秒，网络稍有抖动就耗尽缓冲，是「播放中偶尔明显卡顿」的主因；
   /// 直播页可显式传较小值（如 6s）兼顾低延迟与抗抖动。
   var preferredForwardBufferDuration: TimeInterval = 0
+  /// 画面显示面积：默认铺满（解决异形比例视频留黑边），可由 HUD 实时切换。
+  var videoGravity: AVLayerVideoGravity = PlayerVideoGravity.current.layerValue
 
   func makeUIViewController(context: Context) -> AVPlayerViewController {
     let vc = AVPlayerViewController()
-    // 视频播放期间关闭后台静音保活，避免双音频引擎并发导致音频路由切换卡顿。
-    BackgroundKeeper.shared.pauseForVideo()
-    let item = AVPlayerItem(url: url)
-    item.preferredForwardBufferDuration = preferredForwardBufferDuration
-    let player = AVPlayer(playerItem: item)
-    player.automaticallyWaitsToMinimizeStalling = true
-    vc.player = player
-    vc.title = title
-    vc.showsPlaybackControls = showsNativeControls
-    vc.allowsPictureInPicturePlayback = enablePiP
-    if !showsNativeControls, enablePiP, #available(iOS 14.2, *) {
-      vc.canStartPictureInPictureAutomaticallyFromInline = true
-    }
-    vc.modalPresentationStyle = .fullScreen
-
-    let coordinator = context.coordinator
-    coordinator.owner = vc
-    coordinator.autoLandscape = autoLandscape
-    coordinator.controller = controller
-    coordinator.onProgress = onProgress
-    coordinator.onFailure = onFailure
-    coordinator.onPlaying = onPlaying
-    coordinator.currentURL = url
-    coordinator.currentSourceID = sourceID
-    controller?.player = player
-    controller?.errorMessage = nil
-    controller?.flushProgress = { [weak coordinator] in
-      coordinator?.flushProgress()
-    }
-    if let item = player.currentItem {
-      coordinator.observeSize(item: item)
-      coordinator.observeStatus(item: item)
-      coordinator.observeStalls(item: item, player: player)
-    }
-    coordinator.observeTime(player: player)
-
-    // 下拉返回手势：仅系统原生控件模式自己挂；内置影院模式由 PlayerGestureOverlay
-    // 统一处理单击/双击/长按/横滑/下拉，避免两套 UIPanGestureRecognizer 互相抢触摸。
-    if showsNativeControls {
-      let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.onPan(_:)))
-      pan.delegate = coordinator
-      pan.cancelsTouchesInView = false
-      vc.view.addGestureRecognizer(pan)
-    }
-    player.play()
+    context.coordinator.configure(
+      vc,
+      url: url,
+      title: title,
+      enablePiP: enablePiP,
+      showsNativeControls: showsNativeControls,
+      preferredForwardBufferDuration: preferredForwardBufferDuration,
+      controller: controller,
+      onProgress: onProgress,
+      onFailure: onFailure,
+      onPlaying: onPlaying,
+      videoGravity: videoGravity,
+      sourceID: sourceID,
+      attachPan: showsNativeControls
+    )
     return vc
   }
 
   /// 真正的换源：同一 AVPlayer 上 replaceCurrentItem，不重建整个播放器。
   /// 这样换集 / 换线路 / 重试不会因 fullScreenCover 重建而闪退或"点了没反应"。
   func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-    let coordinator = context.coordinator
-    guard coordinator.currentURL != url || coordinator.currentSourceID != sourceID else { return }
-    coordinator.currentURL = url
-    coordinator.currentSourceID = sourceID
-    coordinator.didReportPlaying = false
-    coordinator.didRequestLandscape = false
-    coordinator.sizeObservation = nil
-    coordinator.statusObservation = nil
-    coordinator.clearStallObservers()
-    if let observer = coordinator.timeObserver {
-      vc.player?.removeTimeObserver(observer)
-      coordinator.timeObserver = nil
-    }
-
-    let item = AVPlayerItem(url: url)
-    item.preferredForwardBufferDuration = preferredForwardBufferDuration
-    vc.player?.replaceCurrentItem(with: item)
-    coordinator.controller?.errorMessage = nil
-    coordinator.controller?.progress = 0
-    coordinator.controller?.duration = 0
-    coordinator.controller?.isPlaying = true
-    if let player = vc.player {
-      let rate = coordinator.controller?.rate ?? 1
-      if #available(iOS 16.0, *) { player.defaultRate = rate }
-      player.rate = rate
-    }
-    if let player = vc.player, let item = player.currentItem {
-      coordinator.observeSize(item: item)
-      coordinator.observeStatus(item: item)
-      coordinator.observeStalls(item: item, player: player)
-      coordinator.observeTime(player: player)
-    }
+    context.coordinator.replaceItemIfNeeded(
+      in: vc,
+      url: url,
+      sourceID: sourceID,
+      preferredForwardBufferDuration: preferredForwardBufferDuration,
+      controller: controller,
+      onProgress: onProgress,
+      onFailure: onFailure,
+      onPlaying: onPlaying,
+      videoGravity: videoGravity
+    )
   }
 
   static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Coordinator) {
@@ -180,6 +133,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     }
     coordinator.controller?.player = nil
     coordinator.controller?.flushProgress = nil
+    coordinator.controller?.applyVideoGravity = nil
     // 退出播放器必须恢复竖屏（关键修复）。
     OrientationManager.shared.lockPortrait()
     BackgroundKeeper.shared.resumeAfterVideo()
@@ -191,9 +145,11 @@ struct SystemPlayer: UIViewControllerRepresentable {
 
   // MARK: - Coordinator：横屏探测 + 拖拽返回 + 进度/错误
 
-  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate, UIAdaptivePresentationControllerDelegate {
     weak var owner: AVPlayerViewController?
     let onClose: (() -> Void)?
+    /// 原生 modal 被系统「完成」按钮或下拉 dismiss 时回调，用于清空 SwiftUI binding。
+    var onDismiss: (() -> Void)?
     var autoLandscape: Bool
     weak var controller: PlayerController?
     var onProgress: ((Double, Double) -> Void)?
@@ -210,6 +166,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var timeObserver: Any?
     private var stallObservers: [NSObjectProtocol] = []
     private var stallTimes: [Date] = []
+    var currentGravity: AVLayerVideoGravity = PlayerVideoGravity.current.layerValue
     fileprivate var didRequestLandscape = false
     private var startY: CGFloat = 0
     private var startX: CGFloat = 0
@@ -217,6 +174,155 @@ struct SystemPlayer: UIViewControllerRepresentable {
     init(onClose: (() -> Void)?, autoLandscape: Bool) {
       self.onClose = onClose
       self.autoLandscape = autoLandscape
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+      onDismiss?()
+    }
+
+    /// 系统播放器统一装配：SwiftUI 嵌入与 UIKit 原生 modal present 共用同一套观测逻辑。
+    func configure(
+      _ vc: AVPlayerViewController,
+      url: URL,
+      title: String?,
+      enablePiP: Bool,
+      showsNativeControls: Bool,
+      preferredForwardBufferDuration: TimeInterval,
+      controller: PlayerController?,
+      onProgress: ((Double, Double) -> Void)?,
+      onFailure: (() -> Void)?,
+      onPlaying: (() -> Void)?,
+      videoGravity: AVLayerVideoGravity,
+      sourceID: String?,
+      attachPan: Bool
+    ) {
+      // 视频播放期间关闭后台静音保活，避免双音频引擎并发导致音频路由切换卡顿。
+      BackgroundKeeper.shared.pauseForVideo()
+      let item = AVPlayerItem(url: url)
+      item.preferredForwardBufferDuration = preferredForwardBufferDuration
+      let player = AVPlayer(playerItem: item)
+      player.automaticallyWaitsToMinimizeStalling = true
+      vc.player = player
+      vc.title = title
+      vc.showsPlaybackControls = showsNativeControls
+      vc.allowsPictureInPicturePlayback = enablePiP
+      if !showsNativeControls, enablePiP, #available(iOS 14.2, *) {
+        vc.canStartPictureInPictureAutomaticallyFromInline = true
+      }
+      vc.modalPresentationStyle = .fullScreen
+
+      owner = vc
+      self.controller = controller
+      self.onProgress = onProgress
+      self.onFailure = onFailure
+      self.onPlaying = onPlaying
+      currentURL = url
+      currentSourceID = sourceID
+      controller?.player = player
+      controller?.errorMessage = nil
+      controller?.flushProgress = { [weak self] in self?.flushProgress() }
+      controller?.applyVideoGravity = { [weak self] gravity in self?.setGravity(gravity) }
+      setGravity(videoGravity)
+      if let item = player.currentItem {
+        observeSize(item: item)
+        observeStatus(item: item)
+        observeStalls(item: item, player: player)
+      }
+      observeTime(player: player)
+
+      // 下拉返回手势：仅系统原生控件模式自己挂；内置影院模式由 PlayerGestureOverlay
+      // 统一处理单击/双击/长按/横滑/下拉，避免两套 UIPanGestureRecognizer 互相抢触摸。
+      if attachPan {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(Coordinator.onPan(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        vc.view.addGestureRecognizer(pan)
+      }
+      player.play()
+    }
+
+    /// 同一播放器实例换源：只 replaceCurrentItem，不重建整个 cover。
+    func replaceItemIfNeeded(
+      in vc: AVPlayerViewController,
+      url: URL,
+      sourceID: String?,
+      preferredForwardBufferDuration: TimeInterval,
+      controller: PlayerController?,
+      onProgress: ((Double, Double) -> Void)?,
+      onFailure: (() -> Void)?,
+      onPlaying: (() -> Void)?,
+      videoGravity: AVLayerVideoGravity
+    ) {
+      self.controller = controller
+      self.onProgress = onProgress
+      self.onFailure = onFailure
+      self.onPlaying = onPlaying
+      if currentGravity != videoGravity {
+        setGravity(videoGravity)
+        return
+      }
+      guard currentURL != url || currentSourceID != sourceID else {
+        applyGravity(currentGravity)
+        return
+      }
+      currentURL = url
+      currentSourceID = sourceID
+      didReportPlaying = false
+      didRequestLandscape = false
+      sizeObservation = nil
+      statusObservation = nil
+      clearStallObservers()
+      if let observer = timeObserver {
+        vc.player?.removeTimeObserver(observer)
+        timeObserver = nil
+      }
+
+      let item = AVPlayerItem(url: url)
+      item.preferredForwardBufferDuration = preferredForwardBufferDuration
+      vc.player?.replaceCurrentItem(with: item)
+      controller?.errorMessage = nil
+      controller?.progress = 0
+      controller?.duration = 0
+      controller?.isPlaying = true
+      if let player = vc.player {
+        let rate = controller?.rate ?? 1
+        if #available(iOS 16.0, *) { player.defaultRate = rate }
+        player.rate = rate
+      }
+      if let player = vc.player, let item = player.currentItem {
+        observeSize(item: item)
+        observeStatus(item: item)
+        observeStalls(item: item, player: player)
+        observeTime(player: player)
+      }
+      applyGravity(currentGravity)
+    }
+
+    /// 统一入口：记录当前偏好并递归应用到 AVPlayerLayer。
+    /// 系统未公开 videoGravity 属性，直接操作渲染层是唯一稳定的官方 API 路径。
+    func setGravity(_ gravity: AVLayerVideoGravity) {
+      currentGravity = gravity
+      applyGravity(gravity)
+    }
+
+    func applyGravity(_ gravity: AVLayerVideoGravity) {
+      guard let view = owner?.view else { return }
+      for layer in Self.playerLayers(in: view) { layer.videoGravity = gravity }
+    }
+
+    static func playerLayers(in view: UIView) -> [AVPlayerLayer] {
+      var result: [AVPlayerLayer] = []
+      func walk(_ v: UIView) {
+        if let layer = v.layer as? AVPlayerLayer { result.append(layer) }
+        func walkLayer(_ layer: CALayer) {
+          if let pl = layer as? AVPlayerLayer { result.append(pl) }
+          for sub in layer.sublayers ?? [] { walkLayer(sub) }
+        }
+        for sub in v.layer.sublayers ?? [] { walkLayer(sub) }
+        for sub in v.subviews { walk(sub) }
+      }
+      walk(view)
+      return result
     }
 
     /// 监听视频真实尺寸：仅横屏资源（宽 > 高 ×1.2）请求横屏，竖屏资源不处理。
@@ -227,6 +333,9 @@ struct SystemPlayer: UIViewControllerRepresentable {
         guard size.width > 0, size.width > size.height * 1.2 else { return }
         self.didRequestLandscape = true
         OrientationManager.shared.requestLandscape()
+        // AVPlayerViewController 在拿到真实 presentationSize 后可能重置 layer 的 gravity，
+        // 这里补一次，保证用户选择的填充方式不会被系统悄悄改回留黑边。
+        DispatchQueue.main.async { self.applyGravity(self.currentGravity) }
       }
     }
 
@@ -345,6 +454,126 @@ struct SystemPlayer: UIViewControllerRepresentable {
       shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
       true
+    }
+  }
+}
+
+/// 原生播放器模式的规范呈现方式：由 UIKit 真正 modal present AVPlayerViewController，
+/// 这样系统自带的「完成」按钮与下拉关闭一定会显示且能可靠返回，
+/// 不再需要在画面上叠加自绘关闭键（用户反馈「多一个关闭按键，并且无法返回」）。
+struct NativeSystemPlayer: UIViewControllerRepresentable {
+  let url: URL
+  let title: String?
+  let onClose: () -> Void
+  var enablePiP: Bool = true
+  var controller: PlayerController?
+  var onProgress: ((Double, Double) -> Void)?
+  var onFailure: (() -> Void)?
+  var onPlaying: (() -> Void)?
+  var sourceID: String? = nil
+  var videoGravity: AVLayerVideoGravity = PlayerVideoGravity.current.layerValue
+
+  func makeCoordinator() -> SystemPlayer.Coordinator {
+    let c = SystemPlayer.Coordinator(onClose: onClose, autoLandscape: true)
+    c.onDismiss = onClose
+    return c
+  }
+
+  func makeUIViewController(context: Context) -> Host {
+    let host = Host()
+    host.coordinator = context.coordinator
+    return host
+  }
+
+  func updateUIViewController(_ host: Host, context: Context) {
+    let c = context.coordinator
+    c.onDismiss = onClose
+    let url = self.url
+    let title = self.title
+    let enablePiP = self.enablePiP
+    let controller = self.controller
+    let onProgress = self.onProgress
+    let onFailure = self.onFailure
+    let onPlaying = self.onPlaying
+    let sourceID = self.sourceID
+    let videoGravity = self.videoGravity
+    host.presentPlayer = { [weak host] in
+      guard let host, host.presentedViewController == nil else { return }
+      let vc = NativeAVPlayerViewController()
+      vc.onDismiss = { c.onDismiss?() }
+      c.configure(
+        vc,
+        url: url,
+        title: title,
+        enablePiP: enablePiP,
+        showsNativeControls: true,
+        preferredForwardBufferDuration: 0,
+        controller: controller,
+        onProgress: onProgress,
+        onFailure: onFailure,
+        onPlaying: onPlaying,
+        videoGravity: videoGravity,
+        sourceID: sourceID,
+        attachPan: true
+      )
+      host.present(vc, animated: false)
+      vc.presentationController?.delegate = c
+    }
+    if let av = host.presentedViewController as? AVPlayerViewController {
+      c.replaceItemIfNeeded(
+        in: av,
+        url: url,
+        sourceID: sourceID,
+        preferredForwardBufferDuration: 0,
+        controller: controller,
+        onProgress: onProgress,
+        onFailure: onFailure,
+        onPlaying: onPlaying,
+        videoGravity: videoGravity
+      )
+    }
+  }
+
+  static func dismantleUIViewController(_ host: Host, coordinator: SystemPlayer.Coordinator) {
+    coordinator.flushProgress()
+    let av = host.presentedViewController as? AVPlayerViewController
+    av?.player?.pause()
+    coordinator.sizeObservation = nil
+    coordinator.statusObservation = nil
+    coordinator.clearStallObservers()
+    if let observer = coordinator.timeObserver {
+      av?.player?.removeTimeObserver(observer)
+      coordinator.timeObserver = nil
+    }
+    coordinator.controller?.player = nil
+    coordinator.controller?.flushProgress = nil
+    coordinator.controller?.applyVideoGravity = nil
+    OrientationManager.shared.lockPortrait()
+    BackgroundKeeper.shared.resumeAfterVideo()
+  }
+
+  /// 捕获系统「完成」按钮触发的 dismiss（presentationControllerDidDismiss 只覆盖交互手势）。
+  final class NativeAVPlayerViewController: AVPlayerViewController {
+    var onDismiss: (() -> Void)?
+    override func viewDidDisappear(_ animated: Bool) {
+      super.viewDidDisappear(animated)
+      onDismiss?()
+    }
+  }
+
+  final class Host: UIViewController {
+    var coordinator: SystemPlayer.Coordinator?
+    var presentPlayer: (() -> Void)?
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      guard presentedViewController == nil else { return }
+      presentPlayer?()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+      super.viewWillDisappear(animated)
+      coordinator?.onDismiss?()
     }
   }
 }

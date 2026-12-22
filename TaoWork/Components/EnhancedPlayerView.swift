@@ -25,6 +25,8 @@ struct EnhancedPlayerView: View {
   @State private var feedback: PlayerGestureFeedback = .none
   @State private var showGestureHint = true
   @State private var feedbackWork: DispatchWorkItem?
+  /// 画面显示面积（铺满 / 适配 / 拉伸），实时作用于 AVPlayerLayer.videoGravity。
+  @State private var gravity: PlayerVideoGravity = PlayerVideoGravity.current
 
   let url: URL
   /// 播放身份（同一 URL 重试也要真换源）。
@@ -64,7 +66,8 @@ struct EnhancedPlayerView: View {
         onPlaying: onPlaying,
         // 本页唯一控制层：关掉 AVPlayerViewController 原生控件，避免两套 UI 重叠。
         showsNativeControls: false,
-        sourceID: sourceID
+        sourceID: sourceID,
+        videoGravity: gravity.layerValue
       )
       .ignoresSafeArea()
 
@@ -159,6 +162,10 @@ struct EnhancedPlayerView: View {
         let secs = Int(abs(delta).rounded())
         return (delta >= 0 ? "forward.end.fill" : "backward.end.fill",
                 "\(delta >= 0 ? "快进" : "快退") \(secs) 秒")
+      case .volume(let value):
+        return ("speaker.wave.2.fill", "音量 \(Int(value * 100))%")
+      case .brightness(let value):
+        return ("sun.max.fill", "亮度 \(Int(value * 100))%")
       case .none: return nil
       }
     }()
@@ -178,7 +185,7 @@ struct EnhancedPlayerView: View {
   }
 
   private var gestureHintOverlay: some View {
-    Text("双击暂停 · 长按 2x · 左右滑快进/快退")
+    Text("双击暂停 · 长按 2x · 左右滑快进 · 上下滑亮度/音量")
       .font(AppFont.callout(.medium))
       .foregroundStyle(.white.opacity(0.9))
       .padding(.horizontal, 16).frame(height: 36)
@@ -233,6 +240,7 @@ struct EnhancedPlayerView: View {
         hudButton(icon: "server.rack", label: "线路") { showLines = true }
       }
       playerModeMenu
+      gravityMenu
       speedMenu
     }
     .padding(.horizontal, 12)
@@ -286,6 +294,38 @@ struct EnhancedPlayerView: View {
         .frame(minWidth: 40, minHeight: 44)
         .background(Capsule().fill(Color.black.opacity(0.34)))
     }
+  }
+
+  /// 画面显示面积：默认铺满（解决异形/竖版视频留黑边），可随时切换完整适配或拉伸。
+  private var gravityMenu: some View {
+    Menu {
+      ForEach(PlayerVideoGravity.allCases) { mode in
+        Button {
+          gravity = mode
+          PlayerVideoGravity.current = mode
+          controller.applyVideoGravity?(mode.layerValue)
+          revealHUD()
+        } label: {
+          HStack {
+            Image(systemName: mode.symbol)
+            Text(mode.title)
+            if mode == gravity { Spacer(); Image(systemName: "checkmark") }
+          }
+        }
+      }
+    } label: {
+      HStack(spacing: 5) {
+        Image(systemName: "aspectratio")
+          .font(.system(size: 14, weight: .semibold))
+        Text(gravity.shortTitle)
+      }
+      .font(AppFont.callout(.semibold))
+      .foregroundStyle(.white)
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .background(Capsule().fill(Color.black.opacity(0.34)))
+    }
+    .accessibilityLabel("画面显示面积：\(gravity.title)")
   }
 
   private var speedMenu: some View {
@@ -383,6 +423,8 @@ struct EnhancedPlayerView: View {
           .foregroundStyle(.white.opacity(0.8))
 
         Spacer(minLength: 4)
+
+        gravityMenu
 
         if let next = nextEpisode {
           Button { switchChoice(next) } label: {

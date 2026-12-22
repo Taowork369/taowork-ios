@@ -15,7 +15,7 @@ struct ProfileView: View {
 
   /// 版本号：短版本 + build（H2），从 Bundle 读取。
   private var versionText: String {
-    let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.4"
+    let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.5"
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
     return "Tao work \(short) (\(build))"
   }

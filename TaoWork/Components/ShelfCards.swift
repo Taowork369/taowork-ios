@@ -207,13 +207,13 @@ struct Shelf<Content: View>: View {
         ShelfHeader(title: header, actionTitle: actionTitle, action: action)
       }
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: DesignToken.Layout.shelfSpacing) {
           content
-          // 尾部留白，保证最后一张卡能完整滑到左边界。
-          Color.clear.frame(width: DesignToken.Layout.contentInset - 14)
+          // 尾部留白，保证最后一张卡能完整滑到左边界且右侧边距与左侧一致。
+          Color.clear.frame(width: max(4, DesignToken.Layout.contentInset - DesignToken.Layout.shelfSpacing))
         }
         .padding(.leading, DesignToken.Layout.contentInset)
-        .padding(.vertical, 6) // 给卡片投影留出空间，避免被裁切。
+        .padding(.vertical, 8) // 给卡片投影留出空间，避免被裁切。
       }
     }
   }
