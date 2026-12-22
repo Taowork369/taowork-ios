@@ -90,10 +90,8 @@ final class XiaoDouRouter: ObservableObject {
 
     case "favorite":
       guard let item = findItem(obj) else { notify("没有找到对应影片"); return }
-      var set = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-      if set.contains(item.id) { set.remove(item.id); notify("已取消收藏") }
-      else { set.insert(item.id); notify("已收藏") }
-      Store.shared.setString(set.joined(separator: ","), "tv.favorites")
+      let added = FavoriteStore.shared.toggle(item)
+      notify(added ? "已收藏" : "已取消收藏")
 
     case "live/search":
       let keyword = Self.string(obj, "keyword") ?? Self.string(obj, "q") ?? ""

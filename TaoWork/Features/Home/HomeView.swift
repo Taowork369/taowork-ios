@@ -9,6 +9,8 @@ struct HomeView: View {
   @EnvironmentObject var chrome: AppChrome
   @EnvironmentObject var router: XiaoDouRouter
   @ObservedObject private var tv = TVRepository.shared
+  @ObservedObject private var favorites = FavoriteStore.shared
+  @ObservedObject private var history = WatchHistory.shared
   /// 调试桥 hook：驱动报数入口卡的真实 push（tap home.report）。
   @State private var debugPushReport = false
 
@@ -98,7 +100,10 @@ struct HomeView: View {
   private var entryShelf: some View {
     Shelf(header: nil) {
       NavigationLink(destination: ReportView(), isActive: $debugPushReport) {
-        EntryCard(kind: .report, isDark: theme.isDark)
+        ContentCard(
+          title: "报数", subtitle: "录入 · 预览 · 复制", symbol: "chart.bar",
+          imageURL: "", badge: nil, localImageName: "ReportCard"
+        )
       }
       .buttonStyle(PressableCard())
       .accessibilityIdentifier("home.report")
@@ -106,13 +111,16 @@ struct HomeView: View {
         DebugRegistry.shared.register("home.report") { debugPushReport = true }
       }
       // 占位卡不 pretend 成按钮：只说明状态，不给假入口。
-      EntryCard(kind: .comingSoon, isDark: theme.isDark)
-        .accessibilityIdentifier("home.comingSoon")
-        .onAppear {
-          DebugRegistry.shared.register("home.comingSoon") {
-            router.notify("新功能开发中，敬请期待")
-          }
+      ContentCard(
+        title: "新功能开发中", subtitle: "更多功能筹备中", symbol: "ellipsis.circle",
+        imageURL: "", badge: nil
+      )
+      .accessibilityIdentifier("home.comingSoon")
+      .onAppear {
+        DebugRegistry.shared.register("home.comingSoon") {
+          router.notify("新功能开发中，敬请期待")
         }
+      }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
@@ -120,7 +128,8 @@ struct HomeView: View {
   // MARK: - ② TV 板块入口（单一入口 → 完整影院板块）
 
   /// 「澳门的人脉」板块：横向卡片 shelf，每张卡都有明确落点。
-  /// 每张卡都有明确落点：视频资源进原 TV 全屏板块，喜欢/历史/导入源/直播进对应页面。
+  /// 视频资源进原 TV 全屏板块；喜欢 / 播放历史显示最新加入的影视封面；
+  /// 直播频道用固定主题封面；播放源（导入源）卡片已按需求移除，源管理仍在「我的」内。
   private var tvCategoryShelf: some View {
     Shelf(header: "澳门的人脉") {
       Button { router.openTV = true } label: {
@@ -138,7 +147,7 @@ struct HomeView: View {
       NavigationLink(destination: FavoritesView()) {
         ContentCard(
           title: "喜欢", subtitle: "我的收藏", symbol: "heart",
-          imageURL: "", badge: nil
+          imageURL: favorites.entries.first?.pic ?? "", badge: nil
         )
       }
       .buttonStyle(PressableCard())
@@ -146,15 +155,7 @@ struct HomeView: View {
       NavigationLink(destination: TVHistoryView()) {
         ContentCard(
           title: "播放历史", subtitle: "继续观看", symbol: "clock.arrow.circlepath",
-          imageURL: "", badge: nil
-        )
-      }
-      .buttonStyle(PressableCard())
-
-      NavigationLink(destination: SourceManageView()) {
-        ContentCard(
-          title: "导入源", subtitle: "管理订阅", symbol: "square.and.arrow.down",
-          imageURL: "", badge: nil
+          imageURL: history.entries.first?.pic ?? "", badge: nil
         )
       }
       .buttonStyle(PressableCard())
@@ -162,7 +163,7 @@ struct HomeView: View {
       NavigationLink(destination: LiveView()) {
         ContentCard(
           title: "直播频道", subtitle: "m3u / txt", symbol: "antenna.radiowaves.left.and.right",
-          imageURL: "", badge: nil
+          imageURL: "", badge: nil, localImageName: "LiveCard"
         )
       }
       .buttonStyle(PressableCard())

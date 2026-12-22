@@ -6,18 +6,17 @@ struct FavoritesView: View {
   @EnvironmentObject var theme: AppTheme
   @Environment(\.presentationMode) var presentationMode
   @ObservedObject private var tv = TVRepository.shared
+  @ObservedObject private var favorites = FavoriteStore.shared
 
   private let columns = [
     GridItem(.flexible(), spacing: 12),
     GridItem(.flexible(), spacing: 12),
   ]
 
-  private var favoriteIDs: Set<String> {
-    Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-  }
-
+  /// 按加入时间倒序，最新收藏在最前；完整封面直接来自收藏记录，
+  /// 即使该片已不在当前已加载片源中也能显示并可点进详情。
   private var items: [VodItem] {
-    tv.items.filter { favoriteIDs.contains($0.id) }
+    favorites.entries.map { $0.toVodItem() }
   }
 
   var body: some View {

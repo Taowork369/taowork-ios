@@ -190,7 +190,7 @@ final class XiaoDouCommand {
     switch action {
     case "ping":
       let data: [String: Any] = [
-        "app": "Tao work", "version": "3.0.1",
+        "app": "Tao work", "version": "3.0.2",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "relay": RelayClient.shared.state.label, "online": true,
@@ -200,7 +200,7 @@ final class XiaoDouCommand {
 
     case "status":
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.1",
+        "app": "Tao work", "version": "3.0.2",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "port": Int(XiaoDouServer.shared.port),
@@ -223,7 +223,7 @@ final class XiaoDouCommand {
         return
       }
       logged(ok("ok", [
-        "app": "Tao work", "version": "3.0.1",
+        "app": "Tao work", "version": "3.0.2",
         "build": Bundle.main.object(forInfoDictionaryKey: "TWBuildTag") as? String ?? "unknown",
         "playerMode": PlayerMode.current.rawValue, "engine": "swiftui",
         "device": "ios", "server": "relay+local",
@@ -448,8 +448,9 @@ final class XiaoDouCommand {
       logged(ok("ok", ["history": rows, "count": rows.count]))
 
     case "tv.favorites":
-      let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-      let rows = tv.items.filter { ids.contains($0.id) }.map(itemDict)
+      let rows = FavoriteStore.shared.entries.map { entry in
+        tv.items.first { $0.id == entry.id }.map(itemDict) ?? itemDict(entry.toVodItem())
+      }
       logged(ok("ok", ["favorites": rows, "count": rows.count]))
 
     case "tv.search", "tv.search.exact", "tv.search.fuzzy":
@@ -539,10 +540,7 @@ final class XiaoDouCommand {
       let matched = tv.items.first { !id.isEmpty && $0.id == id }
         ?? tv.items.first { !name.isEmpty && $0.name == name }
       guard let item = matched else { logged(fail("未找到对应影片")); return }
-      var ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-      let added = !ids.contains(item.id)
-      if added { ids.insert(item.id) } else { ids.remove(item.id) }
-      Store.shared.setString(ids.joined(separator: ","), "tv.favorites")
+      let added = FavoriteStore.shared.toggle(item)
       onMain { router.notify(added ? "已收藏" : "已取消收藏") }
       logged(ok(added ? "已收藏" : "已取消收藏", ["id": item.id, "favorited": added]))
 

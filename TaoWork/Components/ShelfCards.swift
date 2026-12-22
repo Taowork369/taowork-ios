@@ -65,6 +65,8 @@ struct ContentCard: View {
   let symbol: String
   let imageURL: String
   let badge: String?
+  /// 固定本地主题封面（直播 / 报数等），优先于远程 URL 与中性灰占位。
+  var localImageName: String? = nil
 
   @EnvironmentObject var theme: AppTheme
 
@@ -84,26 +86,36 @@ struct ContentCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       ZStack(alignment: .topTrailing) {
-        CoverImage(
-          urlString: imageURL,
-          cornerRadius: DesignToken.Radius.large,
-          placeholderSymbol: symbol
-        )
-        .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
-
-        // 无封面时统一中性灰占位 + 灰符号；强调色只留给选中态与主操作。
-        if imageURL.isEmpty {
-          ZStack {
-            LinearGradient(
-              colors: neutralPlaceholder,
-              startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            Image(systemName: symbol)
-              .font(.system(size: 36, weight: .semibold))
-              .foregroundStyle(theme.secondaryText)
-          }
+        if let localImageName, !localImageName.isEmpty {
+          // 固定主题封面：本地 Asset Catalog 资源，不依赖网络与片源。
+          Image(localImageName)
+            .resizable()
+            .scaledToFill()
+            .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+        } else {
+          CoverImage(
+            urlString: imageURL,
+            cornerRadius: DesignToken.Radius.large,
+            placeholderSymbol: symbol
+          )
           .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
-          .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+
+          // 无封面时统一中性灰占位 + 灰符号；强调色只留给选中态与主操作。
+          if imageURL.isEmpty {
+            ZStack {
+              LinearGradient(
+                colors: neutralPlaceholder,
+                startPoint: .topLeading, endPoint: .bottomTrailing
+              )
+              Image(systemName: symbol)
+                .font(.system(size: 36, weight: .semibold))
+                .foregroundStyle(theme.secondaryText)
+            }
+            .frame(width: DesignToken.Layout.cardSize, height: posterHeight)
+            .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
+          }
         }
 
         if let badge, !badge.isEmpty {

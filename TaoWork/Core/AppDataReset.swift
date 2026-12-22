@@ -15,8 +15,9 @@ enum AppDataReset {
     // 1. 工作模块（排班 / 报数 / 草稿 / 历史 / 模板 / 时薪 / 自定义类目 / 本人姓名）
     WorkStore.shared.resetAll()
 
-    // 2. 观看历史
+    // 2. 观看历史与喜欢
     WatchHistory.shared.clear()
+    FavoriteStore.shared.clear()
 
     // 3. TV 片源 / 直播源 / 当前源 / 收藏 / 搜索历史 / 缓存
     let tv = TVRepository.shared

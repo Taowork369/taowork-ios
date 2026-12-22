@@ -232,8 +232,7 @@ struct MMDockBar: View {
             }
           }
         } else {
-          let ids = Set(Store.shared.string("tv.favorites")?.split(separator: ",").map(String.init) ?? [])
-          let items = tv.items.filter { ids.contains($0.id) }
+          let items = FavoriteStore.shared.entries.map { $0.toVodItem() }
           if items.isEmpty {
             emptyNote("还没有收藏影片")
           } else {
