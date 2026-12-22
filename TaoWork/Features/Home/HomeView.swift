@@ -54,6 +54,11 @@ struct HomeView: View {
       NavigationView { TVHomeView() }
         .navigationViewStyle(.stack)
     }
+    // Music 是独立板块：全屏承载完整 kumone，小豆 `navigate music` 与首页入口共用同一开关。
+    .fullScreenCover(isPresented: $router.openMusic) {
+      NavigationView { MusicHostView() }
+        .navigationViewStyle(.stack)
+    }
   }
 
   // MARK: - 顶部：品牌字标 + 单「工作」分组标题
@@ -171,19 +176,20 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ Music 占位（只呈示状态，不做假入口）
+  // MARK: - ③ Music 板块入口（完整 kumone 音乐体验）
 
   private var musicShelf: some View {
     Shelf(header: "Music") {
-      ContentCard(
-        title: "Music", subtitle: "免费听全网歌曲，敬请期待。。。",
-        symbol: "music.note", imageURL: "", badge: nil
-      )
+      Button { router.openMusic = true } label: {
+        ContentCard(
+          title: "Music", subtitle: "免费听全网歌曲 · 歌词 · 歌单 · 播客",
+          symbol: "music.note", imageURL: "", badge: "Kumone"
+        )
+      }
+      .buttonStyle(PressableCard())
       .accessibilityIdentifier("home.music")
       .onAppear {
-        DebugRegistry.shared.register("home.music") {
-          router.notify("Music：免费听全网歌曲，敬请期待")
-        }
+        DebugRegistry.shared.register("home.music") { router.openMusic = true }
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
