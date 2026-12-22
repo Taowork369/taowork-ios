@@ -33,7 +33,7 @@ public final class MusicNowPlayingBridge: ObservableObject {
 
   private init() {
     // PlayerService 为 @MainActor，延迟到主线程订阅，避免在后台线程触控主演员状态。
-    DispatchQueue.main.async { [weak self] @MainActor in
+    DispatchQueue.main.async { @MainActor [weak self] in
       guard let self else { return }
       let player = PlayerService.shared
       player.$currentTrack
