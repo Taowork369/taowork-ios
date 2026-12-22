@@ -1,5 +1,5 @@
 name: Probe runner
-on: workflow_dispatch
+on: push
 jobs:
   probe:
     runs-on: ${{ matrix.os }}
