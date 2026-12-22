@@ -51,8 +51,7 @@ struct TVHomeView: View {
       ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
           VStack(alignment: .leading, spacing: 0) {
-            // 顶部行（影院标题 + 最近播放）在内容流内，跟随滚动，不悬浮遮挡内容。
-            topHeaderRow.id("tvTop")
+            Color.clear.frame(height: 0).id("tvTop")
             searchBar
             // 轮播只在「非搜索 + 非直播」的浏览态显示：
             // 搜索结果页用户要的是结果列表，轮播占满屏且无关，隐藏之；直播页避免电影内容错配。
@@ -75,15 +74,11 @@ struct TVHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .xiaodouScrollTop)) { _ in
           withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
         }
-        // 左上角返回按钮用 safeAreaInset「预留空间」而非 overlay「压在内容上」：
-        // overlay 原点在安全区顶，再加 topSafeInset 会重复计算导致按钮落到搜索框上穿模；
-        // safeAreaInset 让滚动内容始终在按钮条之下，从机制上杜绝遮挡。
+        // 顶部导航栏用 safeAreaInset「预留空间」而非 overlay「压在内容上」：
+        // 返回 / 影院标题 / 历史 处于同一条固定导航条，滚动内容始终在导航条之下，
+        // 从机制上杜绝返回按钮压搜索框或遮挡海报。
         .safeAreaInset(edge: .top, spacing: 0) {
-          HStack {
-            floatingBackButton
-            Spacer(minLength: 0)
-          }
-          .frame(height: 44)
+          topNavBar
         }
       }
     }
@@ -97,7 +92,8 @@ struct TVHomeView: View {
       // TV 板块已移除悬浮 Dock：这里仍标记 mmDockActive 是为了让宿主隐藏主 Dock，
       // 但不再渲染任何 Dock 视图，页面底部完全留白给内容。
       chrome.setMMDock(true)
-      DebugRegistry.shared.register("tv.home") { router.openTV = false }
+      DebugRegistry.shared.register("tv.home") { tvBack() }
+      DebugRegistry.shared.register("tv.back") { tvBack() }
       DebugRegistry.shared.register("tv.search") { searchText = "热门"; runSearch() }
       DebugRegistry.shared.register("tv.tab.movie") { tab = 0 }
       DebugRegistry.shared.register("tv.tab.tv") { tab = 1 }
@@ -119,6 +115,7 @@ struct TVHomeView: View {
       }
       hasSearched = false
       searchText = ""
+      heroIndex = 0
     }
     // 小豆 tv.navigate(live) 通过 mmTabToken 下发；Dock 移除后由本页接管切到直播分类。
     .onReceive(router.$mmTabToken) { _ in
@@ -222,16 +219,30 @@ struct TVHomeView: View {
         .stroke(theme.hairline, lineWidth: 0.5)
     )
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    .padding(.top, 4)
+    .padding(.top, 8)
   }
 
-  /// 内容流顶部行：影院标题 + 最近播放。随内容滚动，不悬浮、不遮挡海报。
-  private var topHeaderRow: some View {
-    HStack(alignment: .center, spacing: 10) {
+  /// 固定顶部导航栏：返回 / 影院 / 历史 同一层级，由 safeAreaInset 预留 52pt。
+  /// 命中区统一 44pt（HIG 最小触控目标），不再出现孤零零压在搜索框上的返回箭头。
+  private var topNavBar: some View {
+    HStack(spacing: 8) {
+      Button { tvBack() } label: {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(theme.primaryText)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("返回上一级")
+      .accessibilityIdentifier("tv.back")
+
       Text("影院")
         .font(AppFont.title(.bold))
         .foregroundStyle(theme.primaryText)
+
       Spacer(minLength: 4)
+
       Button { showHistory = true } label: {
         HStack(spacing: 5) {
           Image(systemName: "clock.arrow.circlepath")
@@ -243,28 +254,37 @@ struct TVHomeView: View {
         .frame(height: 34)
         .padding(.horizontal, 10)
         .background(theme.secondaryFill, in: Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel("最近播放")
     }
-    .padding(.horizontal, DesignToken.Layout.contentInset)
-    // 安全区与返回按钮条已由 safeAreaInset(.top) 统一预留，这里只留 4pt 呼吸间距。
-    .padding(.top, 4)
-    .padding(.bottom, 4)
+    .padding(.horizontal, DesignToken.Layout.contentInset - 6)
+    .frame(height: 52)
+    .background(theme.canvas)
   }
 
-  /// 左上角返回按钮：固定在 safeAreaInset 预留的 44pt 顶部条内，绝不覆盖内容。
-  private var floatingBackButton: some View {
-    Button { router.openTV = false } label: {
-      Image(systemName: "chevron.left")
-        .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(theme.primaryText)
-        .frame(width: 40, height: 40)
-        .background(.regularMaterial, in: Circle())
+  /// 真正的层级返回：先退当前子状态（弹窗 / 搜索结果 / 非默认分类），
+  /// 只有已在影院浏览态时才退出 TV 板块回首页，避免「一点返回就出影院」。
+  private func tvBack() {
+    if showLines { showLines = false; return }
+    if showHistory { showHistory = false; return }
+    if showSearch { showSearch = false; return }
+    if router.detailRequest != nil { router.detailRequest = nil; return }
+    if hasSearched {
+      withAnimation(.easeInOut(duration: 0.2)) {
+        hasSearched = false
+        searchText = ""
+        searchResults = []
+      }
+      return
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("返回首页")
-    .padding(.leading, DesignToken.Layout.contentInset - 6)
+    if tab != Tab.movie.rawValue {
+      withAnimation(.easeInOut(duration: 0.2)) { tab = Tab.movie.rawValue }
+      return
+    }
+    withAnimation { router.openTV = false }
   }
 
   private func runSearch() {
@@ -329,13 +349,16 @@ struct TVHomeView: View {
                 .foregroundStyle(tag == discovery.selectedTag ? .white : theme.secondaryText)
                 .padding(.horizontal, 14).frame(height: 32)
                 .background(Capsule().fill(tag == discovery.selectedTag ? theme.accentFill : theme.secondaryFill))
+                .frame(height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(tag == discovery.selectedTag ? .isSelected : [])
           }
         }
         .padding(.horizontal, DesignToken.Layout.contentInset)
       }
-      .padding(.top, 14)
+      .padding(.top, 4)
 
       sectionTitle(discovery.selectedTag, count: discovery.titles.count)
       if discovery.titles.isEmpty && discovery.loading {
@@ -371,7 +394,7 @@ struct TVHomeView: View {
                     .cornerRadius(DesignToken.Radius.standard)
                   if !title.rating.isEmpty {
                     Text(title.rating)
-                      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                      .font(.caption2.weight(.semibold)).foregroundStyle(.white)
                       .padding(.horizontal, 6).padding(.vertical, 2)
                       .background(Color.black.opacity(0.6), in: Capsule()).padding(6)
                   }
@@ -433,8 +456,11 @@ struct TVHomeView: View {
                   .foregroundStyle(isSelected ? .white : theme.secondaryText)
                   .padding(.horizontal, 14).frame(height: 32)
                   .background(Capsule().fill(isSelected ? theme.accentFill : theme.secondaryFill))
+                  .frame(height: 44)
+                  .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
+              .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
           }
           .padding(.horizontal, DesignToken.Layout.contentInset)
@@ -473,7 +499,7 @@ struct TVHomeView: View {
         .padding(.horizontal, DesignToken.Layout.contentInset)
       }
     }
-    .padding(.top, 14)
+    .padding(.top, 4)
   }
 
   private var currentLiveGroup: LiveGroup? {
@@ -537,7 +563,7 @@ struct TVHomeView: View {
     playURL = PlayableURL(url: u, title: title)
   }
 
-  // MARK: - 新作品轮播（豆瓣 sort=time 真实新片，方案 C）
+  // MARK: - 新作品轮播（豆瓣真实新片 + 真实横版剧照）
   private var heroStage: some View {
     Group {
       let slides = discovery.newReleases[tab == Tab.tvShow.rawValue ? .tv : .movie] ?? []
@@ -549,11 +575,16 @@ struct TVHomeView: View {
           }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: heroHeight)
-        .overlay(alignment: .bottom) { heroDots(min(5, slides.count)) }
+        .frame(width: heroCardWidth, height: heroHeight)
+        .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous))
+        .overlay(alignment: .bottomTrailing) { heroDots(min(5, slides.count)) }
       }
     }
-    .frame(height: heroHeight)
+    .frame(width: heroCardWidth, height: heroHeight)
+    // 左右留安全边距、与搜索框/分类栏拉开呼吸距离，不再全宽贴边。
+    .padding(.horizontal, DesignToken.Layout.contentInset)
+    .padding(.top, 18)
+    .padding(.bottom, 6)
   }
 
   private func openHeroTitle(_ entry: DiscoveryTitle) {
@@ -569,57 +600,84 @@ struct TVHomeView: View {
     }
   }
 
-  /// 横版轮播矮卡：高度按屏宽 0.56（约 246pt），不再用近 600pt 的竖版大图。
-  /// 豆瓣 j/search_subjects 实测四种图床路径全是竖版海报(0.71)，横版剧照并不存在；
-  /// 因此不能把竖海报 scaledToFill 铺满横条（会把片名字样放大到铺屏、与片名文字重叠），
-  /// 改为「完整竖版海报 + 右侧片名评分」，海报构图与网格/详情完全一致。
-  private var heroHeight: CGFloat {
-    let w = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
-    return floor(w * 0.56)
+  /// 轮播卡片宽 = 屏宽 - 左右安全边距；高度约 0.56 倍卡宽，横版剧照（1.5:1）自然适配。
+  private var heroCardWidth: CGFloat {
+    min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) - DesignToken.Layout.contentInset * 2
   }
+  private var heroHeight: CGFloat { floor(heroCardWidth * 0.56) }
 
   @ViewBuilder
   private func heroSlide(_ entry: DiscoveryTitle) -> some View {
-    let posterH = heroHeight - 24
-    let posterW = floor(posterH * 0.68)
-    ZStack {
-      // 背景不二次解码大图，只用主题渐变托底，避免内存与 GPU 开销。
-      LinearGradient(colors: theme.aurora.map { $0.opacity(0.55) },
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-      HStack(alignment: .center, spacing: 16) {
-        CoverImage(urlString: entry.cover, cornerRadius: DesignToken.Radius.standard,
-                   maxPixel: 1200, priority: .hero)
-          .frame(width: posterW, height: posterH)
-          .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-        VStack(alignment: .leading, spacing: 8) {
-          Text("新作品").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
-          Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
-            .lineLimit(2)
+    let card = RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous)
+    if let backdrop = entry.backdrop, !backdrop.isEmpty {
+      // 真实横版剧照（豆瓣 rexxar photos type=R，实测 1200~1600px、1.5:1）：
+      // 直接铺入横版圆角卡，底部渐变托底片名与评分，绝不裁剪竖版海报。
+      ZStack(alignment: .bottomLeading) {
+        CoverImage(urlString: backdrop, cornerRadius: 0,
+                   maxPixel: 1600, priority: .hero)
+          .frame(width: heroCardWidth, height: heroHeight)
+        LinearGradient(
+          stops: [
+            .init(color: .clear, location: 0),
+            .init(color: Color.black.opacity(0.18), location: 0.42),
+            .init(color: Color.black.opacity(0.82), location: 1)
+          ],
+          startPoint: .top, endPoint: .bottom
+        )
+        VStack(alignment: .leading, spacing: 5) {
+          Text("新作品").font(AppFont.micro()).foregroundStyle(.white.opacity(0.85))
+          Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(.white).lineLimit(1)
           if !entry.rating.isEmpty {
-            Text("豆瓣 \(entry.rating)").font(AppFont.callout())
-              .foregroundStyle(theme.secondaryText)
+            Text("豆瓣 \(entry.rating)").font(AppFont.callout(.medium))
+              .foregroundStyle(.white.opacity(0.92))
           }
-          Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.bottom, 20)
+        .padding(.trailing, 72)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
+      .frame(width: heroCardWidth, height: heroHeight)
+      .clipShape(card)
+    } else {
+      // 尚无横版剧照时的兜底：完整竖版海报 + 右侧片名评分，保持 22pt 圆角一致。
+      let posterH = heroHeight - 24
+      let posterW = floor(posterH * 0.68)
+      ZStack {
+        LinearGradient(colors: theme.aurora.map { $0.opacity(0.55) },
+          startPoint: .topLeading, endPoint: .bottomTrailing)
+        HStack(alignment: .center, spacing: 16) {
+          CoverImage(urlString: entry.cover, cornerRadius: DesignToken.Radius.standard,
+                     maxPixel: 1200, priority: .hero)
+            .frame(width: posterW, height: posterH)
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+          VStack(alignment: .leading, spacing: 8) {
+            Text("新作品").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
+            Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+              .lineLimit(2)
+            if !entry.rating.isEmpty {
+              Text("豆瓣 \(entry.rating)").font(AppFont.callout())
+                .foregroundStyle(theme.secondaryText)
+            }
+            Spacer(minLength: 0)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+      }
+      .frame(width: heroCardWidth, height: heroHeight)
+      .clipShape(card)
     }
-    .frame(width: UIScreen.main.bounds.width - DesignToken.Layout.contentInset * 2,
-           height: heroHeight)
-    .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
   }
 
   private func heroDots(_ count: Int) -> some View {
     HStack(spacing: 6) {
       ForEach(0..<count, id: \.self) { i in
-        Capsule().fill(i == heroIndex ? Color.white : Color.white.opacity(0.4))
+        Capsule().fill(i == heroIndex ? Color.white : Color.white.opacity(0.45))
           .frame(width: i == heroIndex ? 18 : 6, height: 5)
           .animation(.easeInOut(duration: 0.25), value: heroIndex)
       }
     }
-    .padding(.bottom, 18)
+    .padding(.trailing, 14).padding(.bottom, 14)
   }
 
   private var heroPlaceholder: some View {
@@ -636,7 +694,8 @@ struct TVHomeView: View {
       }
       .padding(.horizontal, 32).padding(.bottom, 40)
     }
-    .frame(height: heroHeight)
+    .frame(width: heroCardWidth, height: heroHeight)
+    .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.card, style: .continuous))
   }
 
   // MARK: - 最近播放（顶部行「历史」按钮弹出）
@@ -701,7 +760,7 @@ struct TVHomeView: View {
       } else {
         LazyVStack(spacing: 0) {
           ForEach(searchResults.prefix(80)) { item in
-            NavigationLink(destination: DetailView(item: item)) {
+            Button { router.detailRequest = XiaoDouDetailRequest(item: item, episode: nil) } label: {
               HStack(spacing: 12) {
                 CoverImage(urlString: item.pic, cornerRadius: DesignToken.Radius.small, maxPixel: 620)
                   .frame(width: 48, height: 68).clipped()

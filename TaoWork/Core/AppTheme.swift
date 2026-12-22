@@ -218,7 +218,8 @@ final class AppTheme: ObservableObject {
   /// 满足 HIG `accessibility.md` 对 ≤17pt 文本 4.5:1 的要求。
   var primaryText: Color { isDark ? .white : Color(red: 0.114, green: 0.114, blue: 0.122) }
   var secondaryText: Color { isDark ? Color.white.opacity(0.68) : Color(red: 0.40, green: 0.40, blue: 0.42) }
-  var tertiaryText: Color { isDark ? Color.white.opacity(0.52) : Color(white: 0.43) }
+  // 深色 0.62 白叠在 secondaryFill(#2c2c2e) 上实测 ≈5.3:1，满足 ≤17pt 文本 4.5:1。
+  var tertiaryText: Color { isDark ? Color.white.opacity(0.62) : Color(white: 0.43) }
 
   /// 发丝线。
   var hairline: Color { isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07) }

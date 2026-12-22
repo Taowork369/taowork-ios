@@ -20,6 +20,9 @@ struct DiscoveryTitle: Identifiable, Hashable {
   let name: String
   let rating: String
   let cover: String
+  /// 真实横版剧照（豆瓣 rexxar photos type=R），用于轮播；nil 表示暂无横版素材。
+  /// 轮播绝不用竖版海报 scaledToFill 硬裁成横条。
+  var backdrop: String? = nil
 }
 
 final class DoubanDiscoveryService: ObservableObject {
@@ -32,7 +35,8 @@ final class DoubanDiscoveryService: ObservableObject {
   @Published private(set) var loading = false
   @Published private(set) var hasMore = true
 
-  /// 轮播「新作品」：豆瓣按上映时间排序的真实新片（电影 / 剧集各一组），封面升级 large 超清。
+  /// 轮播「新作品」：豆瓣按上映时间排序的真实新片（电影 / 剧集各一组），
+  /// 每部都异步补齐真实横版剧照（backdrop），轮播按横版构图展示，绝不裁剪竖海报。
   @Published private(set) var newReleases: [DiscoveryContentType: [DiscoveryTitle]] = [:]
   private var newReleaseGen = 0
 
@@ -42,8 +46,8 @@ final class DoubanDiscoveryService: ObservableObject {
 
   private init() {}
 
-  /// 轮播数据源：拉取豆瓣按时间排序的新片。独立代际计数，不干扰海报网格的标签分页。
-  /// 调用于页面出现与类型切换，失败时保留上一组，不改变轮播现状。
+  /// 轮播数据源：拉取豆瓣按时间排序的新片，再为每部补齐真实横版剧照。
+  /// 独立代际计数，不干扰海报网格的标签分页；失败时保留上一组，不改变轮播现状。
   func refreshNewReleases() {
     newReleaseGen += 1
     let gen = newReleaseGen
@@ -56,19 +60,69 @@ final class DoubanDiscoveryService: ObservableObject {
         guard let self else { return }
         let list = Self.parse(data)
         guard !list.isEmpty else { return }
-        let superClear = list.map { item -> DiscoveryTitle in
+        let superClear = Array(list.prefix(5)).map { item -> DiscoveryTitle in
           DiscoveryTitle(id: item.id, name: item.name, rating: item.rating,
                          cover: Self.upscaleCover(item.cover))
         }
+        // 先立即可用（竖版海报横卡兜底），横版剧照返回后再逐张替换，不阻塞首屏。
         DispatchQueue.main.async {
           guard gen == self.newReleaseGen else { return }
-          self.newReleases[type] = Array(superClear.prefix(5))
+          self.newReleases[type] = superClear
+        }
+        for (index, entry) in superClear.enumerated() {
+          Self.fetchLandscapeStill(id: entry.id, type: type) { backdrop in
+            guard let backdrop, !backdrop.isEmpty else { return }
+            DispatchQueue.main.async {
+              guard gen == self.newReleaseGen,
+                    index < (self.newReleases[type]?.count ?? 0),
+                    self.newReleases[type]?[index].id == entry.id else { return }
+              var current = self.newReleases[type] ?? []
+              current[index].backdrop = backdrop
+              self.newReleases[type] = current
+            }
+          }
         }
       }
     }
   }
 
-  /// 豆瓣 s_ratio_poster 小图 → large 超清封面（海报尺寸），供轮播使用。
+  /// 豆瓣真实横版剧照：rexxar `photos?type=R` 返回剧照列表及精确像素尺寸。
+  /// 只挑选宽高比 ≥ 1.25 且宽度 ≥ 1000 的超清横图；无横版素材则返回 nil 走兜底横卡。
+  /// 实测该接口要求 Referer 与浏览器 UA，否则 1287 invalid_request_1284。
+  private static func fetchLandscapeStill(
+    id: String,
+    type: DiscoveryContentType,
+    done: @escaping (String?) -> Void
+  ) {
+    let path = type == .tv ? "tv" : "movie"
+    let referer = type == .tv
+      ? "https://m.douban.com/tv/\(id)/"
+      : "https://m.douban.com/movie/subject/\(id)/"
+    let url = "https://m.douban.com/rexxar/api/v2/\(path)/\(id)/photos?type=R&start=0&count=8"
+    let headers = [
+      "Referer": referer,
+      "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    ]
+    NetworkClient.shared.fetchData(
+      url, cacheKey: "douban|still|\(path)|\(id)", ttl: 24 * 3600,
+      priority: .background, timeout: 6, retries: 0, headers: headers
+    ) { data in
+      guard let data,
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let photos = obj["photos"] as? [[String: Any]] else { done(nil); return }
+      let candidate = photos.compactMap { photo -> (String, Double, Double)? in
+        guard let image = photo["image"] as? [String: Any],
+              let large = image["large"] as? [String: Any],
+              let link = large["url"] as? String, !link.isEmpty,
+              let w = large["width"] as? NSNumber,
+              let h = large["height"] as? NSNumber, h.doubleValue > 0 else { return nil }
+        return (link, w.doubleValue, h.doubleValue)
+      }.first { $0.1 >= 1000 && $0.1 / $0.2 >= 1.25 }
+      done(candidate?.0)
+    }
+  }
+
+  /// 豆瓣 s_ratio_poster 小图 → large 超清封面（海报尺寸），供无剧照时的兜底横卡使用。
   private static func upscaleCover(_ url: String) -> String {
     guard !url.isEmpty else { return url }
     return url.replacingOccurrences(of: "s_ratio_poster", with: "large")

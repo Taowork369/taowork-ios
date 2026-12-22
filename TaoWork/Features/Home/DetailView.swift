@@ -219,9 +219,12 @@ struct DetailView: View {
         Image(systemName: "chevron.left")
           .font(.system(size: 18, weight: .semibold))
           .foregroundStyle(.white)
-          .frame(width: 40, height: 40)
+          .frame(width: 36, height: 36)
           .background(.ultraThinMaterial, in: Circle())
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
       }
+      .accessibilityLabel("返回上一级")
       Spacer()
       // 片源胶囊（显示当前站点名）
       HStack(spacing: 5) {

@@ -143,6 +143,7 @@ final class NetworkClient {
     priority: Priority = .background,
     timeout: TimeInterval = 5,
     retries: Int = 0,
+    headers: [String: String]? = nil,
     done: @escaping (Data?) -> Void
   ) {
     if let key = cacheKey, let hit = cached(key, ttl: ttl) {
@@ -153,7 +154,8 @@ final class NetworkClient {
       callbackQueue.async { done(nil) }
       return
     }
-    let flightKey = cacheKey ?? urlString
+    // 带自定义请求头的调用不参与跨调用 in-flight 合并，避免不同 Referer 复用同一请求。
+    let flightKey = headers == nil ? (cacheKey ?? urlString) : "\(cacheKey ?? urlString)|h=\(UUID().uuidString)"
     var shouldStart = false
     lock.lock()
     if var entry = inFlight[flightKey] {
@@ -168,7 +170,7 @@ final class NetworkClient {
 
     enqueue(priority) { [weak self] in
       guard let self else { return }
-      self.dataTask(url: url, timeout: timeout, retries: retries) { data in
+      self.dataTask(url: url, timeout: timeout, retries: retries, headers: headers) { data in
         if let data, let key = cacheKey { self.remember(key, data, ttl: ttl) }
         // 先释放通道并启动下一个等待请求，再分发回调。
         self.complete(priority)
@@ -228,6 +230,7 @@ final class NetworkClient {
     url: URL,
     timeout: TimeInterval,
     retries: Int,
+    headers: [String: String]? = nil,
     done: @escaping (Data?) -> Void
   ) {
     var request = URLRequest(url: url)
@@ -235,6 +238,7 @@ final class NetworkClient {
     // V2 用 okhttp UA，大量采集站对浏览器 UA 返回拦截页；对齐后兼容性更好。
     request.setValue("okhttp/3.12.13", forHTTPHeaderField: "User-Agent")
     request.setValue("*/*", forHTTPHeaderField: "Accept")
+    for (field, value) in headers ?? [:] { request.setValue(value, forHTTPHeaderField: field) }
     session.dataTask(with: request) { data, response, error in
       guard let data,
             let http = response as? HTTPURLResponse,

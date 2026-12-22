@@ -21,6 +21,10 @@ struct EnhancedPlayerView: View {
   /// 正在拖动进度条：拖动中不让定时回写覆盖滑杆位置。
   @State private var isSeeking = false
   @State private var seekValue: Double = 0
+  /// 手势反馈（播放/暂停、长按倍速、左右滑动快进快退）与首次手势提示。
+  @State private var feedback: PlayerGestureFeedback = .none
+  @State private var showGestureHint = true
+  @State private var feedbackWork: DispatchWorkItem?
 
   let url: URL
   /// 播放身份（同一 URL 重试也要真换源）。
@@ -64,21 +68,33 @@ struct EnhancedPlayerView: View {
       )
       .ignoresSafeArea()
 
-      // 点击层常驻：HUD 隐藏时唤出，HUD 可见时由 Spacer 接住点击收起。
-      // 绝不穿透到播放器原生手势（原生控件已关闭）。
-      Color.clear
-        .contentShape(Rectangle())
-        .onTapGesture { revealHUD() }
+      // 统一手势层：单击切换 HUD / 双击播放暂停 / 长按 2x / 左右滑快进快退 / 下拉关闭。
+      // 位于 HUD 之下，HUD 按钮与进度条优先接住触摸，空白处由手势层处理。
+      PlayerGestureOverlay(
+        controller: controller,
+        onClose: {
+          controller.flushProgress?()
+          onClose()
+        },
+        onSingleTap: { toggleHUD() },
+        onFeedback: { handleFeedback($0) }
+      )
 
       if showHUD {
         VStack(spacing: 0) {
           topBar
           Spacer(minLength: 0)
             .contentShape(Rectangle())
-            .onTapGesture { hideHUD() }
           bottomBar
         }
         .transition(.opacity)
+      }
+
+      if feedback != .none { feedbackOverlay(feedback) }
+
+      if showGestureHint, feedback == .none {
+        gestureHintOverlay
+          .transition(.opacity)
       }
 
       if let message = controller.errorMessage {
@@ -90,7 +106,14 @@ struct EnhancedPlayerView: View {
       guard showHUD, now.timeIntervalSince(lastTick) > 5 else { return }
       withAnimation(.easeOut(duration: 0.25)) { showHUD = false }
     }
-    .onAppear { revealHUD() }
+    .onAppear {
+      revealHUD()
+      let work = DispatchWorkItem {
+        withAnimation(.easeOut(duration: 0.4)) { showGestureHint = false }
+      }
+      feedbackWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    }
     .sheet(isPresented: $showEpisodes) { choiceSheet(title: "选集", choices: episodes) }
     .sheet(isPresented: $showLines) { choiceSheet(title: "线路", choices: lines) }
   }
@@ -104,6 +127,64 @@ struct EnhancedPlayerView: View {
 
   private func hideHUD() {
     withAnimation(.easeOut(duration: 0.2)) { showHUD = false }
+  }
+
+  private func toggleHUD() {
+    if showHUD { hideHUD() } else { revealHUD() }
+  }
+
+  private func handleFeedback(_ value: PlayerGestureFeedback) {
+    feedbackWork?.cancel()
+    lastTick = Date()
+    withAnimation(.easeOut(duration: 0.15)) {
+      feedback = value
+      if value != .none { showGestureHint = false }
+    }
+    guard value != .none else { return }
+    let work = DispatchWorkItem {
+      withAnimation(.easeOut(duration: 0.2)) { feedback = .none }
+    }
+    feedbackWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+  }
+
+  /// 手势反馈：居中毛玻璃胶囊，0.65s 自动淡出。
+  @ViewBuilder
+  private func feedbackOverlay(_ value: PlayerGestureFeedback) -> some View {
+    let content: (String, String)? = {
+      switch value {
+      case .playPause(let playing): return (playing ? "play.fill" : "pause.fill", playing ? "播放" : "暂停")
+      case .speed(let rate): return ("forward.fill", String(format: "%.1fx 倍速", rate))
+      case .seek(let delta):
+        let secs = Int(abs(delta).rounded())
+        return (delta >= 0 ? "forward.end.fill" : "backward.end.fill",
+                "\(delta >= 0 ? "快进" : "快退") \(secs) 秒")
+      case .none: return nil
+      }
+    }()
+    if let (symbol, text) = content {
+      VStack(spacing: 8) {
+        Image(systemName: symbol)
+          .font(.system(size: 30, weight: .semibold))
+          .foregroundStyle(.white)
+        Text(text)
+          .font(AppFont.callout(.semibold))
+          .foregroundStyle(.white)
+      }
+      .padding(.horizontal, 22).padding(.vertical, 16)
+      .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: DesignToken.Radius.panel, style: .continuous))
+      .allowsHitTesting(false)
+    }
+  }
+
+  private var gestureHintOverlay: some View {
+    Text("双击暂停 · 长按 2x · 左右滑快进/快退")
+      .font(AppFont.callout(.medium))
+      .foregroundStyle(.white.opacity(0.9))
+      .padding(.horizontal, 16).frame(height: 36)
+      .background(.black.opacity(0.52), in: Capsule())
+      .padding(.bottom, 104)
+      .allowsHitTesting(false)
   }
 
   /// 换集 / 关闭前补写进度，再由 DetailView 决定是否重开播放器。
@@ -259,14 +340,43 @@ struct EnhancedPlayerView: View {
         .tint(.white)
         .padding(.horizontal, 4)
       }
-      HStack(spacing: 18) {
+      HStack(spacing: 12) {
+        Button {
+          controller.seek(to: max(0, controller.progress - 15))
+          revealHUD()
+        } label: {
+          Image(systemName: "gobackward.15")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("快退 15 秒")
+
         Button { controller.togglePlay(); revealHUD() } label: {
           Image(systemName: controller.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-            .font(.system(size: 30, weight: .semibold))
+            .font(.system(size: 32, weight: .semibold))
             .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+
+        Button {
+          let upper = controller.duration > 0 ? controller.duration : Double.infinity
+          controller.seek(to: min(controller.progress + 15, upper))
+          revealHUD()
+        } label: {
+          Image(systemName: "goforward.15")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("快进 15 秒")
 
         Text(controller.isPlaying ? "播放中" : "已暂停")
           .font(AppFont.callout(.medium))
