@@ -1,0 +1,11 @@
+name: Probe runner
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel, macos-latest, ubuntu-latest]
+    steps:
+      - run: echo runner_ok
