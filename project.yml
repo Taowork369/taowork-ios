@@ -2,7 +2,7 @@ name: TaoWork
 options:
   bundleIdPrefix: com.taowork
   deploymentTarget:
-    iOS: '15.0'
+    iOS: '16.0'
   generateEmptyDirectories: true
   groupSortPosition: top
 
@@ -13,7 +13,7 @@ settings:
     CURRENT_PROJECT_VERSION: '1'
     SWIFT_VERSION: '5.10'
     TARGETED_DEVICE_FAMILY: '1'
-    IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    IPHONEOS_DEPLOYMENT_TARGET: '16.0'
     GENERATE_INFOPLIST_FILE: NO
     INFOPLIST_FILE: TaoWork/Resources/Info.plist
     # 关键：让 xcodebuild 必然给 actool 传 --app-icon AppIcon，否则 appiconset 不会被
@@ -29,6 +29,25 @@ settings:
     SWIFT_EMIT_LOC_STRINGS: YES
 
 targets:
+  # Music 板块：完整移植 kumone 的 iOS 核心（独立静态库，避免与宿主类型重名）。
+  KumoneCore:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: TaoWork/Music/KumoneCore/Sources
+      - path: TaoWork/Music/KumoneCore/ObjC
+      - path: TaoWork/Music/KumoneCore/DSP
+    settings:
+      base:
+        PRODUCT_NAME: KumoneCore
+        SWIFT_VERSION: '5.10'
+        IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+        DEFINES_MODULE: YES
+        CLANG_ENABLE_MODULES: YES
+        # 让 KumoneCore 内的 `import KumoneObjC` / `import KumoneAudioDSP` 解析到本地 Clang 模块。
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge
+        HEADER_SEARCH_PATHS: $(SRCROOT)/TaoWork/Music/KumoneCore/Bridge $(SRCROOT)/TaoWork/Music/KumoneCore/ObjC/include $(SRCROOT)/TaoWork/Music/KumoneCore/DSP/include
+        SWIFT_OBJC_INTERFACE_HEADER_NAME: ''
   TaoWork:
     type: application
     platform: iOS
@@ -36,8 +55,12 @@ targets:
       - path: TaoWork
         excludes:
           - Resources/Info.plist
+          - Music/KumoneCore
     resources:
       - path: TaoWork/Resources/Assets.xcassets
+      - path: TaoWork/Music/KumoneCore/Resources
+    dependencies:
+      - target: KumoneCore
     info:
       path: TaoWork/Resources/Info.plist
       properties:
