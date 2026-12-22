@@ -72,12 +72,19 @@ struct TVHomeView: View {
           // 已移除悬浮 Dock，无需再为其预留 104pt；只留系统 Home Indicator 空间。
           .padding(.bottom, 34)
         }
-        .ignoresSafeArea(edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: .xiaodouScrollTop)) { _ in
           withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("tvTop", anchor: .top) }
         }
-        // 悬浮层只留左上角返回按钮（44pt），其余操作都在内容流内，消除穿模遮挡。
-        .overlay(alignment: .topLeading) { floatingBackButton }
+        // 左上角返回按钮用 safeAreaInset「预留空间」而非 overlay「压在内容上」：
+        // overlay 原点在安全区顶，再加 topSafeInset 会重复计算导致按钮落到搜索框上穿模；
+        // safeAreaInset 让滚动内容始终在按钮条之下，从机制上杜绝遮挡。
+        .safeAreaInset(edge: .top, spacing: 0) {
+          HStack {
+            floatingBackButton
+            Spacer(minLength: 0)
+          }
+          .frame(height: 44)
+        }
       }
     }
     .navigationBarHidden(true)
@@ -91,7 +98,7 @@ struct TVHomeView: View {
       // 但不再渲染任何 Dock 视图，页面底部完全留白给内容。
       chrome.setMMDock(true)
       DebugRegistry.shared.register("tv.home") { router.openTV = false }
-      DebugRegistry.shared.register("tv.search") { searchText = "热门" }
+      DebugRegistry.shared.register("tv.search") { searchText = "热门"; runSearch() }
       DebugRegistry.shared.register("tv.tab.movie") { tab = 0 }
       DebugRegistry.shared.register("tv.tab.tv") { tab = 1 }
       DebugRegistry.shared.register("tv.tab.live") { tab = 2 }
@@ -241,12 +248,12 @@ struct TVHomeView: View {
       .accessibilityLabel("最近播放")
     }
     .padding(.horizontal, DesignToken.Layout.contentInset)
-    // 给状态栏 + 左上角悬浮返回按钮留出安全空间。
-    .padding(.top, ScreenMetrics.topSafeInset + 4)
+    // 安全区与返回按钮条已由 safeAreaInset(.top) 统一预留，这里只留 4pt 呼吸间距。
+    .padding(.top, 4)
     .padding(.bottom, 4)
   }
 
-  /// 唯一悬浮元素：左上角返回按钮，固定在顶部，不改变内容层布局。
+  /// 左上角返回按钮：固定在 safeAreaInset 预留的 44pt 顶部条内，绝不覆盖内容。
   private var floatingBackButton: some View {
     Button { router.openTV = false } label: {
       Image(systemName: "chevron.left")
@@ -258,7 +265,6 @@ struct TVHomeView: View {
     .buttonStyle(.plain)
     .accessibilityLabel("返回首页")
     .padding(.leading, DesignToken.Layout.contentInset - 6)
-    .padding(.top, ScreenMetrics.topSafeInset - 2)
   }
 
   private func runSearch() {
@@ -563,8 +569,10 @@ struct TVHomeView: View {
     }
   }
 
-  /// 横版轮播：高度按屏幕宽度取 16:9 附近（约 0.56），不再用长边 0.62 的近 600pt 竖版大图。
-  /// 豆瓣只提供竖版海报，横版容器里用 scaledToFill 居中裁切，观感为横向剧照带，主体不被拉变形。
+  /// 横版轮播矮卡：高度按屏宽 0.56（约 246pt），不再用近 600pt 的竖版大图。
+  /// 豆瓣 j/search_subjects 实测四种图床路径全是竖版海报(0.71)，横版剧照并不存在；
+  /// 因此不能把竖海报 scaledToFill 铺满横条（会把片名字样放大到铺屏、与片名文字重叠），
+  /// 改为「完整竖版海报 + 右侧片名评分」，海报构图与网格/详情完全一致。
   private var heroHeight: CGFloat {
     let w = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
     return floor(w * 0.56)
@@ -572,31 +580,35 @@ struct TVHomeView: View {
 
   @ViewBuilder
   private func heroSlide(_ entry: DiscoveryTitle) -> some View {
-    // 横版卡片：豆瓣封面是竖版海报，用 scaledToFill 居中裁切成横带，取上部（人脸/片名）区域；
-    // maxPixel 从 2160 降到 1200 —— 卡片只有屏宽大小，1200 足够清晰，且显著降低解码耗时与内存。
-    ZStack(alignment: .bottomLeading) {
-      CoverImage(urlString: entry.cover, cornerRadius: 0, maxPixel: 1200, priority: .hero)
-        .frame(width: UIScreen.main.bounds.width, height: heroHeight)
-        .clipped()
-      LinearGradient(stops: [
-          .init(color: Color.black.opacity(0.0), location: 0.35),
-          .init(color: Color.black.opacity(0.55), location: 0.68),
-          .init(color: Color.black.opacity(0.88), location: 1.0),
-        ], startPoint: .top, endPoint: .bottom)
-        .allowsHitTesting(false)
-      VStack(alignment: .leading, spacing: 4) {
-        Text("新作品").font(AppFont.micro()).foregroundStyle(.white.opacity(0.82))
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(.white).lineLimit(1)
+    let posterH = heroHeight - 24
+    let posterW = floor(posterH * 0.68)
+    ZStack {
+      // 背景不二次解码大图，只用主题渐变托底，避免内存与 GPU 开销。
+      LinearGradient(colors: theme.aurora.map { $0.opacity(0.55) },
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+      HStack(alignment: .center, spacing: 16) {
+        CoverImage(urlString: entry.cover, cornerRadius: DesignToken.Radius.standard,
+                   maxPixel: 1200, priority: .hero)
+          .frame(width: posterW, height: posterH)
+          .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        VStack(alignment: .leading, spacing: 8) {
+          Text("新作品").font(AppFont.micro()).foregroundStyle(theme.secondaryText)
+          Text(entry.name).font(AppFont.title(.bold)).foregroundStyle(theme.primaryText)
+            .lineLimit(2)
           if !entry.rating.isEmpty {
-            Text("豆瓣 \(entry.rating)").font(AppFont.callout()).foregroundStyle(.white.opacity(0.8))
+            Text("豆瓣 \(entry.rating)").font(AppFont.callout())
+              .foregroundStyle(theme.secondaryText)
           }
+          Spacer(minLength: 0)
         }
-        // 播放按钮已移除：整张轮播卡即点击区。
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.horizontal, DesignToken.Layout.contentInset).padding(.bottom, 14)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12)
     }
-    .frame(width: UIScreen.main.bounds.width, height: heroHeight).clipped()
+    .frame(width: UIScreen.main.bounds.width - DesignToken.Layout.contentInset * 2,
+           height: heroHeight)
+    .clipShape(RoundedRectangle(cornerRadius: DesignToken.Radius.large, style: .continuous))
   }
 
   private func heroDots(_ count: Int) -> some View {
