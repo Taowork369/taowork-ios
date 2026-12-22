@@ -62,10 +62,9 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 
       let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan))
       pan.delegate = coordinator
-      // 单击等 pan 判定失败后再触发，避免拖动结束时误触 HUD 开关。
-      single.require(toFail: pan)
-      // 长按与平移互斥：一旦开始横/纵向拖拽，长按即失败；按住不动时长按生效。
-      longPress.require(toFail: pan)
+      // 关键：pan 自带方向/速度门槛（见 gestureRecognizerShouldBegin），只有明确
+      // 快进快退或下拉时才 begin。绝不能让 single / longPress require(toFail: pan)：
+      // 旧实现里手指轻移几 pt 就会让 pan 抢先识别成功，单击唤 HUD 与长按 2x 大面积失效。
 
       for gesture in [single, double, longPress, pan] {
         gesture.cancelsTouchesInView = false
@@ -85,6 +84,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
     private var seekDelta: Double = 0
     private var isHorizontalSeek = false
     private var panStartY: CGFloat = 0
+    private var longPressDidFire = false
 
     init(
       controller: PlayerController,
@@ -98,12 +98,30 @@ struct PlayerGestureOverlay: UIViewRepresentable {
       self.onFeedback = onFeedback
     }
 
+    /// 平移只在明确水平快进/快退或明确向下关闭时才启动，
+    /// 避免轻微手抖抢占单击、双击与长按倍速。
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
+      let v = pan.velocity(in: view)
+      let horizontal = abs(v.x) >= 140 && abs(v.x) > abs(v.y) * 1.6
+      let downward = v.y >= 180 && v.y > abs(v.x) * 1.6
+      return horizontal || downward
+    }
+
     func gestureRecognizer(
       _ gestureRecognizer: UIGestureRecognizer,
       shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool { false }
+    ) -> Bool {
+      // 同一手势层内的手势互斥；不同 view 的系统手势允许并存。
+      gestureRecognizer.view !== otherGestureRecognizer.view
+    }
 
     @objc func handleSingleTap() {
+      // 长按倍速松手时常伴生一次单击，吞掉它，避免倍速结束又弹出 HUD。
+      if longPressDidFire {
+        longPressDidFire = false
+        return
+      }
       onSingleTap()
     }
 
@@ -117,6 +135,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
       guard let controller else { return }
       switch gesture.state {
       case .began:
+        longPressDidFire = true
         heldRate = controller.rate
         controller.applyRate(2.0)
         onFeedback(.speed(2.0))
@@ -125,6 +144,10 @@ struct PlayerGestureOverlay: UIViewRepresentable {
           controller.applyRate(rate)
           heldRate = nil
           onFeedback(.none)
+        }
+        // 只吞掉紧随长按抬手的单击；超过 0.15s 的后续点击正常唤 HUD。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+          self?.longPressDidFire = false
         }
       default:
         break

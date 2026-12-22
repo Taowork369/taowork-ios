@@ -105,11 +105,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
     }
     coordinator.observeTime(player: player)
 
-    // 下拉返回手势：与系统播放器手势并存，不干扰播放控制。
-    let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.onPan(_:)))
-    pan.delegate = coordinator
-    pan.cancelsTouchesInView = false
-    vc.view.addGestureRecognizer(pan)
+    // 下拉返回手势：仅系统原生控件模式自己挂；内置影院模式由 PlayerGestureOverlay
+    // 统一处理单击/双击/长按/横滑/下拉，避免两套 UIPanGestureRecognizer 互相抢触摸。
+    if showsNativeControls {
+      let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.onPan(_:)))
+      pan.delegate = coordinator
+      pan.cancelsTouchesInView = false
+      vc.view.addGestureRecognizer(pan)
+    }
     player.play()
     return vc
   }
