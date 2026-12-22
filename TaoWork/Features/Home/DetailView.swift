@@ -43,6 +43,8 @@ struct DetailView: View {
   /// 播放器控制层由本页状态驱动：切换内置/系统时只换 fullScreenCover 内的分支，
   /// 不 dismiss 整张播放器，避免「切回去要重进详情 / 退出后回不来」。
   @State private var activePlayerMode: PlayerMode = PlayerMode.current
+  /// 画面显示面积偏好（与内置影院 HUD 共享同一持久化设置）。
+  @State private var videoGravity: PlayerVideoGravity = PlayerVideoGravity.current
 
   private func isFavorite(_ id: String) -> Bool {
     FavoriteStore.shared.contains(id)
@@ -171,7 +173,7 @@ struct DetailView: View {
             onFailure: { PlaybackFailureStore.shared.record(url: target.url.absoluteString) },
             onPlaying: { PlaybackFailureStore.shared.clear(url: target.url.absoluteString) },
             sourceID: target.id.uuidString,
-            videoGravity: PlayerVideoGravity.current.layerValue
+            videoGravity: videoGravity.layerValue
           )
         } else {
           // 内置影院：自绘 HUD 是唯一控制层。
@@ -257,13 +259,14 @@ struct DetailView: View {
     Menu {
       ForEach(PlayerVideoGravity.allCases) { mode in
         Button {
+          videoGravity = mode
           PlayerVideoGravity.current = mode
           systemController.applyVideoGravity?(mode.layerValue)
         } label: {
           HStack {
             Image(systemName: mode.symbol)
             Text(mode.title)
-            if mode == PlayerVideoGravity.current { Spacer(); Image(systemName: "checkmark") }
+            if mode == videoGravity { Spacer(); Image(systemName: "checkmark") }
           }
         }
       }
@@ -275,7 +278,7 @@ struct DetailView: View {
         .background(.ultraThinMaterial, in: Circle())
         .contentShape(Rectangle())
     }
-    .accessibilityLabel("画面显示面积：\(PlayerVideoGravity.current.title)")
+    .accessibilityLabel("画面显示面积：\(videoGravity.title)")
   }
 
   // MARK: - 全屏海报背景（hero）
