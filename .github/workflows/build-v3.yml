@@ -107,6 +107,13 @@ jobs:
 
       - name: Build iOS release without code signing
         run: |
+          # derivedData 缓存会带回上一次的 Assets.car（当时 AppIcon.png 尚未生成，
+          # 是个 18KB 空壳）。xcodebuild 见资源时间戳未变就复用它，导致 IPA 无图标、
+          # 包从 7.8MB 掉到 2.3MB。这里强制清掉旧的资产品物，让 actool 重新编译；
+          # Swift 目标文件不受影响，增量编译速度基本保留。
+          find build -name 'Assets.car' -delete
+          find build -name 'assetcatalog_dependencies' -delete
+          find build -name 'assetcatalog_generated_info.plist' -delete
           xcodebuild -project TaoWork.xcodeproj -scheme TaoWork \
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' \
