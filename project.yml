@@ -54,6 +54,14 @@ targets:
         SWIFT_OBJC_INTERFACE_HEADER_NAME: ''
         SKIP_INSTALL: NO
         CODE_SIGNING_ALLOWED: NO
+    # 独立 Info.plist：否则会继承宿主 base 的 INFOPLIST_FILE（bundle id 为
+    # com.taowork.taowork），导致 AppIntentsSSUTraining 报 bundle id 不匹配。
+    info:
+      path: TaoWork/Music/KumoneCore/Info.plist
+      properties:
+        CFBundleIdentifier: com.taowork.KumoneCore
+        CFBundleShortVersionString: '3.0.1'
+        CFBundleVersion: '2'
   TaoWork:
     type: application
     platform: iOS
