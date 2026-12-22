@@ -27,6 +27,9 @@ settings:
     ENABLE_BITCODE: NO
     CLANG_ENABLE_MODULES: YES
     SWIFT_EMIT_LOC_STRINGS: YES
+    # Marco Movie 静态库中的 ObjC 分类/运行时注册需要全量加载（上游使用 -force_load），
+    # 否则链接器会裁掉未显式引用的类与分类，导致 MM 模块运行时找不到桥接类。
+    OTHER_LDFLAGS: '$(inherited) -ObjC'
 
 packages:
   # GPL-3.0-only · Copyright (C) 2026 Pilipala · https://github.com/Pilipala9919/MarcoMovie
