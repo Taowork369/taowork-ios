@@ -112,6 +112,10 @@ workflows:
           rm -rf Payload
           mkdir -p Payload
           cp -R "$APP" Payload/
+          # 先显式签嵌入的 KumoneCore.framework，再签主 App（与 build-v3.yml 一致）。
+          if [ -d Payload/TaoWork.app/Frameworks/KumoneCore.framework ]; then
+            codesign --force --sign - Payload/TaoWork.app/Frameworks/KumoneCore.framework
+          fi
           codesign --force --deep --sign - Payload/TaoWork.app
           zip -qr taowork-v3-self-sign-ready.ipa Payload
 

@@ -165,6 +165,12 @@ jobs:
           rm -rf Payload
           mkdir -p Payload
           cp -R "${{ steps.app.outputs.path }}" Payload/
+          # 先显式签嵌入的 KumoneCore.framework，再签主 App：
+          # codesign --deep 对含 AppIntents 元数据的 framework 不会补签 Mach-O，
+          # 导致真机加载嵌套 dylib 时报 code signature invalid 启动闪退。
+          if [ -d Payload/TaoWork.app/Frameworks/KumoneCore.framework ]; then
+            codesign --force --sign - Payload/TaoWork.app/Frameworks/KumoneCore.framework
+          fi
           codesign --force --deep --sign - Payload/TaoWork.app
           zip -qr taowork-v3-self-sign-ready.ipa Payload
 

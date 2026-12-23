@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 首页（万物）。大标题靠左 + 单「工作」分组标题 + 多段横向 shelf。
 /// 视觉：灰阶为主、单一强调蓝；玻璃只属于悬浮 chrome，内容层不用彩色渐变与假控件。
-/// 四段 shelf：①报数/新功能占位 ②TV 板块入口 ③Music 占位 ④免费壁纸。
+/// 四段 shelf：①报数/新功能占位 ②TV 板块入口 ③Music 实时播放 ④免费壁纸。
 /// 导航用 iOS 15 兼容的 `NavigationLink(destination:)`，不用 NavigationPath（iOS 16+）。
 struct HomeView: View {
   @EnvironmentObject var theme: AppTheme
@@ -11,6 +11,7 @@ struct HomeView: View {
   @ObservedObject private var tv = TVRepository.shared
   @ObservedObject private var favorites = FavoriteStore.shared
   @ObservedObject private var history = WatchHistory.shared
+  @ObservedObject private var musicBridge = MusicNowPlayingBridge.shared
   /// 调试桥 hook：驱动报数入口卡的真实 push（tap home.report）。
   @State private var debugPushReport = false
   /// 调试桥 hook：驱动 MM 入口卡的真实 push（tap home.mm）。
@@ -54,6 +55,11 @@ struct HomeView: View {
     // 小豆 `navigate tv` 与首页入口共用同一个开关。
     .fullScreenCover(isPresented: $router.openTV) {
       NavigationView { TVHomeView() }
+        .navigationViewStyle(.stack)
+    }
+    // Music 是独立板块：全屏承载完整 kumone，小豆 navigate music 与首页入口共用同一开关。
+    .fullScreenCover(isPresented: $router.openMusic) {
+      NavigationView { MusicHostView() }
         .navigationViewStyle(.stack)
     }
   }
@@ -186,23 +192,44 @@ struct HomeView: View {
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
 
-  // MARK: - ③ Music 占位（只呈示状态，不做假入口）
+  // MARK: - ③ Music 板块入口（实时播放封面 / 歌名 / 歌手 · 完整 kumone）
 
   private var musicShelf: some View {
-    Shelf(header: "Music") {
-      ContentCard(
-        title: "Music", subtitle: "免费听全网歌曲，敬请期待。。。",
-        symbol: "music.note", imageURL: "", badge: nil
-      )
+    Shelf(header: "Music · 全网聚合") {
+      Button { router.openMusic = true } label: {
+        ContentCard(
+          title: musicNowPlaying?.title ?? "Music",
+          subtitle: musicSubtitle,
+          symbol: "music.note",
+          imageURL: musicNowPlaying?.artworkURL ?? "",
+          badge: musicBadge
+        )
+      }
+      .buttonStyle(PressableCard())
       .accessibilityIdentifier("home.music")
       .onAppear {
-        DebugRegistry.shared.register("home.music") {
-          router.notify("Music：免费听全网歌曲，敬请期待")
-        }
+        DebugRegistry.shared.register("home.music") { router.openMusic = true }
       }
     }
     .padding(.bottom, DesignToken.Layout.sectionSpacing)
   }
+
+  /// 卡片副标题：歌手优先、专辑作补充；未播放时保持板块介绍文案。
+  private var musicSubtitle: String {
+    guard let info = musicNowPlaying else {
+      return "免费听全网歌曲 · 歌词 · 歌单 · 播客"
+    }
+    let parts = [info.artist, info.album].filter { !$0.isEmpty }
+    return parts.isEmpty ? "全网聚合 · 点击收听" : parts.joined(separator: " · ")
+  }
+
+  /// 播放状态角标：仅真实播放时出现，沿用全 App 统一的半透明胶囊。
+  private var musicBadge: String? {
+    guard let info = musicNowPlaying else { return nil }
+    return info.isPlaying ? "正在播放" : "已暂停"
+  }
+
+  private var musicNowPlaying: MusicNowPlayingInfo? { musicBridge.current }
 
   // MARK: - ④ 免费壁纸 shelf（与 TV 同构）
 
