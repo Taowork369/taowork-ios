@@ -1,4 +1,5 @@
 import SwiftUI
+import KumoneCore
 
 /// 首页（万物）。大标题靠左 + 单「工作」分组标题 + 多段横向 shelf。
 /// 视觉：灰阶为主、单一强调蓝；玻璃只属于悬浮 chrome，内容层不用彩色渐变与假控件。
